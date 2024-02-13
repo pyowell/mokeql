@@ -5,7 +5,7 @@ Err(
         ),
         position: SourcePosition {
             line: 1,
-            col: 121,
+            col: 120,
         },
     },
 )
