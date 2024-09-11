@@ -11,9 +11,7 @@ use super::error::ShouldBeAnError;
 #[derive(Debug, thiserror::Error)]
 pub enum Warning {
     #[error("{0}")]
-    ObjectBooleanExpressionWarning(
-        #[from] object_boolean_expressions::ObjectBooleanExpressionWarning,
-    ),
+    ObjectBooleanExpressionIssue(#[from] object_boolean_expressions::ObjectBooleanExpressionIssue),
     #[error("{0}")]
     DataConnectorIssue(#[from] data_connectors::NamedDataConnectorIssue),
     #[error("{0}")]
