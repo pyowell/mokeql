@@ -1,6 +1,6 @@
 ---
 source: crates/engine/tests/common.rs
-expression: query_ir
+expression: ir
 ---
 V1(
     QueryRequestV1 {
@@ -20,7 +20,15 @@ V1(
                                 "ActorsByMovie",
                             ),
                         ),
-                        arguments: {},
+                        arguments: {
+                            ArgumentName(
+                                Identifier(
+                                    "args",
+                                ),
+                            ): Literal(
+                                Object {},
+                            ),
+                        },
                         filter: None,
                         order_by: [],
                         limit: None,
