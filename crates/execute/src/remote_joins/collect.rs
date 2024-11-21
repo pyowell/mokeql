@@ -17,8 +17,7 @@ use super::types::{
     Argument, JoinLocations, JoinNode, LocationKind, RemoteJoin, SourceFieldAlias, TargetField,
 };
 use crate::ndc::FUNCTION_IR_VALUE_COLUMN_NAME;
-use crate::plan::ProcessResponseAs;
-use plan_types::VariableName;
+use plan_types::{ProcessResponseAs, VariableName};
 
 /// An executable join node is a remote join node, it's collected join values
 /// from a LHS response, and the rest of the join sub-tree

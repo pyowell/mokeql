@@ -8,7 +8,7 @@ use json_ext::ValueExt;
 use open_dds::arguments::ArgumentName;
 use open_dds::types::FieldName;
 
-use crate::plan::{self, ProcessResponseAs};
+use crate::plan::{self};
 
 /// This tree structure captures all the locations (in the selection set IR) where
 /// remote joins are found.
@@ -125,7 +125,7 @@ pub struct RemoteJoin<'s> {
     ///     field or an argument name.
     pub join_mapping: HashMap<SourceFieldName, (SourceFieldAlias, TargetField)>,
     /// Represents how to process the join response.
-    pub process_response_as: ProcessResponseAs,
+    pub process_response_as: plan_types::ProcessResponseAs,
     /// Represents the type of the remote join
     pub remote_join_type: RemoteJoinType,
 }

@@ -84,9 +84,9 @@ use tracing_util::SpanVisibility;
 
 use crate::plan;
 use crate::plan::filter::ResolveFilterExpressionContext;
+use plan_types::ProcessResponseAs;
 
 use super::ndc::execute_ndc_query;
-use super::plan::ProcessResponseAs;
 use super::{error, HttpContext, ProjectId};
 
 use self::collect::ExecutableJoinNode;
