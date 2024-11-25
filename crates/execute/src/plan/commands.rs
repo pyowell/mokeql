@@ -9,10 +9,10 @@ use super::field;
 use super::mutation;
 use super::query;
 use super::selection_set;
-use crate::ndc::FUNCTION_IR_VALUE_COLUMN_NAME;
 use crate::remote_joins::types::JoinLocations;
 use graphql_ir::{CommandInfo, FunctionBasedCommand, ProcedureBasedCommand};
 use open_dds::commands::ProcedureName;
+use plan_types::FUNCTION_IR_VALUE_COLUMN_NAME;
 use plan_types::{
     NdcFieldAlias, NdcRelationshipName, PredicateQueryTrees, Relationship, VariableName,
 };
