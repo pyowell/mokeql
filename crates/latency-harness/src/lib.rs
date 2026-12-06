@@ -1,0 +1,42 @@
+//! MokeQL's client-side end-to-end latency harness.
+//!
+//! The north star is client-observed end-to-end latency (ADR 0005): wall
+//! clock from the first request byte sent to the last response byte
+//! received. This crate measures it from the client:
+//!
+//! - `latency-harness run` sends a [workload](workload::Workload) to a
+//!   running engine at a fixed concurrency, after a warm-up, and writes a
+//!   JSON [report](report::Report): p50, p95, p99, p99.9, mean, throughput,
+//!   error count, the settings, and the engine and upstream commits.
+//! - `latency-harness bench` also starts what it measures (containers,
+//!   connectors and the engine, from the workload's `stack`), runs each
+//!   profile (engine on one pinned core, or on all cores) `--repeat` times,
+//!   and records how far the repeated runs are apart.
+//!
+//! `cargo xtask bench` builds the release binaries and runs `bench` on the
+//! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
+
+pub mod bench;
+pub mod load;
+pub mod metadata;
+pub mod report;
+pub mod stack;
+pub mod stats;
+pub mod workload;
+
+/// The harness and its version, as written into every report.
+pub const HARNESS: &str = concat!("latency-harness ", env!("CARGO_PKG_VERSION"));
+
+/// Now, as RFC 3339 in UTC.
+pub fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Progress, on stderr.
+#[allow(
+    clippy::print_stderr,
+    reason = "a command-line tool reports progress on stderr"
+)]
+pub fn say(message: &str) {
+    eprintln!("latency-harness: {message}");
+}

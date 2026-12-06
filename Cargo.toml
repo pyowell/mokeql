@@ -15,6 +15,7 @@ members = [
   "crates/execute",
   "crates/graphql/*",
   "crates/jsonapi",
+  "crates/latency-harness",
   "crates/metadata-resolve",
   "crates/metadata-schema-generator",
   "crates/open-dds",

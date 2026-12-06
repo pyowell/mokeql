@@ -1,0 +1,28 @@
+[package]
+name = "latency-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "MokeQL's client-side end-to-end latency harness: sends a workload to a running engine and reports p50, p95, p99 and p99.9 as JSON."
+
+[lib]
+bench = false
+
+[[bin]]
+name = "latency-harness"
+path = "src/main.rs"
+bench = false
+
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true
