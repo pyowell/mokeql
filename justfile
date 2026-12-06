@@ -34,7 +34,7 @@ run-local-with-shell:
     cargo run --bin custom-connector | ts "custom-connector:" &
     OTLP_ENDPOINT=http://localhost:4317 \
       cargo run --bin dev-auth-webhook | ts "dev-auth-webhook:" &
-    RUST_LOG=DEBUG cargo run --bin ddn-engine-local-dev -- \
+    RUST_LOG=DEBUG cargo run --bin engine -- \
     --otlp-endpoint http://localhost:4317 \
     --authn-config-path static/auth/auth_config_v3.json \
     --metadata-path static/metadata.json \
@@ -45,24 +45,21 @@ run-local-with-shell:
 start-docker-test-deps:
     # start connectors and wait for health
     docker compose \
-      -f ci.docker-compose.yaml \
+      -f docker-compose.yaml \
       up --wait \
       auth_hook postgres postgres_connector \
       postgres_connector_ndc_v01 custom_connector \
       custom_connector_no_relationships custom_connector_ndc_v01 \
-      postgres_promptql \
       pre_ndc_request_plugin_example \
       pre_ndc_response_plugin_example \
-      pre_parse_plugin_example \
-      test_data_server
+      pre_parse_plugin_example
 
 # pull / build all docker deps
 docker-refresh: stop-docker
-    docker compose -f ci.docker-compose.yaml pull \
+    docker compose -f docker-compose.yaml pull \
       postgres_connector \
-      postgres_connector_ndc_v01 \
-      postgres_promptql
-    docker compose -f ci.docker-compose.yaml build \
+      postgres_connector_ndc_v01
+    docker compose -f docker-compose.yaml build \
       custom_connector \
       custom_connector_no_relationships \
       auth_hook \
@@ -74,7 +71,7 @@ alias refresh-docker := docker-refresh
 
 # stop all the docker deps
 stop-docker:
-    docker compose -f ci.docker-compose.yaml down -v
+    docker compose -f docker-compose.yaml down -v
 
 # run the tests using local engine (once)
 test *ARGS: start-docker-test-deps
@@ -98,7 +95,7 @@ watch: start-docker-test-deps
     cargo watch -i "**/*.snap.new" \
      -x 'nextest run --no-fail-fast' \
      -x 'clippy --no-deps' \
-     -x 'run --bin ddn-engine-local-dev -- \
+     -x 'run --bin engine -- \
       --otlp-endpoint http://localhost:4317 \
       --authn-config-path static/auth/auth_config_v3.json \
       --metadata-path static/metadata.json \
@@ -119,22 +116,22 @@ update-golden-files: start-docker-test-deps
     just fix-format
 
 update-custom-connector-schema-in-test-metadata:
-    docker compose -f ci.docker-compose.yaml up \
+    docker compose -f docker-compose.yaml up \
     --build --wait custom_connector custom_connector_no_relationships
 
     just update-schema-in-test-metadata "8102" "v0.2"
     just update-schema-in-test-metadata "8103" "v0.2"
 
-    docker compose -f ci.docker-compose.yaml down
+    docker compose -f docker-compose.yaml down
 
 update-postgres-schema-in-test-metadata:
-    docker compose -f ci.docker-compose.yaml up \
+    docker compose -f docker-compose.yaml up \
     --build --wait postgres postgres_connector postgres_connector_ndc_v01
 
     just update-schema-in-test-metadata "8080" "v0.1"
     just update-schema-in-test-metadata "8082" "v0.2"
 
-    docker compose -f ci.docker-compose.yaml down
+    docker compose -f docker-compose.yaml down
 
 update-schema-in-test-metadata PORT NDC_VERSION: && fix-format
     #!/usr/bin/env bash
@@ -195,25 +192,6 @@ reorder-json-in-test-metadata: && fix-format
         echo "Skipping $file: Does not appear to be a metadata file"
       fi
     done
-
-# start docker deps for running engine (rather than running tests) 
-start-docker-run-deps:
-    # start connectors and wait for health
-    docker compose \
-      -f ci.docker-compose.yaml \
-      up --wait \
-      postgres postgres_connector_ndc_v01 custom_connector postgres_promptql 
-
-# run the engine with settings for testing SQL frontend 
-run-for-sql METADATA_PATH="static/metadata.json": start-docker-run-deps 
-    RUST_LOG=DEBUG cargo run --bin ddn-engine-local-dev -- \
-    --otlp-endpoint http://localhost:4317 \
-    --introspection-metadata {{ METADATA_PATH }} \
-    --authn-config-path static/auth/noauth_config_v3.json \
-    --metadata-path {{ METADATA_PATH }} \
-    --enable-sql-interface \
-    --expose-internal-errors \
-    --export-traces-stdout
 
 # run the engine using schema from tests
 run METADATA_PATH="static/metadata.json": start-docker-test-deps

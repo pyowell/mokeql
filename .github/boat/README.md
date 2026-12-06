@@ -5,7 +5,7 @@ Heavy work for MokeQL runs on throwaway [boat](https://docs.boat.dev/llms.txt) s
 | File | What it does |
 | --- | --- |
 | `run` | Runs one command on a new sandbox (`large` unless `BOAT_TYPE` says otherwise), on a copy of this worktree as it is, committed or not, with `CI=true`. It deletes the sandbox afterwards and exits with the command's status. Before starting, it refuses a worktree holding anything secret-looking, and waits while fewer than `BOAT_MIN_STARTS` sandbox starts remain (default set in the script), giving up after `BOAT_STARTS_WAIT`. On the sandbox it waits for a snapshot restore, checks for `BOAT_MIN_FREE_GB` free disk, and runs `setup` unless `BOAT_SETUP=0`. It uses `--no-env` and `--no-snapshots`, with `BOAT_TTL` as a backstop. The script header lists every setting. |
-| `setup` | Makes a fresh Ubuntu sandbox or runner able to build: `protobuf-compiler`, `libssl-dev`, `pkg-config`, the toolchain of `rust-toolchain.toml` (1.94.1) and cargo-nextest 0.9.151. `--audit` adds cargo-audit 0.23.0; `--audit-only` installs that alone. It skips whatever is already installed. |
+| `setup` | Makes a fresh Ubuntu sandbox or runner able to build: `protobuf-compiler`, `libssl-dev`, `pkg-config`, the toolchain of `rust-toolchain.toml` (1.94.1), cargo-nextest 0.9.151 and just 1.59.0. `--audit` adds cargo-audit 0.23.0; `--audit-only` installs that alone. It skips whatever is already installed. |
 | `starts-left` | Prints the sandbox starts left (`boat limits --json`). `--min N --wait S` waits for at least N, then gives up (exit 8). It needs a boat login, so it runs on a developer's machine, not in CI. |
 | `wait-for-restore` | Waits until boat has restored the disk of a machine started from a snapshot, so nothing heavy runs before that. On a fresh machine it does nothing. |
 
@@ -24,7 +24,7 @@ It runs:
 3. `cargo clippy --workspace --all-targets --locked`. Warnings are printed and do not fail the run, as in the GitHub-hosted CI this replaces; making them fail is a separate ticket.
 4. The offline tests: `cargo nextest run --workspace`, then `cargo test --doc --workspace`.
 
-Left out: the tests that need the Docker services of `just start-docker-test-deps` (whose `ci.docker-compose.yaml` is not in this repository). They are listed as nextest filtersets in `NEEDS_SERVICES` in `xtask/src/main.rs`:
+Left out: the tests that need the Docker services of `just start-docker-test-deps` (`docker-compose.yaml`; `.github/boat/run just test` runs every test with them). They are listed as nextest filtersets in `NEEDS_SERVICES` in `xtask/src/main.rs`:
 
 - the engine's integration-test binaries `execution`, `explain`, `plugins` and `relationship`, which call connectors and plugins over HTTP
 - seven `graphql-ws` tests whose `connection_init` goes to the auth webhook at `127.0.0.1:3060`
