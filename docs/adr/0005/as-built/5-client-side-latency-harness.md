@@ -30,7 +30,7 @@ The Postgres requests read the `author` test table rather than a Chinook table: 
 
 ## Two back-to-back runs
 
-`.github/boat/run cargo xtask bench` on Dec 6, 2026: engine commit `a4caa68` (clean worktree), upstream split commit `4e6f996` (origin id `cc07047a`), a fresh `large` sandbox (8 cores, Linux x86_64). Release build 3m15s, bench 1m58s, 357 s from sandbox start to deletion. Every run had **0 errors**.
+`.github/boat/run cargo xtask bench` on Dec 6, 2026: engine commit `a4caa68` (clean worktree; a commit of pull request #52 before its rebase onto main, which changed no harness code), upstream split commit `4e6f996` (origin id `cc07047a`), a fresh `large` sandbox (8 cores, Linux x86_64). Release build 3m15s, bench 1m58s, 357 s from sandbox start to deletion. Every run had **0 errors**.
 
 | Profile | Run | Requests | Throughput | p50 | p95 | p99 | p99.9 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
