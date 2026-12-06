@@ -31,7 +31,7 @@ pub struct Workload {
 }
 
 /// One GraphQL request.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// Names the request in the per-request results.

@@ -15,6 +15,7 @@ use crate::workload::{Compose, Engine, Process};
 /// The Compose project name, so `down` removes only what `bench` started.
 const COMPOSE_PROJECT: &str = "mokeql-bench";
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
+const DOCKER_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The CPU lists given to `taskset`: core 0 for an engine on one core, the
 /// rest for everything else.
@@ -108,7 +109,7 @@ impl Running {
     }
 
     /// Starts the engine pinned to `cpus` on `metadata` and waits for
-    /// `/health`. The returned name stops it with [`Running::stop`].
+    /// `/health`; [`Running::stop`] with the same `name` stops it.
     pub fn start_engine(
         &mut self,
         name: &str,
@@ -215,7 +216,7 @@ fn wait_for_docker() -> anyhow::Result<()> {
             return Ok(());
         }
         ensure!(
-            started.elapsed() < Duration::from_secs(120),
+            started.elapsed() < DOCKER_TIMEOUT,
             "docker is not answering (docker info)"
         );
         std::thread::sleep(Duration::from_secs(1));

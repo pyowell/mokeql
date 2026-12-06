@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::load::Recorded;
 use crate::stats::{Summary, spread_pct};
-use crate::workload::{Cores, Phase, Workload};
+use crate::workload::{Cores, Phase, Request, Workload};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -22,13 +22,14 @@ pub struct Report {
     pub profiles: Vec<ProfileReport>,
 }
 
-/// The settings every run of a report shares.
+/// The settings every run of a report shares, with the requests in full, so
+/// a report can be reproduced after its workload file has changed.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorkloadInfo {
     pub name: String,
     pub file: String,
     pub endpoint: String,
-    pub requests: Vec<String>,
+    pub requests: Vec<Request>,
     pub warmup: Phase,
     pub measure: Phase,
 }
@@ -39,7 +40,7 @@ impl WorkloadInfo {
             name: workload.name.clone(),
             file: file.to_string(),
             endpoint: workload.endpoint.clone(),
-            requests: workload.requests.iter().map(|r| r.name.clone()).collect(),
+            requests: workload.requests.clone(),
             warmup: workload.warmup,
             measure: workload.measure,
         }
@@ -53,38 +54,66 @@ pub struct Stamp {
     pub engine_commit: Option<String>,
     /// Whether the worktree had changes on top of `engine_commit`.
     pub engine_dirty: Option<bool>,
-    /// The newest upstream commit in the engine's history: the newest
-    /// commit carrying a `V3_GIT_ORIGIN_REV_ID:` trailer, which every commit
-    /// of the upstream split has.
+    /// The newest upstream commit in the engine's history, by its hash in
+    /// MokeQL's history (the upstream split): the newest commit carrying a
+    /// `V3_GIT_ORIGIN_REV_ID:` trailer, which every split commit has.
     pub upstream_commit: Option<String>,
+    /// That commit's `V3_GIT_ORIGIN_REV_ID` trailer, upstream's own id for
+    /// it. Neither is a hasura/graphql-engine hash: `git subtree split`
+    /// rewrites those, and `scripts/sync-upstream.sh` redoes the split.
+    pub upstream_origin_rev_id: Option<String>,
 }
 
 impl Stamp {
-    /// From `MOKEQL_GIT_COMMIT`, `MOKEQL_GIT_DIRTY` and
-    /// `MOKEQL_UPSTREAM_COMMIT` when set (`.github/boat/run` sets them, since
-    /// a sandbox gets the files without their history), else from git.
+    /// From `MOKEQL_GIT_COMMIT`, `MOKEQL_GIT_DIRTY`, `MOKEQL_UPSTREAM_COMMIT`
+    /// and `MOKEQL_UPSTREAM_ORIGIN_REV_ID` when set (`.github/boat/run` sets
+    /// them, since a sandbox gets the files without their history), else
+    /// from git.
     pub fn detect() -> Self {
-        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         if let Some(engine_commit) = env("MOKEQL_GIT_COMMIT") {
             return Self {
                 engine_commit: Some(engine_commit),
                 engine_dirty: env("MOKEQL_GIT_DIRTY").map(|v| v == "true"),
                 upstream_commit: env("MOKEQL_UPSTREAM_COMMIT"),
+                upstream_origin_rev_id: env("MOKEQL_UPSTREAM_ORIGIN_REV_ID"),
             };
         }
         Self {
             engine_commit: git(&["rev-parse", "HEAD"]),
             engine_dirty: git(&["status", "--porcelain"]).map(|out| !out.is_empty()),
-            upstream_commit: git(&[
-                "log",
-                "-1",
-                "--format=%H",
-                "--grep=^V3_GIT_ORIGIN_REV_ID:",
-                "HEAD",
-            ])
-            .filter(|sha| !sha.is_empty()),
+            upstream_commit: newest_upstream("%H"),
+            upstream_origin_rev_id: newest_upstream("%B")
+                .and_then(|message| origin_rev_id(&message)),
         }
     }
+}
+
+/// The value of the last `V3_GIT_ORIGIN_REV_ID:` line of a commit message.
+/// (git does not see it as a trailer: it shares its paragraph with lines
+/// that are not trailers.)
+fn origin_rev_id(message: &str) -> Option<String> {
+    message
+        .lines()
+        .filter_map(|line| line.strip_prefix("V3_GIT_ORIGIN_REV_ID:"))
+        .map(|value| value.trim().to_string())
+        .rfind(|value| !value.is_empty())
+}
+
+/// An environment variable, unless unset or empty.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// One field (a `git log` format) of the newest upstream commit.
+fn newest_upstream(format: &str) -> Option<String> {
+    git(&[
+        "log",
+        "-1",
+        &format!("--format={format}"),
+        "--grep=^V3_GIT_ORIGIN_REV_ID:",
+        "HEAD",
+    ])
+    .filter(|value| !value.is_empty())
 }
 
 fn git(args: &[&str]) -> Option<String> {
@@ -108,9 +137,7 @@ pub struct Machine {
 impl Machine {
     pub fn detect() -> Self {
         Self {
-            sandbox_type: std::env::var("MOKEQL_BOAT_TYPE")
-                .ok()
-                .filter(|v| !v.is_empty()),
+            sandbox_type: env("MOKEQL_BOAT_TYPE"),
             cpus: std::thread::available_parallelism().map_or(1, usize::from),
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
@@ -236,7 +263,7 @@ impl RunReport {
             );
         }
         let requests = all.len() as u64;
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss, reason = "a request count as a rate")]
         let throughput_rps = if elapsed_s > 0.0 {
             round1(requests as f64 / elapsed_s)
         } else {
@@ -283,6 +310,14 @@ mod tests {
             report.per_request["b"].latency_us.as_ref().unwrap().p99,
             2.0
         );
+    }
+
+    #[test]
+    fn the_origin_rev_id_is_read_from_the_message() {
+        let message =
+            "fix: a thing (#2559)\n\nCo-authored-by: A <a@b>\nV3_GIT_ORIGIN_REV_ID: cc07047a\n";
+        assert_eq!(origin_rev_id(message).as_deref(), Some("cc07047a"));
+        assert_eq!(origin_rev_id("no id here"), None);
     }
 
     #[test]

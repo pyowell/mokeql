@@ -92,12 +92,13 @@ boat push "$id" "$root" --to /home/user/push >/dev/null
 #    latency harness, crates/latency-harness): HEAD, whether the worktree
 #    has changes on top, and the newest upstream commit (the newest with a
 #    `V3_GIT_ORIGIN_REV_ID:` trailer, as every commit of the upstream split
-#    has).
+#    has) with that trailer's value.
 commit="$(git rev-parse HEAD)"
 dirty=false
 [ -z "$(git status --porcelain)" ] || dirty=true
 upstream="$(git log -1 --format=%H --grep="^V3_GIT_ORIGIN_REV_ID:" HEAD)"
-stamp="$(printf "MOKEQL_GIT_COMMIT=%q MOKEQL_GIT_DIRTY=%q MOKEQL_UPSTREAM_COMMIT=%q MOKEQL_BOAT_TYPE=%q" "$commit" "$dirty" "$upstream" "${BOAT_TYPE:-large}")"
+origin_rev="$(git log -1 --format=%B --grep="^V3_GIT_ORIGIN_REV_ID:" HEAD | sed -n 's/^V3_GIT_ORIGIN_REV_ID: *//p' | tail -n 1)"
+stamp="$(printf "MOKEQL_GIT_COMMIT=%q MOKEQL_GIT_DIRTY=%q MOKEQL_UPSTREAM_COMMIT=%q MOKEQL_UPSTREAM_ORIGIN_REV_ID=%q MOKEQL_BOAT_TYPE=%q" "$commit" "$dirty" "$upstream" "$origin_rev" "${BOAT_TYPE:-large}")"
 quoted="$(printf '%q ' "$@")"
 wait_for_restore="$(sed '1d' "$script_dir/wait-for-restore")"
 setup="${BOAT_SETUP:-1}"
