@@ -85,11 +85,36 @@ jobs:
           fi
 
       # Advisories are published when they are found, not when a dependency
-      # changes: the nightly finds new ones. A pull request is audited only
-      # when it changes Cargo.lock. Ignored advisories: .cargo/audit.toml.
+      # changes: the nightly audits the whole of Cargo.lock and opens an issue.
+      # A pull request is audited only when it changes Cargo.lock, and fails
+      # only on a vulnerability its Cargo.lock has and the base's has not
+      # (an advisory id, crate and version). Ignored advisories:
+      # .cargo/audit.toml.
       - name: Dependency audit (only when Cargo.lock changes)
         if: steps.changed.outputs.lockfile == 'true'
-        run: cargo-audit audit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o pipefail
+          git show "$BASE:Cargo.lock" > "$RUNNER_TEMP/base.Cargo.lock"
+          found() { # lockfile: one "advisory crate version" line per vulnerability
+            cargo-audit audit --json --file "$1" > "$RUNNER_TEMP/audit.json" || true
+            jq -e '.vulnerabilities.list' "$RUNNER_TEMP/audit.json" > /dev/null \
+              || { echo "cargo-audit gave no report for $1" >&2; return 1; }
+            jq -r '.vulnerabilities.list[] | "\(.advisory.id) \(.package.name) \(.package.version)"' \
+              "$RUNNER_TEMP/audit.json" | sort -u
+          }
+          found "$RUNNER_TEMP/base.Cargo.lock" > "$RUNNER_TEMP/base.vulns"
+          found Cargo.lock > "$RUNNER_TEMP/head.vulns"
+          echo "Vulnerabilities in the base's Cargo.lock: $(wc -l < "$RUNNER_TEMP/base.vulns") (the nightly reports these)"
+          new="$(comm -13 "$RUNNER_TEMP/base.vulns" "$RUNNER_TEMP/head.vulns")"
+          if [ -n "$new" ]; then
+            echo "This pull request's Cargo.lock adds these vulnerabilities:"
+            printf '%s\n' "$new"
+            cargo-audit audit || true
+            exit 1
+          fi
+          echo "This pull request's Cargo.lock adds no vulnerability."
 
       - name: cargo xtask pr (fmt, check, clippy, offline tests, doctests)
         run: cargo xtask pr

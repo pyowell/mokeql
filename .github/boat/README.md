@@ -34,7 +34,7 @@ The last eight were found by running the whole workspace on a sandbox with no se
 
 `cargo xtask offline [nextest args]` runs only the tests.
 
-The Checks job adds two diff-scoped steps, both a few seconds long: actionlint when a pull request changes `.github/workflows/` or `.github/actionlint.yaml`, and `cargo-audit audit` when it changes `Cargo.lock`.
+The Checks job adds two diff-scoped steps, both a few seconds long: actionlint when a pull request changes `.github/workflows/` or `.github/actionlint.yaml`, and `cargo-audit` when it changes `Cargo.lock`. The audit fails only on a vulnerability that the pull request's `Cargo.lock` has and the base's has not; the nightly audits the whole lockfile.
 
 ## CI
 
