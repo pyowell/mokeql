@@ -211,6 +211,20 @@ impl Side {
         }
     }
 
+    /// Where this side's commit is checked out.
+    fn worktree(self, gate: &Path) -> PathBuf {
+        gate.join(self.name())
+    }
+
+    /// Where this side builds. Never shared with the other side: cargo hashes
+    /// the workspace's own packages by their path relative to the workspace
+    /// root, so in a shared target directory the head's packages look like
+    /// the merge base's, are taken as fresh, and the head is measured with the
+    /// merge base's binaries.
+    fn target_dir(self, gate: &Path) -> PathBuf {
+        gate.join(format!("target-{}", self.name()))
+    }
+
     /// `cargo` arguments that run the gated benches on this side: the merge
     /// base saves its counts as a baseline, the head compares with it and
     /// fails over the limit.
@@ -255,8 +269,8 @@ impl BenchOutcome {
 /// machine, with no numbers kept from another day:
 ///
 /// 1. `git merge-base <base> <head>`.
-/// 2. A detached git worktree of each, under `target/bench-gate/`, sharing
-///    `target/` so the dependencies build once.
+/// 2. A detached git worktree of each, under `target/bench-gate/`, each built
+///    in a target directory of its own ([`Side::target_dir`] says why).
 /// 3. On the merge base, if it has any `iai_*` bench target: every one of them
 ///    (`cargo bench --bench 'iai_*'`), saving the counts as the baseline
 ///    `merge_base` in `target/bench-gate/iai`.
@@ -292,7 +306,7 @@ fn bench_gate(args: &[String]) -> Result<(), String> {
     fs::create_dir_all(&gate)
         .map_err(|err| format!("could not create {}: {err}", gate.display()))?;
 
-    let result = compare(&root, &gate, &merge_base, &head);
+    let result = compare(&gate, &merge_base, &head);
     remove_worktrees(&gate);
     result?;
     eprintln!(
@@ -302,14 +316,14 @@ fn bench_gate(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn compare(root: &Path, gate: &Path, merge_base: &str, head: &str) -> Result<(), String> {
+fn compare(gate: &Path, merge_base: &str, head: &str) -> Result<(), String> {
     if !has_gated_benches(head)? {
         return Err(format!(
             "the head has no bench target named {GATED_BENCHES}: nothing to gate on"
         ));
     }
     if has_gated_benches(merge_base)? {
-        match run_benches(root, gate, Side::MergeBase, merge_base)? {
+        match run_benches(gate, Side::MergeBase, merge_base)? {
             BenchOutcome::Passed => {}
             BenchOutcome::Regressed | BenchOutcome::Failed => {
                 return Err(format!(
@@ -322,7 +336,7 @@ fn compare(root: &Path, gate: &Path, merge_base: &str, head: &str) -> Result<(),
             "xtask: the merge base has no bench target named {GATED_BENCHES}: the head's benchmarks run without a baseline"
         );
     }
-    match run_benches(root, gate, Side::Head, head)? {
+    match run_benches(gate, Side::Head, head)? {
         BenchOutcome::Passed => Ok(()),
         BenchOutcome::Regressed => Err(format!(
             "instruction counts grew by more than 3% against the merge base {merge_base}: \
@@ -356,15 +370,15 @@ fn has_gated_benches(commit: &str) -> Result<bool, String> {
 
 /// Checks out `commit` in `target/bench-gate/<side>` and runs the gated
 /// benches there.
-fn run_benches(root: &Path, gate: &Path, side: Side, commit: &str) -> Result<BenchOutcome, String> {
-    let worktree = gate.join(side.name());
+fn run_benches(gate: &Path, side: Side, commit: &str) -> Result<BenchOutcome, String> {
+    let worktree = side.worktree(gate);
     let worktree_arg = worktree.to_string_lossy();
     git(&["worktree", "add", "--detach", &worktree_arg, commit])?;
     let mut command = Command::new("cargo");
     command
         .args(side.bench_args())
         .current_dir(&worktree)
-        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env("CARGO_TARGET_DIR", side.target_dir(gate))
         .env("IAI_CALLGRIND_HOME", gate.join("iai"));
     let status = spawn(&mut command)?;
     Ok(BenchOutcome::from_code(status.code()))
@@ -372,7 +386,7 @@ fn run_benches(root: &Path, gate: &Path, side: Side, commit: &str) -> Result<Ben
 
 fn remove_worktrees(gate: &Path) {
     for side in [Side::MergeBase, Side::Head] {
-        let worktree = gate.join(side.name());
+        let worktree = side.worktree(gate);
         if worktree.exists() {
             let worktree = worktree.to_string_lossy();
             if let Err(err) = git(&["worktree", "remove", "--force", &worktree]) {
@@ -537,6 +551,20 @@ mod tests {
                 cargo_args,
                 ["bench", "--locked", "--workspace", "--bench", "iai_*"]
             );
+        }
+    }
+
+    #[test]
+    fn each_side_builds_in_a_target_directory_of_its_own() {
+        // A shared one made the head reuse the merge base's binaries.
+        let gate = Path::new("/repo/target/bench-gate");
+        assert_ne!(
+            Side::MergeBase.target_dir(gate),
+            Side::Head.target_dir(gate)
+        );
+        for side in [Side::MergeBase, Side::Head] {
+            assert!(side.target_dir(gate).starts_with(gate));
+            assert!(!side.target_dir(gate).starts_with(side.worktree(gate)));
         }
     }
 
