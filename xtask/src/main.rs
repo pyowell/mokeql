@@ -538,7 +538,6 @@ fn bench(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-
 /// Runs one command, printing it and how long it took.
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
     let mut command = Command::new(program);

@@ -1,6 +1,6 @@
 # As built: the client-side end-to-end latency harness
 
-Under [ADR 0005: the north star is client-observed end-to-end latency](../../0005-north-star-is-client-observed-end-to-end-latency.md); the tool choice is [ADR 0012](../../0012-latency-harness-is-our-own-rust-load-generator.md). Ticket [#5](https://github.com/pyowell/mokeql/issues/5).
+Under [ADR 0005: the north star is client-observed end-to-end latency](../../0005-north-star-is-client-observed-end-to-end-latency.md); the tool choice is [ADR 0013](../../0013-latency-harness-is-our-own-rust-load-generator.md). Ticket [#5](https://github.com/pyowell/mokeql/issues/5).
 
 ## The command
 

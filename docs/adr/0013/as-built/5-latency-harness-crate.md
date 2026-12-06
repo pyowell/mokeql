@@ -1,6 +1,6 @@
 # As built: the latency-harness crate
 
-Under [ADR 0012: the end-to-end latency harness is a small Rust load generator in the workspace, not oha](../../0012-latency-harness-is-our-own-rust-load-generator.md). Ticket [#5](https://github.com/pyowell/mokeql/issues/5). What it measures, the command and the first numbers are in [As built: the client-side end-to-end latency harness](../../0005/as-built/5-client-side-latency-harness.md).
+Under [ADR 0013: the end-to-end latency harness is a small Rust load generator in the workspace, not oha](../../0013-latency-harness-is-our-own-rust-load-generator.md). Ticket [#5](https://github.com/pyowell/mokeql/issues/5). What it measures, the command and the first numbers are in [As built: the client-side end-to-end latency harness](../../0005/as-built/5-client-side-latency-harness.md).
 
 `crates/latency-harness`, a library and a binary, built on the workspace's `reqwest`, `tokio`, `serde_json`, `clap` and `chrono`; `Cargo.lock` gains only the crate itself.
 
