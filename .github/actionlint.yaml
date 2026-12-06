@@ -1,0 +1,8 @@
+# The runner labels of boat's GitHub Actions runners, so actionlint knows
+# them. .github/boat/README.md, "CI".
+self-hosted-runner:
+  labels:
+    - boat
+    - boat-small
+    - boat-large
+    - boat-xlarge

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Prints how many boat sandbox starts remain in each of the account's limit
+# windows, and with --wait waits until at least --min remain in the longest
+# window and at least one in the others. Exits 0 when a start is fine, 8 when
+# it gave up.
+#
+#   .github/boat/starts-left                    # print and exit 0
+#   .github/boat/starts-left --min N --wait S   # what `run` does
+#
+# Reads `boat limits --json` (.starts.<window>.remaining). Needs a boat login,
+# so it runs on a developer's machine or an agent's shell, not inside a CI job
+# (boat runners have no boat login).
+set -euo pipefail
+command -v boat >/dev/null || PATH="$HOME/.local/bin:$PATH"
+export BOAT_NO_UPDATE=1
+
+min=0
+wait_s=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --min) min="$2"; shift 2 ;;
+    --wait) wait_s="$2"; shift 2 ;;
+    *) echo "usage: starts-left [--min N] [--wait SECONDS]" >&2; exit 2 ;;
+  esac
+done
+
+start=$(date +%s)
+while :; do
+  if ! limits="$(boat limits --json 2>/dev/null)"; then
+    echo "starts-left: could not read boat limits; going on" >&2
+    exit 0
+  fi
+  read -r day hour minute < <(printf '%s' "$limits" | jq -r '
+    if .starts.unlimited then "999999 999999 999999"
+    else "\(.starts.day.remaining // 0) \(.starts.hour.remaining // 0) \(.starts.minute.remaining // 0)" end')
+  echo "boat starts left: $day (day window), $hour (hour window), $minute (minute window)" >&2
+  if [ "$day" -ge "$min" ] && [ "$hour" -ge 1 ] && [ "$minute" -ge 1 ]; then
+    exit 0
+  fi
+  waited=$(( $(date +%s) - start ))
+  if [ "$waited" -ge "$wait_s" ]; then
+    echo "starts-left: fewer than $min starts left (or none in a shorter window) after waiting ${waited}s; not starting a sandbox." >&2
+    echo "  Leave the rest for CI, or wait for the window to roll over." >&2
+    exit 8
+  fi
+  sleep 60
+done

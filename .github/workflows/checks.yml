@@ -1,0 +1,126 @@
+# What every pull request must pass, on one boat runner:
+# a few diff-scoped steps that take seconds, then `cargo xtask pr`, the same
+# command an agent runs before pushing (`.github/boat/run cargo xtask pr`,
+# CLAUDE.md). One job, so a push spends one boat start; tiny checks are steps
+# here, never jobs of their own (.github/boat/README.md, "Starts").
+#
+# Public repository: the job runs only for branches of this repository, never
+# for a pull request from a fork, and this workflow never uses
+# `pull_request_target`. It uses no secrets: only GitHub's read-only per-job
+# token.
+name: Checks
+
+on:
+  pull_request:
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: Checks
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    # boat-large: 8 vCPU, 16 GB. From the saved snapshot the repository
+    # variable BOAT_SNAPSHOT names, once one exists (.github/boat/README.md,
+    # "A snapshot later"); a fresh machine until then.
+    runs-on: ${{ vars.BOAT_SNAPSHOT && format('boat-large/from={0}', vars.BOAT_SNAPSHOT) || 'boat-large' }}
+    # From nothing (no snapshot, no cache): about 5 minutes on a large boat
+    # sandbox (.github/boat/README.md, "Run time").
+    timeout-minutes: 30
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the diff-scoped steps compare with the base commit
+
+      - name: Wait for boat to finish restoring the disk
+        run: |
+          .github/boat/wait-for-restore
+          df -h / | tail -1
+
+      - name: What this pull request changes
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          files="$(git diff --name-only "$BASE...$HEAD")"
+          printf '%s\n' "$files"
+          if printf '%s\n' "$files" | grep -Eq '^\.github/(workflows/|actionlint\.yaml$)'; then
+            echo "workflows=true" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$files" | grep -Eq '(^|/)Cargo\.lock$'; then
+            echo "lockfile=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Lint the workflows (only when they change)
+        if: steps.changed.outputs.workflows == 'true'
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$tarball"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+      - name: Install the toolchain, protoc and cargo-nextest (and cargo-audit when Cargo.lock changes)
+        env:
+          LOCKFILE: ${{ steps.changed.outputs.lockfile }}
+        run: |
+          if [ "$LOCKFILE" = true ]; then
+            .github/boat/setup --audit
+          else
+            .github/boat/setup
+          fi
+
+      # Advisories are published when they are found, not when a dependency
+      # changes: the nightly audits the whole of Cargo.lock and opens an issue.
+      # A pull request is audited only when it changes Cargo.lock, and fails
+      # only on a vulnerability its Cargo.lock has and the base's has not
+      # (an advisory id, crate and version). Ignored advisories:
+      # .cargo/audit.toml.
+      - name: Dependency audit (only when Cargo.lock changes)
+        if: steps.changed.outputs.lockfile == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o pipefail
+          git show "$BASE:Cargo.lock" > "$RUNNER_TEMP/base.Cargo.lock"
+          found() { # lockfile: one "advisory crate version" line per vulnerability
+            cargo-audit audit --json --file "$1" > "$RUNNER_TEMP/audit.json" || true
+            jq -e '.vulnerabilities.list' "$RUNNER_TEMP/audit.json" > /dev/null \
+              || { echo "cargo-audit gave no report for $1" >&2; return 1; }
+            jq -r '.vulnerabilities.list[] | "\(.advisory.id) \(.package.name) \(.package.version)"' \
+              "$RUNNER_TEMP/audit.json" | sort -u
+          }
+          found "$RUNNER_TEMP/base.Cargo.lock" > "$RUNNER_TEMP/base.vulns"
+          found Cargo.lock > "$RUNNER_TEMP/head.vulns"
+          echo "Vulnerabilities in the base's Cargo.lock: $(wc -l < "$RUNNER_TEMP/base.vulns") (the nightly reports these)"
+          new="$(comm -13 "$RUNNER_TEMP/base.vulns" "$RUNNER_TEMP/head.vulns")"
+          if [ -n "$new" ]; then
+            echo "This pull request's Cargo.lock adds these vulnerabilities:"
+            printf '%s\n' "$new"
+            cargo-audit audit || true
+            exit 1
+          fi
+          echo "This pull request's Cargo.lock adds no vulnerability."
+
+      - name: cargo xtask pr (fmt, check, clippy, offline tests, doctests)
+        run: cargo xtask pr
+
+      - name: Show how full the disk is
+        if: always()
+        run: |
+          df -h / | tail -1
+          du -sh target 2>/dev/null || true

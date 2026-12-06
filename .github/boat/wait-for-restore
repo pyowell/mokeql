@@ -1,0 +1,26 @@
+#!/bin/sh
+# Waits until boat has finished restoring this machine's disk from the saved
+# snapshot it started from, so nothing heavy runs while it does. A sandbox or
+# CI runner from a snapshot is "ready" before its disk is: file contents
+# arrive in the background, and builds or containers started before the end
+# can meet lost files and frozen containers.
+#
+# The marker path is boat's (/var/lib/ascii-lazy/hydration-done).
+# Alternative from outside: until [ "$(boat info "$id" --json | jq -r .sandbox.hydrated)" = true ]; do sleep 5; done
+state=/var/lib/ascii-lazy
+limit="${BOAT_RESTORE_WAIT:-600}"
+
+if [ ! -d "$state" ]; then
+  echo "This machine was not restored from a boat snapshot: nothing to wait for."
+  exit 0
+fi
+
+start=$(date +%s)
+while [ ! -e "$state/hydration-done" ]; do
+  if [ $(($(date +%s) - start)) -ge "$limit" ]; then
+    echo "warning: boat has not finished restoring this machine's disk after ${limit} s; going on" >&2
+    exit 0
+  fi
+  sleep 2
+done
+echo "boat finished restoring this machine's disk; waited $(($(date +%s) - start)) s."

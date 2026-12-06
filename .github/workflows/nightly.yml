@@ -1,0 +1,59 @@
+# Outside-world checks on main, once a night: RustSec advisories for
+# Cargo.lock (cargo-audit, with the ignores and their reasons in
+# .cargo/audit.toml). A new advisory turns this red and opens (or comments on)
+# one issue, instead of turning open pull requests red. One job, on a small
+# boat runner: it builds nothing. Only this repository runs it.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "43 9 * * *" # 09:43 UTC, an off-peak minute
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    name: Nightly
+    if: github.repository == 'pyowell/mokeql'
+    runs-on: boat-small
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write # the report step below, on failure only
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install cargo-audit
+        run: |
+          .github/boat/wait-for-restore
+          .github/boat/setup --audit-only
+
+      - name: Dependency advisories (cargo-audit)
+        run: cargo-audit audit
+
+      - name: Open or update the nightly issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          command -v gh >/dev/null \
+            || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh; }
+          title="Nightly outside-world checks failing"
+          n="$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --title "$title" --body "First failing run: $RUN_URL
+
+          A new RustSec advisory, or a broken nightly. Bump the dependency, or add the advisory to .cargo/audit.toml with its reason."
+          fi
