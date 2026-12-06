@@ -10,6 +10,8 @@
 //!
 //! It runs, in order, stopping at the first failure:
 //!
+//! 0. `cargo xtask patches --check` (seconds): `MOKEQL_PATCHES.md` is current
+//!    and every upstream file MokeQL edits carries the notice ([`patches`]).
 //! 1. `cargo fmt --all -- --check`
 //! 2. `cargo check --workspace --all-targets --locked`
 //! 3. `cargo clippy --workspace --all-targets --locked`: warnings are reported
@@ -22,7 +24,8 @@
 //!    nextest does not run.
 //!
 //! `cargo xtask offline [nextest arguments]` runs step 4 alone, e.g.
-//! `cargo xtask offline -p open-dds`.
+//! `cargo xtask offline -p open-dds`. `cargo xtask patches` writes
+//! `MOKEQL_PATCHES.md` from the notices; `--check` is step 0 alone.
 //!
 //! With `CI` set (boat's `run` and every workflow set it), builds use no
 //! incremental state and line tables only for debuginfo, which a throwaway
@@ -33,6 +36,8 @@
     reason = "a command-line task reports its progress on stderr"
 )]
 
+mod patches;
+
 use std::env;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
@@ -40,10 +45,13 @@ use std::time::Instant;
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
-  pr                      fmt check, cargo check, clippy (warnings reported), offline tests
-                          and doctests: what CI runs, and what to run before pushing
-                          (.github/boat/run cargo xtask pr)
-  offline [nextest args]  the offline tests and doctests only";
+  pr                      the patch-list check, fmt check, cargo check, clippy (warnings
+                          reported), offline tests and doctests: what CI runs, and what to
+                          run before pushing (.github/boat/run cargo xtask pr)
+  offline [nextest args]  the offline tests and doctests only
+  patches [--check]       write MOKEQL_PATCHES.md from the MokeQL notices in upstream files;
+                          --check writes nothing and fails when it is stale or a file that
+                          differs from upstream lacks the notice";
 
 /// The tests that need the Docker services `just start-docker-test-deps`
 /// starts (NDC connectors, Postgres, the auth webhook, plugins), as nextest
@@ -72,6 +80,8 @@ fn main() -> ExitCode {
     let result = match task.as_deref() {
         Some("pr") if rest.is_empty() => pr(),
         Some("offline") => offline(&rest),
+        Some("patches") if rest.is_empty() => patches::run(patches::Mode::Write),
+        Some("patches") if rest == ["--check"] => patches::run(patches::Mode::Check),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -88,6 +98,9 @@ fn main() -> ExitCode {
 
 fn pr() -> Result<(), String> {
     let start = Instant::now();
+    eprintln!("\nxtask: $ cargo xtask patches --check");
+    patches::run(patches::Mode::Check)?;
+    eprintln!("xtask: ok: cargo xtask patches --check");
     run("cargo", &["fmt", "--all", "--", "--check"])?;
     run(
         "cargo",

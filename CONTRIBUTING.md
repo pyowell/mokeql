@@ -1,3 +1,4 @@
+<!-- MokeQL modified this upstream file: rewritten for MokeQL (DCO sign-off, upstream syncs) -->
 # Contributing to MokeQL
 
 Thanks for your interest in MokeQL. This guide covers how to propose changes,

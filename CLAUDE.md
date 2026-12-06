@@ -1,6 +1,9 @@
+<!-- MokeQL modified this upstream file: adds how to build, test and run CI on boat sandboxes -->
 # MokeQL
 
 Before pushing: `.github/boat/run cargo xtask pr`
+
+Editing a file that came from upstream: give it the one-line MokeQL notice; `MOKEQL_PATCHES.md` is generated from the notices, never edited by hand (`cargo xtask patches`, `docs/adr/0012-patch-list-generated-from-notices-in-files.md`).
 
 ## Cloud sandboxes (Boat)
 
