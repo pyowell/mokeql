@@ -21,7 +21,10 @@ fn assert_subset(ours: &Value, theirs: &Value, path: &str) {
     match ours {
         Value::Object(fields) => {
             for (key, value) in fields {
-                assert!(theirs.get(key).is_some(), "{path}.{key}: the connector has none");
+                assert!(
+                    theirs.get(key).is_some(),
+                    "{path}.{key}: the connector has none"
+                );
                 assert_subset(value, &theirs[key], &format!("{path}.{key}"));
             }
         }
@@ -34,8 +37,16 @@ fn the_link_schema_is_a_subset_of_the_connectors() {
     let ours = &link_schema()["schema"];
     let theirs = serde_json::to_value(custom_connector::schema::get_schema()).unwrap();
 
-    assert_subset(&ours["scalar_types"], &theirs["scalar_types"], "scalar_types");
-    assert_subset(&ours["object_types"], &theirs["object_types"], "object_types");
+    assert_subset(
+        &ours["scalar_types"],
+        &theirs["scalar_types"],
+        "scalar_types",
+    );
+    assert_subset(
+        &ours["object_types"],
+        &theirs["object_types"],
+        "object_types",
+    );
     let collections = ours["collections"].as_array().unwrap();
     assert!(!collections.is_empty());
     for collection in collections {

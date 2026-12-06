@@ -149,17 +149,26 @@ async fn serves_a_query(models: usize, roles: usize) {
 
     let filter = RowFilter::for_role(role);
     let expected = expected_actor_ids(filter);
-    assert!(!expected.is_empty(), "role {role}'s filter {filter:?} matches no actor");
+    assert!(
+        !expected.is_empty(),
+        "role {role}'s filter {filter:?} matches no actor"
+    );
     for alias in ["first", "last"] {
         let rows = body["data"][alias]
             .as_array()
             .unwrap_or_else(|| panic!("{alias} is not a list: {body}"));
         for row in rows {
-            assert!(row["movie"].is_object(), "{alias}: a row without its movie: {row}");
+            assert!(
+                row["movie"].is_object(),
+                "{alias}: a row without its movie: {row}"
+            );
         }
         let mut ids: Vec<i64> = rows.iter().map(|row| row["id"].as_i64().unwrap()).collect();
         ids.sort_unstable();
-        assert_eq!(ids, expected, "{alias}: role {role}, filter {filter:?}: {body}");
+        assert_eq!(
+            ids, expected,
+            "{alias}: role {role}, filter {filter:?}: {body}"
+        );
     }
 }
 
@@ -170,7 +179,10 @@ fn expected_actor_ids(filter: Option<RowFilter>) -> Vec<i64> {
     let state = custom_connector::state::init_app_state().unwrap();
     let rating = |movie_id: &Value| {
         let movie_id = i32::try_from(movie_id.as_i64().unwrap()).unwrap();
-        state.movies.get(&movie_id).map(|movie| movie.get("rating").unwrap().clone())
+        state
+            .movies
+            .get(&movie_id)
+            .map(|movie| movie.get("rating").unwrap().clone())
     };
     let mut ids: Vec<i64> = state
         .actors
@@ -178,8 +190,7 @@ fn expected_actor_ids(filter: Option<RowFilter>) -> Vec<i64> {
         .filter(|actor| {
             filter.is_none_or(|filter| {
                 let movie_id = actor.get("movie_id").unwrap();
-                *movie_id == filter.movie_id
-                    || rating(movie_id).is_some_and(|r| r == filter.rating)
+                *movie_id == filter.movie_id || rating(movie_id).is_some_and(|r| r == filter.rating)
             })
         })
         .map(|actor| actor.get("id").unwrap().as_i64().unwrap())
