@@ -1,0 +1,42 @@
+# Tests main after every merge, so that a break two green pull requests make
+# together shows at once. The same command as every pull request,
+# `cargo xtask pr`, on one boat runner. Only this repository's main runs it.
+name: Main
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: main
+  cancel-in-progress: true # only the newest main matters
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  main:
+    name: Main
+    if: github.repository == 'pyowell/mokeql'
+    runs-on: ${{ vars.BOAT_SNAPSHOT && format('boat-large/from={0}', vars.BOAT_SNAPSHOT) || 'boat-large' }}
+    timeout-minutes: 30
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Wait for boat to finish restoring the disk
+        run: .github/boat/wait-for-restore
+
+      - name: Install the toolchain, protoc and cargo-nextest
+        run: .github/boat/setup
+
+      - name: cargo xtask pr (fmt, check, clippy, offline tests, doctests)
+        run: cargo xtask pr
+
+      - name: Show how full the disk is
+        if: always()
+        run: df -h / | tail -1

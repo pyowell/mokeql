@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Runs one command of this repository on a throwaway boat sandbox, on a copy
+# of this worktree as it is now (committed or not), and deletes the sandbox
+# when the command ends, fails or is interrupted. Exits with the command's
+# status. Run it from anywhere in the worktree:
+#
+#   .github/boat/run cargo xtask pr                 # before pushing
+#   .github/boat/run cargo xtask offline -p open-dds
+#   BOAT_TYPE=default .github/boat/run cargo check -p engine --locked
+#
+# `.github/boat/README.md` says how it works.
+#
+# Settings (environment):
+#   BOAT_SNAPSHOT      saved snapshot to start from; unset = a fresh sandbox
+#                      (none exists yet; README.md, "A snapshot later")
+#   BOAT_TYPE          small | default | large (large unless set: the workspace
+#                      is big, and `cargo xtask pr` is the usual command)
+#   BOAT_SETUP         0 skips .github/boat/setup (toolchain, protoc,
+#                      cargo-nextest) before the command; 1 (default) runs it
+#   BOAT_MIN_FREE_GB   free disk required on /home/user before the command (15)
+#   BOAT_MIN_STARTS    starts that must remain before starting one (20)
+#   BOAT_STARTS_WAIT   seconds to wait for starts to free up before giving up (900)
+#   BOAT_TTL           sandbox lifetime in seconds, a backstop if cleanup never
+#                      runs (7200)
+#   BOAT_NAME          sandbox name (default: run-<worktree folder>)
+set -euo pipefail
+
+[ "$#" -gt 0 ] || { echo "usage: .github/boat/run <command...>" >&2; exit 2; }
+command -v boat >/dev/null || PATH="$HOME/.local/bin:$PATH"
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
+export BOAT_NO_UPDATE=1
+
+min_free_gb="${BOAT_MIN_FREE_GB:-15}"
+min_starts="${BOAT_MIN_STARTS:-20}"
+starts_wait="${BOAT_STARTS_WAIT:-900}"
+ttl="${BOAT_TTL:-7200}"
+for n in "$min_free_gb" "$min_starts" "$starts_wait" "$ttl"; do
+  case "$n" in '' | *[!0-9]*) echo "BOAT_MIN_FREE_GB, BOAT_MIN_STARTS, BOAT_STARTS_WAIT and BOAT_TTL must be whole numbers" >&2; exit 2 ;; esac
+done
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+# 1. Nothing secret or real leaves this machine (SECURITY-BOAT.md, rules 1 and
+#    6). `boat push` sends what git tracks and what .gitignore does not
+#    exclude, so those are the files checked. The tracked root `.envrc` is
+#    upstream's direnv loader (it only sources the ignored `.envrc.local`) and
+#    is allowed; any other `.envrc*` is not. `ws/` is the ignored folder for
+#    local helper files (.gitignore), which can hold real metadata.
+secret_like='(^|/)\.env($|\.)|(^|/)\.envrc\.|(.+/)\.envrc$|\.(pem|key|crt|cer|der|p12|pfx|jks|keystore|kdbx|age|gpg|asc)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)|(^|/)\.npmrc$|(^|/)\.netrc$|(^|/)\.pgpass$|(^|/)\.git-credentials$|(^|/)credentials|(^|/)secrets?(/|\.)|(^|/)service[-_]account.*\.json$|(^|/)ws/|\.(bak|mdf|ldf|ndf|bacpac|dacpac|dump|sqlite|sqlite3|db)$'
+found="$({ git ls-files; git ls-files --others --exclude-standard; } | grep -E -i "$secret_like" | grep -v -E '\.envrc\.local\.example$' || true)"
+if [ -n "$found" ]; then
+  echo "Not sending this worktree to boat: these files look like secrets or real data:" >&2
+  printf '%s\n' "$found" | sed 's/^/  /' >&2
+  echo "Remove them, or add them to .gitignore if they must stay here." >&2
+  exit 3
+fi
+
+# 2. Starts guard: the account's sandbox starts are limited (`boat limits`),
+#    and CI runners spend the same budget. Wait while few remain; give up
+#    after BOAT_STARTS_WAIT seconds rather than eat the last starts CI needs.
+"$script_dir/starts-left" --min "$min_starts" --wait "$starts_wait" || exit 8
+
+# 3. Start the sandbox: --no-env (no stored secrets, no GitHub login, rule 2),
+#    --no-snapshots (nothing resumes a throwaway sandbox).
+name="${BOAT_NAME:-run-$(basename "$root")}"
+name="$(printf '%s' "$name" | tr -c 'A-Za-z0-9-' '-' | cut -c1-50)"
+args=(--json --no-env --no-snapshots --name "$name" --type "${BOAT_TYPE:-large}" --ttl "$ttl")
+[ -z "${BOAT_SNAPSHOT:-}" ] || args+=(--from "$BOAT_SNAPSHOT")
+started=$(date +%s)
+id="$(boat new "${args[@]}" | jq -r 'select(.event=="ready") | .id')"
+[ -n "$id" ] || { echo "boat did not start a sandbox" >&2; exit 4; }
+
+# 4. The sandbox is deleted whatever happens (rule 5).
+# shellcheck disable=SC2329 # invoked by the EXIT trap
+cleanup() {
+  boat delete "$id" --yes >/dev/null 2>&1 || echo "Delete sandbox $id by hand: boat delete $id --yes" >&2
+  echo "boat sandbox $id deleted after $(( $(date +%s) - started )) s" >&2
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+echo "boat sandbox $id (${BOAT_TYPE:-large}${BOAT_SNAPSHOT:+, from $BOAT_SNAPSHOT})" >&2
+
+boat push "$id" "$root" --to /home/user/push >/dev/null
+
+# 5. On the sandbox: wait for a snapshot restore, check the disk, set up the
+#    tools, then run the command in a git repo (the engine's build script and
+#    some checks read it) with CI=true.
+quoted="$(printf '%q ' "$@")"
+wait_for_restore="$(sed '1d' "$script_dir/wait-for-restore")"
+setup="${BOAT_SETUP:-1}"
+remote="( $wait_for_restore
+)
+set -e
+free_kb=\$(df -Pk /home/user | awk 'NR==2 {print \$4}')
+if [ -n \"\$free_kb\" ] && [ \"\$free_kb\" -lt $((min_free_gb * 1024 * 1024)) ]; then
+  echo \"boat sandbox has only \$((free_kb / 1024 / 1024)) GB free on /home/user; need BOAT_MIN_FREE_GB ($min_free_gb)\" >&2
+  df -h / >&2
+  exit 6
+fi
+mkdir -p /home/user/work
+rsync -a --checksum --no-times --delete --exclude /.git/ --exclude /target/ /home/user/push/ /home/user/work/
+cd /home/user/work
+[ -d .git ] || git init -q
+git add -A >/dev/null && git -c user.name=boat -c user.email=boat@localhost commit -qm worktree --allow-empty --no-verify
+export CI=true CARGO_TERM_COLOR=always
+export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:\$PATH\"
+[ '$setup' = 0 ] || .github/boat/setup
+set +e
+$quoted
+status=\$?
+[ \"\$status\" = 0 ] || { echo '--- disk' >&2; df -h / >&2; du -sh target 2>/dev/null >&2; }
+exit \$status"
+
+# Off a terminal, boat sends one JSON frame a line. The command's output
+# (frames of type stdout and stderr) is printed as it comes, any other frame
+# (attached, exit, error) as a `boat: {...}` line, and a line that is not
+# JSON as it is. The exit status is boat's, which is the
+# command's.
+frames='fromjson? // {type: "raw", data: (. + "\n")}
+  | if .type == "stdout" or .type == "stderr" or .type == "raw" then .data
+    else "boat: " + (del(.stdout, .stderr) | tojson) + "\n" end'
+set +e
+boat exec "$id" --timeout 0 --stream "$remote" | jq -R -r -j --unbuffered "$frames"
+status=${PIPESTATUS[0]}
+set -e
+exit "$status"

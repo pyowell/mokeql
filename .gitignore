@@ -31,3 +31,30 @@ coverage/
 
 # claude
 .claude
+
+# Secrets and real data: never committed, and never sent to a boat sandbox.
+# `boat push` sends what git tracks and what this file does not exclude, and
+# .github/boat/run refuses a worktree holding a file like these
+# (.github/boat/SECURITY-BOAT.md).
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+id_ecdsa*
+.npmrc
+.netrc
+.pgpass
+.git-credentials
+credentials*
+*.bak
+*.dump
+*.sqlite
+*.sqlite3
+*.db

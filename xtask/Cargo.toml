@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "MokeQL's repository tasks: `cargo xtask pr` is what CI runs and what to run before pushing."
+
+# No dependencies, on purpose: the Cargo.lock entry stays one line, and the
+# task builds in a second before the real work starts.
+
+[lints]
+workspace = true

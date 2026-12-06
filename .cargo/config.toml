@@ -1,2 +1,7 @@
 [net]
 git-fetch-with-cli = true
+
+[alias]
+# `cargo xtask pr`: what the pull-request workflow runs, and what to run
+# before pushing (`.github/boat/run cargo xtask pr`). See xtask/src/main.rs.
+xtask = "run --quiet --locked --package xtask --"

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Makes a fresh boat sandbox or boat CI runner (Ubuntu, x86_64) able to run
+# `cargo xtask pr`: the build dependencies of the Dockerfile and the old CI
+# (protobuf-compiler, libssl-dev, pkg-config), the compiler of
+# rust-toolchain.toml, and cargo-nextest at the version CI uses. With --audit
+# it also installs cargo-audit (a prebuilt binary), for pull requests that
+# change Cargo.lock; --audit-only installs cargo-audit alone, for the nightly.
+# Safe to run again: it skips what is there.
+#
+#   .github/boat/setup            # `.github/boat/run` does this before the command
+#   .github/boat/setup --audit
+#   .github/boat/setup --audit-only
+#
+# Prebuilt binaries go to ~/.local/bin. On a GitHub Actions runner it adds
+# ~/.local/bin and ~/.cargo/bin to GITHUB_PATH for the steps after it.
+set -euo pipefail
+
+NEXTEST_VERSION=0.9.151
+AUDIT_VERSION=0.23.0
+
+audit=0
+build=1
+case "${1:-}" in
+  '') ;;
+  --audit) audit=1 ;;
+  --audit-only) audit=1; build=0 ;;
+  *) echo "usage: .github/boat/setup [--audit | --audit-only]" >&2; exit 2 ;;
+esac
+
+cd "$(dirname "$0")/../.."
+bin="$HOME/.local/bin"
+mkdir -p "$bin"
+export PATH="$bin:$HOME/.cargo/bin:$PATH"
+if [ -n "${GITHUB_PATH:-}" ]; then
+  printf '%s\n' "$bin" "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+fi
+
+if [ "$build" = 1 ]; then
+  # System packages. The French mirror is the fast one from a boat machine
+  # (docs.boat.dev/ci).
+  need=()
+  for pkg in build-essential pkg-config libssl-dev protobuf-compiler curl ca-certificates git jq; do
+    dpkg -s "$pkg" >/dev/null 2>&1 || need+=("$pkg")
+  done
+  if [ "${#need[@]}" -gt 0 ]; then
+    if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+      sudo sed -i 's#http://[a-z.]*archive.ubuntu.com#http://fr.archive.ubuntu.com#g' \
+        /etc/apt/sources.list.d/ubuntu.sources
+    fi
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${need[@]}"
+  fi
+
+  # The compiler of rust-toolchain.toml (rustfmt and clippy come with its
+  # `default` profile).
+  if ! command -v rustup >/dev/null; then
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
+  fi
+  rustup toolchain install 2>/dev/null || rustup show >/dev/null
+  rustc --version
+
+  if ! cargo nextest --version 2>/dev/null | grep "^cargo-nextest $NEXTEST_VERSION " >/dev/null; then
+    curl -fsSL "https://get.nexte.st/$NEXTEST_VERSION/linux" | tar -xz -C "$bin"
+  fi
+  cargo nextest --version | sed -n 1p
+fi
+
+if [ "$audit" = 1 ] && ! cargo-audit --version 2>/dev/null | grep " $AUDIT_VERSION$" >/dev/null; then
+  tmp="$(mktemp -d)"
+  curl -fsSL "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$AUDIT_VERSION/cargo-audit-x86_64-unknown-linux-musl-v$AUDIT_VERSION.tgz" \
+    | tar -xz -C "$tmp"
+  find "$tmp" -type f -name cargo-audit -exec install -m 0755 {} "$bin/cargo-audit" \;
+  rm -rf "$tmp"
+fi
+[ "$audit" = 0 ] || cargo-audit --version

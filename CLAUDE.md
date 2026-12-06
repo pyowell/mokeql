@@ -1,3 +1,30 @@
+# MokeQL
+
+Before pushing: `.github/boat/run cargo xtask pr`
+
+## Cloud sandboxes (Boat)
+
+Builds, tests and CI run on throwaway [boat](https://docs.boat.dev/llms.txt) sandboxes and boat's GitHub Actions runners, never on this Mac: no `cargo build`/`cargo test`, no `target/`, no Docker here. Limits: run `boat limits`; never quote them from memory. `.github/boat/README.md` has the details.
+
+`.github/boat/run <command>` starts a `large` sandbox, copies this worktree into it (committed or not), installs the toolchain (`.github/boat/setup`), runs the command with `CI=true`, deletes the sandbox and exits with the command's status. Run it from the worktree:
+
+| What | Command |
+| --- | --- |
+| Offline tests only (extra arguments go to cargo-nextest) | `.github/boat/run cargo xtask offline -p open-dds` |
+| One crate's build | `BOAT_TYPE=default .github/boat/run cargo check -p engine --locked` |
+
+- `cargo xtask pr` leaves out the tests that need the Docker services (`NEEDS_SERVICES` in `xtask/src/main.rs`); `just test` and the Docker sections below are upstream's and are not wired to boat yet.
+- Starts: every sandbox and every CI job takes one of the account's sandbox starts, which are limited (`boat limits`). `run` waits while fewer than `BOAT_MIN_STARTS` remain (default set in the script); `.github/boat/starts-left` prints how many are left.
+- For several commands on one sandbox: `id=$(boat new --json --no-env --no-snapshots --type large | jq -r 'select(.event=="ready") | .id')`, `boat push "$id" . --to /home/user/push`, `boat exec "$id" --timeout 0 "..."`, and `boat delete "$id" --yes` when done. Always pass the id.
+- No snapshot yet: each run builds from nothing. `.github/boat/README.md`, "A snapshot later", says how to add one.
+- CI: Checks (`checks.yml`, every pull request), Main (`main.yml`, every push to main) and Nightly (`nightly.yml`, cargo-audit) each run one job on a boat runner. The repository is public: jobs run only for this repository's own branches, never for forks, and use no secrets.
+
+### Security rules for boat
+
+Follow the six rules in `.github/boat/SECURITY-BOAT.md` (no secrets, `.env` or real data on boat; `--no-env`; delete every sandbox when done and check `boat list`).
+
+---
+
 Use just to run the tests please
 
 ## Aisura / Remote Dev
