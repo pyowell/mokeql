@@ -2,7 +2,8 @@
 # Makes a fresh boat sandbox or boat CI runner (Ubuntu, x86_64) able to run
 # `cargo xtask pr`: the build dependencies of the Dockerfile and the old CI
 # (protobuf-compiler, libssl-dev, pkg-config), the compiler of
-# rust-toolchain.toml, and cargo-nextest at the version CI uses. With --audit
+# rust-toolchain.toml, cargo-nextest at the version CI uses, and just (for
+# `just test`, the tests that need the Docker services). With --audit
 # it also installs cargo-audit (a prebuilt binary), for pull requests that
 # change Cargo.lock; --audit-only installs cargo-audit alone, for the nightly.
 # Safe to run again: it skips what is there.
@@ -16,6 +17,7 @@
 set -euo pipefail
 
 NEXTEST_VERSION=0.9.151
+JUST_VERSION=1.59.0
 AUDIT_VERSION=0.23.0
 
 audit=0
@@ -63,6 +65,13 @@ if [ "$build" = 1 ]; then
     curl -fsSL "https://get.nexte.st/$NEXTEST_VERSION/linux" | tar -xz -C "$bin"
   fi
   cargo nextest --version | sed -n 1p
+
+  # just runs the Docker-backed test stack (`just test`, which needs Docker).
+  if ! just --version 2>/dev/null | grep "^just $JUST_VERSION$" >/dev/null; then
+    curl -fsSL "https://github.com/casey/just/releases/download/$JUST_VERSION/just-$JUST_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+      | tar -xz -C "$bin" just
+  fi
+  just --version
 fi
 
 if [ "$audit" = 1 ] && ! cargo-audit --version 2>/dev/null | grep " $AUDIT_VERSION$" >/dev/null; then

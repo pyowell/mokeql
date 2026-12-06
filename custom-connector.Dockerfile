@@ -35,6 +35,7 @@ FROM chef AS planner
 COPY .cargo ./.cargo
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY xtask ./xtask
 
 # Prepare the recipe
 RUN cargo chef prepare --recipe-path recipe.json
@@ -53,6 +54,7 @@ RUN cargo chef cook --bin engine --recipe-path recipe.json
 COPY .cargo ./.cargo
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY xtask ./xtask
 
 # Build the app in debug mode as build speed is more important
 RUN cargo build --bin custom-connector

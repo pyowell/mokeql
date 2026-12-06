@@ -5,6 +5,7 @@ FROM rust:1.94.1 AS builder
 WORKDIR /app
 COPY ./Cargo.toml ./Cargo.toml
 COPY ./crates ./crates
+COPY ./xtask ./xtask
 
 # Build only the plugin package in release mode
 RUN cargo build --release --package=pre-parse-plugin-example

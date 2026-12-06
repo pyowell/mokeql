@@ -4,6 +4,7 @@ FROM rust:1.94.1 AS builder
 WORKDIR /app
 COPY ./Cargo.toml ./Cargo.toml
 COPY ./crates ./crates
+COPY ./xtask ./xtask
 
 WORKDIR /app/crates/auth/dev-auth-webhook
 RUN cargo build --release --package=dev-auth-webhook
