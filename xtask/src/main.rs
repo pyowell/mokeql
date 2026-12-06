@@ -175,7 +175,7 @@ const GATED_BENCHES: &str = "iai_*";
 /// How much a benchmark's instruction count (callgrind's `Ir`) may grow
 /// against the merge base before the gate fails: over 3% fails
 /// (docs/spec/14-benchmarking-plan.md, "Gate CI").
-const REGRESSION_LIMIT: &str = "ir=3%";
+const REGRESSION_LIMIT_PERCENT: u32 = 3;
 
 /// The iai-callgrind baseline the merge base's counts are saved as (only
 /// ASCII letters, digits and `_` are allowed in a baseline name).
@@ -255,7 +255,7 @@ impl Side {
             Side::MergeBase => args.push(format!("--save-baseline={BASELINE}")),
             Side::Head => {
                 args.push(format!("--baseline={BASELINE}"));
-                args.push(format!("--callgrind-limits={REGRESSION_LIMIT}"));
+                args.push(format!("--callgrind-limits=ir={REGRESSION_LIMIT_PERCENT}%"));
             }
         }
         args
@@ -328,7 +328,7 @@ fn bench_gate(args: &[String]) -> Result<(), String> {
     remove_worktrees(&gate);
     result?;
     eprintln!(
-        "xtask: bench gate passed in {}: no instruction count grew by more than 3%",
+        "xtask: bench gate passed in {}: no instruction count grew by more than {REGRESSION_LIMIT_PERCENT}%",
         minutes(start.elapsed().as_secs())
     );
     Ok(())
@@ -357,7 +357,7 @@ fn compare(gate: &Path, merge_base: &str, head: &str) -> Result<(), String> {
     match run_benches(gate, Side::Head, head)? {
         BenchOutcome::Passed => Ok(()),
         BenchOutcome::Regressed => Err(format!(
-            "instruction counts grew by more than 3% against the merge base {merge_base}: \
+            "instruction counts grew by more than {REGRESSION_LIMIT_PERCENT}% against the merge base {merge_base}: \
              the benchmarks marked as regressed above"
         )),
         BenchOutcome::Failed => Err("the head's benchmarks failed".to_string()),
@@ -398,7 +398,7 @@ fn run_benches(gate: &Path, side: Side, commit: &str) -> Result<BenchOutcome, St
         .current_dir(&worktree)
         .env("CARGO_TARGET_DIR", side.target_dir(gate))
         .env("IAI_CALLGRIND_HOME", gate.join("iai"));
-    let status = spawn(&mut command)?;
+    let status = run_to_end(&mut command)?;
     Ok(BenchOutcome::from_code(status.code()))
 }
 
@@ -464,7 +464,7 @@ fn git(args: &[&str]) -> Result<String, String> {
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
     let mut command = Command::new(program);
     command.args(args);
-    let status = spawn(&mut command)?;
+    let status = run_to_end(&mut command)?;
     if status.success() {
         Ok(())
     } else {
@@ -473,7 +473,7 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
 }
 
 /// Runs a command to its end, printing it, how long it took and how it ended.
-fn spawn(command: &mut Command) -> Result<ExitStatus, String> {
+fn run_to_end(command: &mut Command) -> Result<ExitStatus, String> {
     let line = describe(command);
     eprintln!("\nxtask: $ {line}");
     let start = Instant::now();
