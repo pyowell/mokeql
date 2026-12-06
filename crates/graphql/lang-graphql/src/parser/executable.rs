@@ -245,6 +245,12 @@ impl Parser<'_> {
     }
     /// The top-level parser for a graphql request
     pub fn parse_executable_document(&mut self) -> super::Result<ExecutableDocument> {
+        // TEST ONLY (#11), never merge: a deliberate slowdown of about 900 instructions (over 3% of the small parse benches) to check the instruction-count gate.
+        let mut spin = 0u64;
+        for i in 0..150u64 {
+            spin = std::hint::black_box(spin.wrapping_add(i));
+        }
+        std::hint::black_box(spin);
         let mut items = vec![];
         while self.peek().is_some() {
             items.push(self.parse_executable_definition()?);
