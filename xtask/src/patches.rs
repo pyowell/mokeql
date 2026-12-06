@@ -7,38 +7,31 @@
 //! // MokeQL modified this upstream file: <one-line reason>
 //! ```
 //!
-//! `cargo xtask patches` finds those notices and writes `MOKEQL_PATCHES.md`
-//! from them, so the list is never edited by hand and parallel branches never
-//! conflict on it. `cargo xtask patches --check` writes nothing and fails when:
-//!
-//! - `MOKEQL_PATCHES.md` differs from what the notices say (stale), or a
-//!   notice is malformed;
-//! - a file that differs from the upstream base lacks the notice, an upstream
-//!   file was deleted, or a file upstream does not have carries the notice.
-//!
-//! The upstream base is the split commit recorded in `xtask/upstream-base`;
-//! upstream's files are the files of that commit's tree. A checkout without
-//! that commit (a boat sandbox gets the worktree without history) checks the
-//! notices and the patch list only, and says so; on GitHub Actions
-//! (`GITHUB_ACTIONS=true`) a missing base is an error, so CI never skips it.
-//! Decision and format: `docs/adr/0012-patch-list-generated-from-notices-in-files.md`.
+//! `cargo xtask patches` writes `MOKEQL_PATCHES.md` from those notices;
+//! `--check` writes nothing and fails when the list is stale or a file that
+//! differs from the upstream base (`xtask/upstream-base`) breaks a rule. The
+//! notice format, how upstream files are recognized, every rule and what
+//! happens without the base: [`ADR`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The decision this module implements.
+const ADR: &str = "docs/adr/0012-patch-list-generated-from-notices-in-files.md";
+
 /// The generated patch list, at the root of the repository.
-pub const PATCH_LIST: &str = "MOKEQL_PATCHES.md";
+const PATCH_LIST: &str = "MOKEQL_PATCHES.md";
 
 /// The file recording the upstream split commit `main` is built on.
-pub const BASE_FILE: &str = "xtask/upstream-base";
+const BASE_FILE: &str = "xtask/upstream-base";
 
 /// What a notice says after its comment opener; the reason follows it.
-pub const MARKER: &str = "MokeQL modified this upstream file:";
+const MARKER: &str = "MokeQL modified this upstream file:";
 
 /// A notice must be within a file's first lines, to be prominent.
 const NOTICE_LINES: usize = 10;
@@ -46,8 +39,33 @@ const NOTICE_LINES: usize = 10;
 /// How much of each file is read when looking for a notice.
 const HEAD_BYTES: u64 = 8 * 1024;
 
-/// Line-comment and block-comment openers a notice may start with.
-const COMMENT_OPENERS: &[&str] = &["<!--", "//", "/*", "--", "#", ";"];
+/// The comment a notice is written in, by file extension (or by name, for a
+/// file without one): opener and closer. Covers the kinds of file upstream
+/// has that hold a comment line; a kind missing here gets no suggested line.
+const COMMENT_SYNTAX: &[(&[&str], &str, &str)] = &[
+    (&["rs"], "//", ""),
+    (&["md", "html"], "<!--", " -->"),
+    (&["sql"], "--", ""),
+    (
+        &[
+            "toml",
+            "yaml",
+            "yml",
+            "nix",
+            "sh",
+            "gql",
+            "graphql",
+            "gitignore",
+            "dockerignore",
+            "prettierignore",
+            "envrc",
+            "Dockerfile",
+            "justfile",
+        ],
+        "#",
+        "",
+    ),
+];
 
 /// Upstream files that cannot carry a notice, with the reason. They may differ
 /// from upstream without one and are listed in `MOKEQL_PATCHES.md` by this
@@ -66,9 +84,11 @@ pub enum Mode {
     Check,
 }
 
-/// Runs `cargo xtask patches` (`Mode::Write`) or `--check` in the repository
-/// at `root`. The error lists every problem found.
-pub fn run(root: &Path, mode: Mode) -> Result<(), String> {
+/// Runs `cargo xtask patches` (`Mode::Write`) or `--check` in the git
+/// working tree of the current directory. The error lists every problem.
+pub fn run(mode: Mode) -> Result<(), String> {
+    let root = repository_root()?;
+    let root = root.as_path();
     let base = read_base(root)?;
     let files = repository_files(root)?;
     let (notices, mut problems) = find_notices(root, &files);
@@ -81,8 +101,13 @@ pub fn run(root: &Path, mode: Mode) -> Result<(), String> {
             if current != rendered {
                 fs::write(&path, &rendered)
                     .map_err(|err| format!("{PATCH_LIST}: could not write: {err}"))?;
-                eprintln!("xtask: wrote {PATCH_LIST} ({} files)", notices.len());
+                eprintln!("xtask: wrote {PATCH_LIST}");
             }
+            eprintln!(
+                "xtask: {} upstream files carry the notice (phase B of the rebrand starts at \
+                 about 50, ADR 0004)",
+                notices.len()
+            );
         }
         Mode::Check => {
             if current != rendered {
@@ -95,7 +120,14 @@ pub fn run(root: &Path, mode: Mode) -> Result<(), String> {
     }
 
     if has_commit(root, &base) {
-        problems.extend(upstream_problems(root, &base, &notices)?);
+        if git(root, &["merge-base", "--is-ancestor", &base, "HEAD"]).is_ok() {
+            problems.extend(upstream_problems(root, &base, &notices)?);
+        } else {
+            problems.push(format!(
+                "the upstream base {base} ({BASE_FILE}) is not in the history of HEAD: record \
+                 a split commit that main contains ({ADR})"
+            ));
+        }
     } else if env::var("GITHUB_ACTIONS").is_ok_and(|value| value == "true") {
         problems.push(format!(
             "the upstream base {base} ({BASE_FILE}) is not in this checkout: CI must check out \
@@ -207,20 +239,20 @@ fn read_head(path: &Path) -> Option<String> {
 /// comment its closer.
 fn parse_notice(line: &str) -> Option<&str> {
     let line = line.trim();
-    let after_opener = COMMENT_OPENERS
-        .iter()
-        .find_map(|opener| line.strip_prefix(opener))?;
-    let reason = after_opener.trim_start().strip_prefix(MARKER)?.trim();
-    let reason = reason
-        .strip_suffix("-->")
-        .or_else(|| reason.strip_suffix("*/"))
-        .unwrap_or(reason);
-    Some(reason.trim())
+    COMMENT_SYNTAX.iter().find_map(|(_, opener, closer)| {
+        let reason = line
+            .strip_prefix(opener)?
+            .trim_start()
+            .strip_prefix(MARKER)?
+            .trim();
+        let reason = reason.strip_suffix(closer.trim()).unwrap_or(reason);
+        Some(reason.trim())
+    })
 }
 
-/// `MOKEQL_PATCHES.md`, from the notices.
+/// `MOKEQL_PATCHES.md`, from the notices. It carries no count, so branches
+/// that each add a notice touch only their own rows.
 fn render(base: &str, notices: &BTreeMap<String, String>) -> String {
-    let count = notices.len();
     // Writing to a String cannot fail.
     let mut noticed = String::new();
     for (file, reason) in notices {
@@ -239,11 +271,9 @@ fn render(base: &str, notices: &BTreeMap<String, String>) -> String {
          (`MokeQL modified this upstream file:` and a reason, in a comment), as Apache-2.0 \
          §4(b) asks, and this list is made from those notices. `cargo xtask patches --check` \
          fails when this list is stale or when a file that differs from upstream lacks the \
-         notice. Format and rules: \
-         [ADR 0012](docs/adr/0012-patch-list-generated-from-notices-in-files.md).\n\n\
+         notice. Format and rules: [ADR 0012]({ADR}).\n\n\
          Upstream base: split commit `{base}`, recorded in `{BASE_FILE}`.\n\n\
-         Upstream files with the notice: {count}. Phase B of the rebrand starts when this list \
-         passes about 50 files (ADR 0004).\n\n\
+         Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).\n\n\
          | File | Why MokeQL edits it |\n|---|---|\n\
          {noticed}\n\
          ## Upstream files that cannot carry the notice\n\n\
@@ -288,7 +318,7 @@ fn upstream_problems(
             problems.push(format!(
                 "`{file}`: an upstream file is deleted. The patch list cannot record a \
                  removal, and a removal conflicts with every upstream change to the file: \
-                 keep the file, or settle removals in a new ADR first (see ADR 0012)"
+                 keep the file, or settle removals in a new ADR first ({ADR})"
             ));
         } else if !notices.contains_key(file) && !NO_NOTICE.iter().any(|(path, _)| path == file) {
             problems.push(format!(
@@ -311,25 +341,30 @@ fn upstream_problems(
 /// What to add to an upstream file MokeQL edits, in its comment syntax.
 fn notice_hint(file: &str) -> String {
     let name = file.rsplit('/').next().unwrap_or(file);
-    let extension = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-    let line = match extension {
-        "rs" | "js" | "ts" | "css" | "proto" | "c" | "h" | "go" => {
-            format!("// {MARKER} <one-line reason>")
-        }
-        "md" | "html" | "xml" | "svg" => format!("<!-- {MARKER} <one-line reason> -->"),
-        "sql" => format!("-- {MARKER} <one-line reason>"),
-        "json" | "snap" | "lock" => {
-            return format!(
-                "A `.{extension}` file cannot hold a comment line: keep it as upstream has \
-                 it, or add it to `NO_NOTICE` in xtask/src/patches.rs with the reason"
-            );
-        }
-        _ => format!("# {MARKER} <one-line reason>"),
-    };
-    format!(
-        "Add this line within its first {NOTICE_LINES} lines (after a `#!` line if any), \
-         then run `cargo xtask patches`:\n    {line}"
-    )
+    let kind = name
+        .rsplit_once('.')
+        .map_or(name, |(_, extension)| extension);
+    let syntax = COMMENT_SYNTAX
+        .iter()
+        .find(|(kinds, _, _)| kinds.contains(&kind));
+    match syntax {
+        Some((_, opener, closer)) => format!(
+            "Add this line within its first {NOTICE_LINES} lines (after a `#!` line or front \
+             matter if any), then run `cargo xtask patches`:\n    \
+             {opener} {MARKER} <one-line reason>{closer}"
+        ),
+        None => format!(
+            "xtask knows no comment syntax for `{name}` (JSON, snapshots and plain-text \
+             fixtures cannot hold one): keep the file as upstream has it, or add a rule with \
+             the reason to `COMMENT_SYNTAX` or `NO_NOTICE` in xtask/src/patches.rs ({ADR})"
+        ),
+    }
+}
+
+/// The top of the git working tree of the current directory.
+fn repository_root() -> Result<PathBuf, String> {
+    let top = git(Path::new("."), &["rev-parse", "--show-toplevel"])?;
+    Ok(PathBuf::from(String::from_utf8_lossy(&top).trim_end()))
 }
 
 /// Runs git in `root`, returning its standard output.

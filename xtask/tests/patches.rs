@@ -146,6 +146,7 @@ fn main_built_on_upstream() -> Repo {
     repo.write("Cargo.lock", "# generated\nversion = 4\n");
     repo.write("README.md", "# Engine\n\nUpstream's README.\n");
     repo.write("src/lib.rs", "pub fn f() {}\n");
+    repo.write("tests/request.json", "{\"query\": \"{ albums { id } }\"}\n");
     let base = repo.commit("upstream");
 
     repo.write(
@@ -181,10 +182,6 @@ fn the_patch_list_is_generated_from_the_notices_and_says_so_at_its_top() {
     );
     assert!(
         list.contains("| `src/lib.rs` | adds g for the MCP frontend |\n"),
-        "{list}"
-    );
-    assert!(
-        list.contains("Upstream files with the notice: 1."),
         "{list}"
     );
     assert!(list.contains("| `Cargo.lock` |"), "{list}");
@@ -292,6 +289,46 @@ fn a_notice_below_the_first_lines_does_not_count() {
     assert_fails_with(
         &repo.xtask(&["patches", "--check"]),
         &["`README.md` differs from upstream but lacks the MokeQL notice"],
+    );
+}
+
+#[test]
+fn an_edited_file_that_cannot_hold_a_comment_gets_no_comment_line_suggested() {
+    let repo = main_built_on_upstream();
+    repo.write(
+        "tests/request.json",
+        "{\"query\": \"{ artists { id } }\"}\n",
+    );
+
+    let output = repo.xtask(&["patches", "--check"]);
+    assert_fails_with(
+        &output,
+        &[
+            "`tests/request.json` differs from upstream but lacks the MokeQL notice",
+            "xtask knows no comment syntax for `request.json`",
+        ],
+    );
+    assert!(
+        !stderr(&output).contains("# MokeQL modified"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn an_upstream_base_outside_the_history_of_head_fails() {
+    let repo = main_built_on_upstream();
+    repo.git(&["switch", "-q", "-c", "elsewhere"]);
+    repo.write("other.txt", "not on main\n");
+    let elsewhere = repo.commit("a commit main does not contain");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("xtask/upstream-base", &format!("{elsewhere}\n"));
+
+    assert_fails_with(
+        &repo.xtask(&["patches", "--check"]),
+        &[&format!(
+            "the upstream base {elsewhere} (xtask/upstream-base) is not in the history of HEAD"
+        )],
     );
 }
 

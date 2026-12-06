@@ -39,7 +39,6 @@
 mod patches;
 
 use std::env;
-use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
@@ -81,10 +80,8 @@ fn main() -> ExitCode {
     let result = match task.as_deref() {
         Some("pr") if rest.is_empty() => pr(),
         Some("offline") => offline(&rest),
-        Some("patches") if rest.is_empty() => {
-            repository_root().and_then(|root| patches::run(&root, patches::Mode::Write))
-        }
-        Some("patches") if rest == ["--check"] => patches_check(),
+        Some("patches") if rest.is_empty() => patches::run(patches::Mode::Write),
+        Some("patches") if rest == ["--check"] => patches::run(patches::Mode::Check),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -102,7 +99,7 @@ fn main() -> ExitCode {
 fn pr() -> Result<(), String> {
     let start = Instant::now();
     eprintln!("\nxtask: $ cargo xtask patches --check");
-    patches_check()?;
+    patches::run(patches::Mode::Check)?;
     eprintln!("xtask: ok: cargo xtask patches --check");
     run("cargo", &["fmt", "--all", "--", "--check"])?;
     run(
@@ -155,27 +152,6 @@ fn offline(extra: &[String]) -> Result<(), String> {
         "cargo",
         &["test", "--doc", "--workspace", "--locked", "--no-fail-fast"],
     )
-}
-
-fn patches_check() -> Result<(), String> {
-    patches::run(&repository_root()?, patches::Mode::Check)
-}
-
-/// The top of the git working tree the task runs in.
-fn repository_root() -> Result<PathBuf, String> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(|err| format!("git rev-parse --show-toplevel: could not start: {err}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "not in a git working tree: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(PathBuf::from(
-        String::from_utf8_lossy(&output.stdout).trim_end(),
-    ))
 }
 
 /// Runs one command, printing it and how long it took.
