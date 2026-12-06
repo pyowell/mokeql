@@ -5,7 +5,7 @@ Heavy work for MokeQL runs on throwaway [boat](https://docs.boat.dev/llms.txt) s
 | File | What it does |
 | --- | --- |
 | `run` | Runs one command on a new sandbox (`large` unless `BOAT_TYPE` says otherwise), on a copy of this worktree as it is, committed or not, with `CI=true`. It deletes the sandbox afterwards and exits with the command's status. Before starting, it refuses a worktree holding anything secret-looking, and waits while fewer than `BOAT_MIN_STARTS` sandbox starts remain (default set in the script), giving up after `BOAT_STARTS_WAIT`. On the sandbox it waits for a snapshot restore, checks for `BOAT_MIN_FREE_GB` free disk, and runs `setup` unless `BOAT_SETUP=0`. It uses `--no-env` and `--no-snapshots`, with `BOAT_TTL` as a backstop. The script header lists every setting. |
-| `setup` | Makes a fresh Ubuntu sandbox or runner able to build: `protobuf-compiler`, `libssl-dev`, `pkg-config`, the toolchain of `rust-toolchain.toml` (1.94.1) and cargo-nextest 0.9.151. `--audit` adds cargo-audit 0.23.0; `--audit-only` installs that alone. It skips whatever is already installed. |
+| `setup` | Makes a fresh Ubuntu sandbox or runner able to build: `protobuf-compiler`, `libssl-dev`, `pkg-config`, the toolchain of `rust-toolchain.toml` (1.94.1) and cargo-nextest 0.9.151. `--audit` adds cargo-audit 0.23.0; `--audit-only` installs that alone. `--bench` adds valgrind and the prebuilt iai-callgrind-runner 0.16.1 (SHA-256 checked) for the instruction-count gate. It skips whatever is already installed. |
 | `starts-left` | Prints the sandbox starts left (`boat limits --json`). `--min N --wait S` waits for at least N, then gives up (exit 8). It needs a boat login, so it runs on a developer's machine, not in CI. |
 | `wait-for-restore` | Waits until boat has restored the disk of a machine started from a snapshot, so nothing heavy runs before that. On a fresh machine it does nothing. |
 
@@ -34,7 +34,7 @@ The last eight were found by running the whole workspace on a sandbox with no se
 
 `cargo xtask offline [nextest args]` runs only the tests.
 
-The Checks job adds two diff-scoped steps, both a few seconds long: actionlint when a pull request changes `.github/workflows/` or `.github/actionlint.yaml`, and `cargo-audit` when it changes `Cargo.lock`. The audit fails only on a vulnerability that the pull request's `Cargo.lock` has and the base's has not; the nightly audits the whole lockfile.
+The Checks job adds diff-scoped steps: actionlint when a pull request changes `.github/workflows/` or `.github/actionlint.yaml`, and `cargo-audit` when it changes `Cargo.lock`, both a few seconds long; and, after `cargo xtask pr`, the instruction-count gate `cargo xtask bench-gate` when it changes anything that can move an instruction count (`crates/`, `xtask/`, the Cargo files, the toolchain, the gate itself). The gate builds and runs every `iai_*` bench target on the merge base and on the head and fails on a regression over 3% (`xtask/src/main.rs`). The audit fails only on a vulnerability that the pull request's `Cargo.lock` has and the base's has not; the nightly audits the whole lockfile.
 
 ## CI
 
@@ -42,7 +42,7 @@ Every workflow run is one job on a boat runner, because every job spends one san
 
 | Workflow | When | Runner | What |
 | --- | --- | --- | --- |
-| `checks.yml` (Checks) | each push to a pull request, with `cancel-in-progress` | `boat-large` | actionlint and cargo-audit when their files change, then `cargo xtask pr` |
+| `checks.yml` (Checks) | each push to a pull request, with `cancel-in-progress` | `boat-large` | actionlint and cargo-audit when their files change, then `cargo xtask pr`, then the instruction-count gate when Rust code changes |
 | `main.yml` (Main) | each push to `main`, with `cancel-in-progress` | `boat-large` | `cargo xtask pr` |
 | `nightly.yml` (Nightly) | 09:43 UTC, and by hand | `boat-small` | `cargo-audit audit` (new RustSec advisories). On failure it opens one issue, or comments on the one already open. |
 

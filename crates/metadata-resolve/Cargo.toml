@@ -11,6 +11,12 @@ bench = false
 name = "metadata_resolve"
 harness = false
 
+# Instruction counts of the same resolves, for the pull-request gate
+# (`cargo xtask bench-gate`). Every bench target named `iai_*` is in the gate.
+[[bench]]
+name = "iai_metadata_resolve"
+harness = false
+
 [dependencies]
 error-context = { path = "../utils/error-context" }
 graphql-types = { path = "../graphql/graphql-types" }
@@ -41,6 +47,8 @@ url = { workspace = true }
 [dev-dependencies]
 insta = { workspace = true }
 criterion = { workspace = true }
+iai-callgrind = { workspace = true }
+mimalloc = { workspace = true }
 
 [lints]
 workspace = true
