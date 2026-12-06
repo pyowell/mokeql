@@ -1,8 +1,11 @@
 //! Instruction counts of metadata resolution, for the pull-request gate.
 //!
-//! The same test cases as the `metadata_resolve` group of the criterion bench
+//! The test cases of the `metadata_resolve` group of the criterion bench
 //! `metadata_resolve.rs`, counted by callgrind through iai-callgrind instead
-//! of timed. Each benchmark runs once, in a process of its own under
+//! of timed, except `simple` (empty metadata): its 18,000 or so instructions
+//! are fixed overhead, not a hot path, and the few thousand instructions that
+//! the memory layout alone can move (see `Side::name` in `xtask/src/main.rs`)
+//! are over 3% of them. Each benchmark runs once, in a process of its own under
 //! valgrind; reading and deserializing the metadata is its setup and is not
 //! counted, only `metadata_resolve::resolve` is.
 //!
@@ -38,7 +41,6 @@ fn metadata(case: &str) -> open_dds::Metadata {
 }
 
 #[library_benchmark]
-#[bench::simple(args = ("simple"), setup = metadata)]
 #[bench::boolean_expression_basic(args = ("boolean_expression_type/basic"), setup = metadata)]
 #[bench::model_with_arguments(
     args = ("models/all_args_are_set_including_connector_link_presets"),
