@@ -1,0 +1,17 @@
+MokeQL
+Copyright 2026 The MokeQL contributors
+
+MokeQL is derived from Hasura v3 (https://github.com/hasura/graphql-engine),
+Copyright Hasura, Inc., licensed under the Apache License, Version 2.0. This
+project's files are modified from the original; modifications are tracked in
+the git history.
+
+Third-party material bundled in this repository:
+
+- crates/graphql/lang-graphql/tests/query_testdata and schema_testdata contain
+  test cases copied from apollo-rs (https://github.com/apollographql/apollo-rs),
+  Copyright 2021 Apollo Graph, Inc., licensed under the MIT License; see
+  crates/graphql/lang-graphql/tests/LICENSE-MIT.
+- crates/engine/src/index.html is adapted from the GraphiQL CDN example
+  (https://github.com/graphql/graphiql), Copyright (c) 2021 GraphQL
+  Contributors, licensed under the MIT License.
