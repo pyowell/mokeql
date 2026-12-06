@@ -2,7 +2,7 @@
 
 MokeQL is an instant MCP server and GraphQL engine built on the Hasura v3 engine, all Rust, judged on end-to-end latency. The specification is in [`docs/spec/`](docs/spec/README.md); where anything else in this repository disagrees with it, the spec wins. Decisions are in [`docs/adr/`](docs/adr/), the glossary in [`CONTEXT.md`](CONTEXT.md).
 
-How to build, test and run is in [`CLAUDE.md`](CLAUDE.md). Builds, tests and benchmarks run on boat, never on a developer's machine: the boat section of `CLAUDE.md` and the one pre-push command it names say how. Until that section lands, run nothing heavy locally (no `cargo build`, `cargo test` or Docker); CI checks pull requests. Parts of `CLAUDE.md` still describe upstream's private repository (`crates/cloud/...`, `postgres_promptql`, `ci.docker-compose.yaml`); trust `docs/spec/` over them.
+How to build, test and run is in [`CLAUDE.md`](CLAUDE.md). Builds, tests and benchmarks run on boat, never on a developer's machine: the boat section of `CLAUDE.md` says how, and the one pre-push command is `.github/boat/run cargo xtask pr`. Run nothing heavy locally (no `cargo build`, `cargo test` or Docker); CI checks pull requests on boat runners. Parts of `CLAUDE.md` still describe upstream's private repository (`crates/cloud/...`, `postgres_promptql`, `ci.docker-compose.yaml`); trust `docs/spec/` over them.
 
 ## Standing rules (Paul)
 
