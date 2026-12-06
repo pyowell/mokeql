@@ -15,7 +15,14 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes |
 | `CONTRIBUTING.md` | rewritten for MokeQL (DCO sign-off, upstream syncs) |
 | `Cargo.toml` | adds the xtask crate to the workspace |
+| `Dockerfile` | copies the xtask workspace crate into the build |
 | `README.md` | rewritten as MokeQL's README |
+| `custom-connector.Dockerfile` | copies the xtask workspace crate into the build |
+| `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |
+| `justfile` | drops services and compose files this repository lacks, so just test runs on boat |
+| `pre-ndc-request-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
+| `pre-ndc-response-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
+| `pre-parse-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
 
 ## Upstream files that cannot carry the notice
 

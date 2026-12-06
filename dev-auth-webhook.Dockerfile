@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: copies the xtask workspace crate into the build
 # This should match the Rust version in rust-toolchain.yaml and the other Dockerfiles.
 FROM rust:1.94.1 AS builder
 

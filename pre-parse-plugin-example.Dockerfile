@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: copies the xtask workspace crate into the build
 # Build the plugin binary
 # Match Rust version used elsewhere (see rust-toolchain.yaml and dev-auth-webhook.Dockerfile)
 FROM rust:1.94.1 AS builder

@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: drops services and compose files this repository lacks, so just test runs on boat
 set positional-arguments := true
 set shell := ["bash", "-c"]
 
