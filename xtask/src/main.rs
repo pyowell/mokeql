@@ -10,6 +10,8 @@
 //!
 //! It runs, in order, stopping at the first failure:
 //!
+//! 0. `cargo xtask patches --check` (seconds): `MOKEQL_PATCHES.md` is current
+//!    and every upstream file MokeQL edits carries the notice ([`patches`]).
 //! 1. `cargo fmt --all -- --check`
 //! 2. `cargo check --workspace --all-targets --locked`
 //! 3. `cargo clippy --workspace --all-targets --locked`: warnings are reported
@@ -22,7 +24,8 @@
 //!    nextest does not run.
 //!
 //! `cargo xtask offline [nextest arguments]` runs step 4 alone, e.g.
-//! `cargo xtask offline -p open-dds`.
+//! `cargo xtask offline -p open-dds`. `cargo xtask patches` writes
+//! `MOKEQL_PATCHES.md` from the notices; `--check` is step 0 alone.
 //!
 //! With `CI` set (boat's `run` and every workflow set it), builds use no
 //! incremental state and line tables only for debuginfo, which a throwaway
@@ -33,17 +36,23 @@
     reason = "a command-line task reports its progress on stderr"
 )]
 
+mod patches;
+
 use std::env;
+use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
-  pr                      fmt check, cargo check, clippy (warnings reported), offline tests
-                          and doctests: what CI runs, and what to run before pushing
-                          (.github/boat/run cargo xtask pr)
-  offline [nextest args]  the offline tests and doctests only";
+  pr                      the patch-list check, fmt check, cargo check, clippy (warnings
+                          reported), offline tests and doctests: what CI runs, and what to
+                          run before pushing (.github/boat/run cargo xtask pr)
+  offline [nextest args]  the offline tests and doctests only
+  patches [--check]       write MOKEQL_PATCHES.md from the MokeQL notices in upstream files;
+                          --check writes nothing and fails when it is stale or a file that
+                          differs from upstream lacks the notice";
 
 /// The tests that need the Docker services `just start-docker-test-deps`
 /// starts (NDC connectors, Postgres, the auth webhook, plugins), as nextest
@@ -72,6 +81,10 @@ fn main() -> ExitCode {
     let result = match task.as_deref() {
         Some("pr") if rest.is_empty() => pr(),
         Some("offline") => offline(&rest),
+        Some("patches") if rest.is_empty() => {
+            repository_root().and_then(|root| patches::run(&root, patches::Mode::Write))
+        }
+        Some("patches") if rest == ["--check"] => patches_check(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -88,6 +101,9 @@ fn main() -> ExitCode {
 
 fn pr() -> Result<(), String> {
     let start = Instant::now();
+    eprintln!("\nxtask: $ cargo xtask patches --check");
+    patches_check()?;
+    eprintln!("xtask: ok: cargo xtask patches --check");
     run("cargo", &["fmt", "--all", "--", "--check"])?;
     run(
         "cargo",
@@ -139,6 +155,27 @@ fn offline(extra: &[String]) -> Result<(), String> {
         "cargo",
         &["test", "--doc", "--workspace", "--locked", "--no-fail-fast"],
     )
+}
+
+fn patches_check() -> Result<(), String> {
+    patches::run(&repository_root()?, patches::Mode::Check)
+}
+
+/// The top of the git working tree the task runs in.
+fn repository_root() -> Result<PathBuf, String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|err| format!("git rev-parse --show-toplevel: could not start: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "not in a git working tree: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&output.stdout).trim_end(),
+    ))
 }
 
 /// Runs one command, printing it and how long it took.

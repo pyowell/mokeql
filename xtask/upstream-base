@@ -1,0 +1,7 @@
+# The upstream split commit MokeQL's main is built on: the newest commit of
+# `git subtree split --prefix=v3` of upstream (scripts/sync-upstream.sh makes
+# the split) that main contains. `cargo xtask patches --check` compares the
+# working tree with this commit's tree. A sync that brings in newer upstream
+# commits updates it in the same pull request, to a split commit in main's
+# history. See docs/adr/0012-patch-list-generated-from-notices-in-files.md.
+4e6f996bbe45c0f7e7497c7b13bbe022c456f1d5

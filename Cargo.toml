@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: adds the xtask crate to the workspace
 [workspace]
 resolver = "2"
 

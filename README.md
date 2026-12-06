@@ -1,3 +1,4 @@
+<!-- MokeQL modified this upstream file: rewritten as MokeQL's README -->
 # MokeQL
 
 MokeQL is an instant MCP server and GraphQL engine built on Hasura v3. Its

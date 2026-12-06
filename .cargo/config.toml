@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: adds the cargo xtask alias for MokeQL's repository tasks
 [net]
 git-fetch-with-cli = true
 
