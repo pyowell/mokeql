@@ -47,6 +47,10 @@
 //! `cargo xtask supergraphs [arguments]` writes the synthetic supergraphs the
 //! benchmarks use (`crates/utils/synthetic-supergraph`), by default every
 //! preset into `target/synthetic-supergraphs`; `--help` lists its arguments.
+//! Like every task it runs on boat, where the files last as long as the
+//! sandbox, so run it in the same `.github/boat/run` as the command that
+//! reads them, e.g.
+//! `.github/boat/run bash -c 'cargo xtask supergraphs && <benchmark>'`.
 //!
 //! With `CI` set (boat's `run` and every workflow set it), builds use no
 //! incremental state and line tables only for debuginfo, which a throwaway
@@ -86,7 +90,8 @@ tasks:
                           its stack, writes target/bench/<workload>.json
                           (.github/boat/run cargo xtask bench)
   supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
-                          models; 1, 10 and 20 roles) to target/synthetic-supergraphs;
+                          models; 1, 10 and 20 roles) to target/synthetic-supergraphs,
+                          on boat in the same run as what reads them;
                           `cargo xtask supergraphs --help` for the arguments";
 
 const SMOKE_WORKLOAD: &str = "crates/latency-harness/workloads/smoke.json";

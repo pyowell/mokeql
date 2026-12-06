@@ -309,27 +309,54 @@ fn far_movie(shape: &Shape, index: usize) -> Option<usize> {
     (movies > 0).then(|| 2 * ((index / 2 * 7 + 3) % movies) + 1)
 }
 
-/// The relationships of model `index`: (name, target model, Object or Array,
-/// source field, target field).
-fn relationships(
-    shape: &Shape,
-    index: usize,
-) -> Vec<(
-    &'static str,
-    usize,
-    &'static str,
-    &'static str,
-    &'static str,
-)> {
+/// A relationship from one model's type to another model.
+struct Relationship {
+    name: &'static str,
+    /// The target model's index.
+    target: usize,
+    /// Object (an actor's movie) or Array (a movie's actors).
+    target_kind: ModelKind,
+    source_field: &'static str,
+    target_field: &'static str,
+}
+
+impl Relationship {
+    fn movie(name: &'static str, target: usize) -> Self {
+        Self {
+            name,
+            target,
+            target_kind: ModelKind::Movie,
+            source_field: "movieId",
+            target_field: "id",
+        }
+    }
+
+    /// OpenDD's `relationshipType`.
+    fn relationship_type(&self) -> &'static str {
+        match self.target_kind {
+            ModelKind::Movie => "Object",
+            ModelKind::Actor => "Array",
+        }
+    }
+}
+
+/// The relationships of model `index`.
+fn relationships(shape: &Shape, index: usize) -> Vec<Relationship> {
     match model_kind(index) {
         ModelKind::Actor => [
-            neighbour_movie(shape, index).map(|movie| ("movie", movie, "Object", "movieId", "id")),
-            far_movie(shape, index).map(|movie| ("crossMovie", movie, "Object", "movieId", "id")),
+            neighbour_movie(shape, index).map(|movie| Relationship::movie("movie", movie)),
+            far_movie(shape, index).map(|movie| Relationship::movie("crossMovie", movie)),
         ]
         .into_iter()
         .flatten()
         .collect(),
-        ModelKind::Movie => vec![("actors", index - 1, "Array", "id", "movieId")],
+        ModelKind::Movie => vec![Relationship {
+            name: "actors",
+            target: index - 1,
+            target_kind: ModelKind::Actor,
+            source_field: "id",
+            target_field: "movieId",
+        }],
     }
 }
 
@@ -341,7 +368,7 @@ fn model_objects(shape: &Shape, index: usize, objects: &mut Vec<Value>) {
     let bool_exp = bool_exp_name(index);
     let root = select_many_root_field(index);
     let relationships = relationships(shape, index);
-    let [key, hidden, _] = info.fields;
+    let [(id_field, ..), (hidden_field, ..), _] = info.fields;
 
     objects.push(json!({
         "kind": "ObjectType",
@@ -377,7 +404,7 @@ fn model_objects(shape: &Shape, index: usize, objects: &mut Vec<Value>) {
             "permissions": (0..shape.roles).map(|role| {
                 let allowed: Vec<&str> = info.fields.iter()
                     .map(|(name, ..)| *name)
-                    .filter(|name| role % 2 == 0 || *name != hidden.0)
+                    .filter(|name| role % 2 == 0 || *name != hidden_field)
                     .collect();
                 json!({
                     "role": role_name(role),
@@ -399,9 +426,9 @@ fn model_objects(shape: &Shape, index: usize, objects: &mut Vec<Value>) {
                         "fieldName": name,
                         "booleanExpressionType": format!("{}BoolExp", ty.trim_end_matches('!')),
                     })).collect::<Vec<_>>(),
-                    "comparableRelationships": relationships.iter().map(|(name, target, ..)| json!({
-                        "relationshipName": name,
-                        "booleanExpressionType": bool_exp_name(*target),
+                    "comparableRelationships": relationships.iter().map(|relationship| json!({
+                        "relationshipName": relationship.name,
+                        "booleanExpressionType": bool_exp_name(relationship.target),
                     })).collect::<Vec<_>>(),
                 }
             },
@@ -436,7 +463,7 @@ fn model_objects(shape: &Shape, index: usize, objects: &mut Vec<Value>) {
                 "selectUniques": [
                     {
                         "queryRootField": format!("{root}ById"),
-                        "uniqueIdentifier": [key.0],
+                        "uniqueIdentifier": [id_field],
                     }
                 ],
                 "selectMany": { "queryRootField": root },
@@ -460,28 +487,32 @@ fn model_objects(shape: &Shape, index: usize, objects: &mut Vec<Value>) {
         },
     }));
 
-    for (name, target, relationship_type, source_field, target_field) in relationships {
+    for relationship in relationships {
         objects.push(json!({
             "kind": "Relationship",
             "version": "v1",
             "definition": {
-                "name": name,
+                "name": relationship.name,
                 "sourceType": object_type,
                 "description": format!(
-                    "The {} of {} model {index:04}, from model {target:04}.",
-                    if relationship_type == "Array" { "actors" } else { "movie" },
+                    "The {} of {} model {index:04}, from model {:04}.",
+                    match relationship.target_kind {
+                        ModelKind::Actor => "actors",
+                        ModelKind::Movie => "movie",
+                    },
                     info.noun,
+                    relationship.target,
                 ),
                 "target": {
                     "model": {
-                        "name": model_name(target),
-                        "relationshipType": relationship_type,
+                        "name": model_name(relationship.target),
+                        "relationshipType": relationship.relationship_type(),
                     }
                 },
                 "mapping": [
                     {
-                        "source": { "fieldPath": [{ "fieldName": source_field }] },
-                        "target": { "modelField": [{ "fieldName": target_field }] },
+                        "source": { "fieldPath": [{ "fieldName": relationship.source_field }] },
+                        "target": { "modelField": [{ "fieldName": relationship.target_field }] },
                     }
                 ],
             },
@@ -552,7 +583,9 @@ fn scalar_boolean_expression(scalar: &str) -> Value {
 }
 
 /// The custom connector's schema, cut down to what the models use: two
-/// scalars, the `actor` and `movie` object types and their collections.
+/// scalars, the `actor` and `movie` object types and their collections,
+/// without descriptions (the OpenDD objects carry those).
+/// `tests/connector_schema.rs` checks it against the connector.
 fn data_connector_link(connector_url: &str) -> Value {
     let scalar = |representation: &str| {
         json!({
@@ -565,12 +598,10 @@ fn data_connector_link(connector_url: &str) -> Value {
     let object_type = |kind: ModelKind| {
         let info = kind_info(kind);
         json!({
-            "description": format!("A {}", info.noun),
-            "fields": info.fields.iter().map(|(_, ty, column, description)| {
+            "fields": info.fields.iter().map(|(_, ty, column, _)| {
                 (
                     (*column).to_string(),
                     json!({
-                        "description": description,
                         "type": { "type": "named", "name": ty.trim_end_matches('!') },
                     }),
                 )
@@ -582,7 +613,6 @@ fn data_connector_link(connector_url: &str) -> Value {
         let info = kind_info(kind);
         json!({
             "name": info.collection,
-            "description": format!("A collection of {}s", info.noun),
             "arguments": {},
             "type": info.ndc_type,
             "uniqueness_constraints": { constraint: { "unique_columns": ["id"] } },
@@ -819,13 +849,15 @@ mod tests {
         for models in [1, 2, 3, 7, 50] {
             let shape = Shape::new(models, 1).unwrap();
             for index in 0..models {
-                for (_, target, ..) in relationships(&shape, index) {
+                for relationship in relationships(&shape, index) {
+                    let target = relationship.target;
                     assert!(target < models, "{models} models, model {index}");
                     let expected = match model_kind(index) {
                         ModelKind::Actor => ModelKind::Movie,
                         ModelKind::Movie => ModelKind::Actor,
                     };
                     assert_eq!(model_kind(target), expected);
+                    assert_eq!(relationship.target_kind, expected);
                 }
             }
         }

@@ -5,13 +5,13 @@
 //!
 //! Engine startup grows steeply with the role count, and a debug build is
 //! far slower than a release one, so the four biggest presets are ignored by
-//! default and run in release on boat, one at a time so the times are not
-//! inflated by each other (the As-built note,
+//! default and run in release on boat (`--no-capture` runs them one at a
+//! time, so the times are not inflated by each other; the As-built note,
 //! `docs/adr/0005/as-built/8-synthetic-supergraph-generator.md`, has them):
 //!
 //! ```text
 //! .github/boat/run cargo nextest run --release --locked -p synthetic-supergraph \
-//!     --run-ignored all --no-capture --test-threads 1 -E 'binary(engine_serves)'
+//!     --run-ignored all --no-capture -E 'binary(engine_serves)'
 //! ```
 
 #![allow(
@@ -29,7 +29,13 @@ use axum::routing::post;
 use axum::{Json, Router};
 use custom_connector::state::AppState;
 use serde_json::{Value, json};
-use synthetic_supergraph::{RowFilter, Shape, role_name, select_many_root_field};
+use synthetic_supergraph::{
+    ModelKind, RowFilter, Shape, model_kind, role_name, select_many_root_field,
+};
+
+// The engine binary's allocator, so startup times match the engine's.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const MB: usize = 1024 * 1024;
 
@@ -117,11 +123,10 @@ async fn serves_a_query(models: usize, roles: usize) {
     let engine = start_engine(&metadata_json, &role_name(role), &label).await;
 
     // The first actor model, and the last one, so the whole graph is loaded.
-    let last_actor = if (models - 1).is_multiple_of(2) {
-        models - 1
-    } else {
-        models - 2
-    };
+    let last_actor = (0..models)
+        .rev()
+        .find(|&index| model_kind(index) == ModelKind::Actor)
+        .unwrap();
     let query = format!(
         "query {{ \
            first: {first} {{ id movieId movie {{ id rating }} }} \
@@ -143,22 +148,44 @@ async fn serves_a_query(models: usize, roles: usize) {
     assert!(body.get("errors").is_none(), "{body}");
 
     let filter = RowFilter::for_role(role);
+    let expected = expected_actor_ids(filter);
+    assert!(!expected.is_empty(), "role {role}'s filter {filter:?} matches no actor");
     for alias in ["first", "last"] {
         let rows = body["data"][alias]
             .as_array()
             .unwrap_or_else(|| panic!("{alias} is not a list: {body}"));
-        assert!(!rows.is_empty(), "{alias} has no rows: {body}");
         for row in rows {
-            let movie = &row["movie"];
-            assert!(movie.is_object(), "{alias}: a row without its movie: {row}");
-            if let Some(filter) = filter {
-                assert!(
-                    row["movieId"] == filter.movie_id || movie["rating"] == filter.rating,
-                    "{alias}: a row outside role {role}'s filter {filter:?}: {row}"
-                );
-            }
+            assert!(row["movie"].is_object(), "{alias}: a row without its movie: {row}");
         }
+        let mut ids: Vec<i64> = rows.iter().map(|row| row["id"].as_i64().unwrap()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, expected, "{alias}: role {role}, filter {filter:?}: {body}");
     }
+}
+
+/// The actor ids a role with `filter` sees, worked out from the custom
+/// connector's own data: every actor for `admin`; otherwise the actors whose
+/// movie id is `filter.movie_id` or whose movie's rating is `filter.rating`.
+fn expected_actor_ids(filter: Option<RowFilter>) -> Vec<i64> {
+    let state = custom_connector::state::init_app_state().unwrap();
+    let rating = |movie_id: &Value| {
+        let movie_id = i32::try_from(movie_id.as_i64().unwrap()).unwrap();
+        state.movies.get(&movie_id).map(|movie| movie.get("rating").unwrap().clone())
+    };
+    let mut ids: Vec<i64> = state
+        .actors
+        .values()
+        .filter(|actor| {
+            filter.is_none_or(|filter| {
+                let movie_id = actor.get("movie_id").unwrap();
+                *movie_id == filter.movie_id
+                    || rating(movie_id).is_some_and(|r| r == filter.rating)
+            })
+        })
+        .map(|actor| actor.get("id").unwrap().as_i64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 macro_rules! serves {
@@ -178,14 +205,14 @@ serves! {
     serves_50_models_10_roles: 50, 10;
     serves_50_models_20_roles: 50, 20;
     serves_500_models_1_role: 500, 1;
-    #[ignore = "30 s in a debug build; run in release (see the module docs)"]
+    #[ignore = "slow in a debug build; run in release (see the module docs)"]
     serves_500_models_10_roles: 500, 10;
-    #[ignore = "2 min in a debug build; run in release (see the module docs)"]
+    #[ignore = "slow in a debug build; run in release (see the module docs)"]
     serves_500_models_20_roles: 500, 20;
     serves_2000_models_1_role: 2_000, 1;
-    #[ignore = "10 min in a debug build; run in release (see the module docs)"]
+    #[ignore = "slow in a debug build; run in release (see the module docs)"]
     serves_2000_models_10_roles: 2_000, 10;
-    #[ignore = "over 18 min in a debug build; run in release (see the module docs)"]
+    #[ignore = "slow in a debug build; run in release (see the module docs)"]
     serves_2000_models_20_roles: 2_000, 20;
 }
 
