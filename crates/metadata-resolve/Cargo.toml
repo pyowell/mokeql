@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: adds the iai_metadata_resolve instruction-count bench for the pull-request gate
 [package]
 name = "metadata-resolve"
 version.workspace = true

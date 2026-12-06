@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the xtask crate to the workspace
+# MokeQL modified this upstream file: adds the xtask crate to the workspace and pins iai-callgrind for the instruction-count gate
 [workspace]
 resolver = "2"
 

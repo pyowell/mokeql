@@ -12,4 +12,4 @@ Decided Nov 9, 2026 (spec v0.3). Spec: [02 North-star metric and latency budget]
 
 ## Notes as built
 
-None yet.
+- [As built: the instruction-count gate on pull requests](0005/as-built/11-instruction-count-gate.md)

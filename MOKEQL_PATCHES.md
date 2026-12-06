@@ -14,9 +14,11 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `.gitignore` | ignores secrets and real data, so they never reach a boat sandbox |
 | `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes |
 | `CONTRIBUTING.md` | rewritten for MokeQL (DCO sign-off, upstream syncs) |
-| `Cargo.toml` | adds the xtask crate to the workspace |
+| `Cargo.toml` | adds the xtask crate to the workspace and pins iai-callgrind for the instruction-count gate |
 | `Dockerfile` | copies the xtask workspace crate into the build |
 | `README.md` | rewritten as MokeQL's README |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate |
+| `crates/metadata-resolve/Cargo.toml` | adds the iai_metadata_resolve instruction-count bench for the pull-request gate |
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build |
 | `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |
 | `justfile` | drops services and compose files this repository lacks, so just test runs on boat |

@@ -1,6 +1,6 @@
 # As built: the instruction-count gate on pull requests
 
-Under [ADR 0005: the north star is client-observed end-to-end latency](../../0005-north-star-is-client-observed-end-to-end-latency.md). Ticket [#11](https://github.com/pyowell/mokeql/issues/11), pull request [#47](https://github.com/pyowell/mokeql/pull/47). Spec: [14 Benchmarking plan](../../../spec/14-benchmarking-plan.md), "Gate CI". (ADR 0005 and the spec arrive with [#45](https://github.com/pyowell/mokeql/pull/45); until it merges, these two links do not resolve, and ADR 0005's "Notes as built" index gets this note's line then.)
+Under [ADR 0005: the north star is client-observed end-to-end latency](../../0005-north-star-is-client-observed-end-to-end-latency.md). Ticket [#11](https://github.com/pyowell/mokeql/issues/11), pull request [#47](https://github.com/pyowell/mokeql/pull/47). Spec: [14 Benchmarking plan](../../../spec/14-benchmarking-plan.md), "Gate CI".
 
 ## What runs
 
