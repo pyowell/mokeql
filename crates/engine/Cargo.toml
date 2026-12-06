@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate
 [package]
 name = "engine"
 version.workspace = true
@@ -18,6 +19,12 @@ bench = false
 
 [[bench]]
 name = "execute"
+harness = false
+
+# Instruction counts of the same pipeline stages, for the pull-request gate
+# (`cargo xtask bench-gate`). Every bench target named `iai_*` is in the gate.
+[[bench]]
+name = "iai_execute"
 harness = false
 
 [dependencies]
@@ -69,6 +76,7 @@ graphql-ir = { path = "../graphql/ir" }
 
 criterion = { workspace = true }
 goldenfile = { workspace = true }
+iai-callgrind = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio-test = { workspace = true }
 

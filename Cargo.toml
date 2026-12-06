@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the xtask crate to the workspace
+# MokeQL modified this upstream file: adds the xtask crate to the workspace and pins iai-callgrind for the instruction-count gate
 [workspace]
 resolver = "2"
 
@@ -106,6 +106,9 @@ graphql-parser = "0.4"
 http = "1"
 http-body-util = "0.1"
 human_bytes = "0.4"
+# Pinned exactly: the iai-callgrind-runner binary that .github/boat/setup --bench
+# installs must be the same version (cargo xtask bench-gate).
+iai-callgrind = "=0.16.1"
 indexmap = { version = "2", features = ["serde"] }
 insta = { version = "1", features = ["glob", "json"] }
 iso8601 = "0.6.3"

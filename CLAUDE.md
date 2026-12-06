@@ -17,6 +17,7 @@ Builds, tests and CI run on throwaway [boat](https://docs.boat.dev/llms.txt) san
 | One crate's build | `BOAT_TYPE=default .github/boat/run cargo check -p engine --locked` |
 
 - `cargo xtask pr` leaves out the tests that need the Docker services (`NEEDS_SERVICES` in `xtask/src/main.rs`); `just test` and the Docker sections below are upstream's and are not wired to boat yet.
+- Instruction counts: Checks also runs the iai-callgrind gate, `cargo xtask bench-gate`, in CI only (it needs the git history). How it works and how a bench joins it: `bench_gate` in `xtask/src/main.rs`.
 - Starts: every sandbox and every CI job takes one of the account's sandbox starts, which are limited (`boat limits`). `run` waits while fewer than `BOAT_MIN_STARTS` remain (default set in the script); `.github/boat/starts-left` prints how many are left.
 - For several commands on one sandbox: `id=$(boat new --json --no-env --no-snapshots --type large | jq -r 'select(.event=="ready") | .id')`, `boat push "$id" . --to /home/user/push`, `boat exec "$id" --timeout 0 "..."`, and `boat delete "$id" --yes` when done. Always pass the id.
 - No snapshot yet: each run builds from nothing. `.github/boat/README.md`, "A snapshot later", says how to add one.

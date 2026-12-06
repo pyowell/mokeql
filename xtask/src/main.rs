@@ -27,6 +27,11 @@
 //! `cargo xtask offline -p open-dds`. `cargo xtask patches` writes
 //! `MOKEQL_PATCHES.md` from the notices; `--check` is step 0 alone.
 //!
+//! `cargo xtask bench-gate <base> [<head>]` is the instruction-count gate the
+//! Checks workflow runs after `cargo xtask pr` (see [`bench_gate`]). It needs
+//! the history of both revisions, so it runs in CI, not through
+//! `.github/boat/run` (which sends no history).
+//!
 //! With `CI` set (boat's `run` and every workflow set it), builds use no
 //! incremental state and line tables only for debuginfo, which a throwaway
 //! machine never reuses and which saves disk and time.
@@ -39,7 +44,9 @@
 mod patches;
 
 use std::env;
-use std::process::{Command, ExitCode};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::Instant;
 
 const USAGE: &str = "usage: cargo xtask <task>
@@ -51,7 +58,12 @@ tasks:
   offline [nextest args]  the offline tests and doctests only
   patches [--check]       write MOKEQL_PATCHES.md from the MokeQL notices in upstream files;
                           --check writes nothing and fails when it is stale or a file that
-                          differs from upstream lacks the notice";
+                          differs from upstream lacks the notice
+  bench-gate <base> [<head>]
+                          the instruction-count gate: runs the iai_* benches on the
+                          merge base of <base> and <head> (default HEAD), then on
+                          <head>, and fails on a regression over 3% (Linux, valgrind,
+                          iai-callgrind-runner: .github/boat/setup --bench)";
 
 /// The tests that need the Docker services `just start-docker-test-deps`
 /// starts (NDC connectors, Postgres, the auth webhook, plugins), as nextest
@@ -82,6 +94,7 @@ fn main() -> ExitCode {
         Some("offline") => offline(&rest),
         Some("patches") if rest.is_empty() => patches::run(patches::Mode::Write),
         Some("patches") if rest == ["--check"] => patches::run(patches::Mode::Check),
+        Some("bench-gate") => bench_gate(&rest),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -154,13 +167,316 @@ fn offline(extra: &[String]) -> Result<(), String> {
     )
 }
 
+/// The bench targets the gate runs: every bench target of the workspace whose
+/// name starts with `iai_` (a cargo `--bench` glob). A new hot path joins the
+/// gate by adding an iai-callgrind bench target named `iai_<something>`.
+const GATED_BENCHES: &str = "iai_*";
+
+/// How much a benchmark's instruction count (callgrind's `Ir`) may grow
+/// against the merge base before the gate fails: over 3% fails
+/// (docs/spec/14-benchmarking-plan.md, "Gate CI").
+const REGRESSION_LIMIT_PERCENT: u32 = 3;
+
+/// The iai-callgrind baseline the merge base's counts are saved as (only
+/// ASCII letters, digits and `_` are allowed in a baseline name).
+const BASELINE: &str = "merge_base";
+
+/// The two revisions `cargo xtask bench-gate` compares: `head` with the merge
+/// base of `base` and `head`.
+#[derive(Debug, PartialEq, Eq)]
+struct GateRevs {
+    base: String,
+    head: String,
+}
+
+impl GateRevs {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let usage = || "usage: cargo xtask bench-gate <base> [<head>]".to_string();
+        if args.iter().any(|arg| arg.starts_with('-')) {
+            return Err(usage());
+        }
+        match args {
+            [base] => Ok(Self {
+                base: base.clone(),
+                head: "HEAD".to_string(),
+            }),
+            [base, head] => Ok(Self {
+                base: base.clone(),
+                head: head.clone(),
+            }),
+            _ => Err(usage()),
+        }
+    }
+}
+
+/// One side of the comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    MergeBase,
+    Head,
+}
+
+impl Side {
+    /// The side's directory names under `target/bench-gate/`. Both the same
+    /// length: under valgrind every address is fixed, and the build paths
+    /// end up in the binaries, so paths of different lengths shift the memory
+    /// layout and move counts by a few thousand instructions (mimalloc's
+    /// first allocations, mostly) in code the pull request never touched.
+    fn name(self) -> &'static str {
+        match self {
+            Side::MergeBase => "base",
+            Side::Head => "head",
+        }
+    }
+
+    /// Where this side's commit is checked out.
+    fn worktree(self, gate: &Path) -> PathBuf {
+        gate.join(self.name())
+    }
+
+    /// Where this side builds. Never shared with the other side: cargo hashes
+    /// the workspace's own packages by their path relative to the workspace
+    /// root, so in a shared target directory the head's packages look like
+    /// the merge base's, are taken as fresh, and the head is measured with the
+    /// merge base's binaries.
+    fn target_dir(self, gate: &Path) -> PathBuf {
+        gate.join(format!("target-{}", self.name()))
+    }
+
+    /// `cargo` arguments that run the gated benches on this side: the merge
+    /// base saves its counts as a baseline, the head compares with it and
+    /// fails over the limit.
+    fn bench_args(self) -> Vec<String> {
+        let mut args: Vec<String> = ["bench", "--locked", "--workspace", "--bench", GATED_BENCHES]
+            .map(String::from)
+            .to_vec();
+        args.push("--".to_string());
+        match self {
+            Side::MergeBase => args.push(format!("--save-baseline={BASELINE}")),
+            Side::Head => {
+                args.push(format!("--baseline={BASELINE}"));
+                args.push(format!("--callgrind-limits=ir={REGRESSION_LIMIT_PERCENT}%"));
+            }
+        }
+        args
+    }
+}
+
+/// What a `cargo bench` run of iai-callgrind benches came to, from its exit
+/// code (iai-callgrind exits with 3 when a limit is exceeded).
+#[derive(Debug, PartialEq, Eq)]
+enum BenchOutcome {
+    Passed,
+    Regressed,
+    Failed,
+}
+
+impl BenchOutcome {
+    fn from_code(code: Option<i32>) -> Self {
+        match code {
+            Some(0) => BenchOutcome::Passed,
+            Some(3) => BenchOutcome::Regressed,
+            _ => BenchOutcome::Failed,
+        }
+    }
+}
+
+/// `cargo xtask bench-gate <base> [<head>]`: the instruction-count gate.
+///
+/// It judges the diff only. Both sides are measured in this one run, on this
+/// machine, with no numbers kept from another day:
+///
+/// 1. `git merge-base <base> <head>`.
+/// 2. A detached git worktree of each, under `target/bench-gate/`, each built
+///    in a target directory of its own ([`Side::target_dir`] says why).
+/// 3. On the merge base, if it has any `iai_*` bench target: every one of them
+///    (`cargo bench --bench 'iai_*'`), saving the counts as the baseline
+///    `merge_base` in `target/bench-gate/iai`.
+/// 4. On the head: the same, compared with that baseline, with
+///    `--callgrind-limits=ir=3%`. A benchmark whose instruction count grew by
+///    more than 3% fails the gate; one the merge base lacks is shown and not
+///    compared.
+///
+/// Needs Linux, valgrind and the iai-callgrind-runner of the workspace's
+/// iai-callgrind version (`.github/boat/setup --bench` installs both).
+fn bench_gate(args: &[String]) -> Result<(), String> {
+    let start = Instant::now();
+    let revs = GateRevs::parse(args)?;
+    check_tool("valgrind")?;
+    check_tool("iai-callgrind-runner")?;
+
+    let head = commit(&revs.head)?;
+    let merge_base = git(&["merge-base", &commit(&revs.base)?, &head])?;
+    eprintln!(
+        "xtask: bench gate: head {head} against its merge base {merge_base} with {}",
+        revs.base
+    );
+
+    let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    let gate = root.join("target").join("bench-gate");
+    // Nothing from an earlier run is reused: a fresh baseline every time.
+    remove_worktrees(&gate);
+    if let Err(err) = fs::remove_dir_all(&gate)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("could not clear {}: {err}", gate.display()));
+    }
+    fs::create_dir_all(&gate)
+        .map_err(|err| format!("could not create {}: {err}", gate.display()))?;
+
+    let result = compare(&gate, &merge_base, &head);
+    remove_worktrees(&gate);
+    result?;
+    eprintln!(
+        "xtask: bench gate passed in {}: no instruction count grew by more than {REGRESSION_LIMIT_PERCENT}%",
+        minutes(start.elapsed().as_secs())
+    );
+    Ok(())
+}
+
+fn compare(gate: &Path, merge_base: &str, head: &str) -> Result<(), String> {
+    if !has_gated_benches(head)? {
+        return Err(format!(
+            "the head has no bench target named {GATED_BENCHES}: nothing to gate on"
+        ));
+    }
+    if has_gated_benches(merge_base)? {
+        match run_benches(gate, Side::MergeBase, merge_base)? {
+            BenchOutcome::Passed => {}
+            BenchOutcome::Regressed | BenchOutcome::Failed => {
+                return Err(format!(
+                    "the merge base's benchmarks ({merge_base}) failed, so there is nothing to compare with"
+                ));
+            }
+        }
+    } else {
+        eprintln!(
+            "xtask: the merge base has no bench target named {GATED_BENCHES}: the head's benchmarks run without a baseline"
+        );
+    }
+    match run_benches(gate, Side::Head, head)? {
+        BenchOutcome::Passed => Ok(()),
+        BenchOutcome::Regressed => Err(format!(
+            "instruction counts grew by more than {REGRESSION_LIMIT_PERCENT}% against the merge base {merge_base}: \
+             the benchmarks marked as regressed above"
+        )),
+        BenchOutcome::Failed => Err("the head's benchmarks failed".to_string()),
+    }
+}
+
+/// Whether `commit` has an iai-callgrind bench target in the gate: a
+/// `name = "iai_…"` line in any Cargo.toml.
+fn has_gated_benches(commit: &str) -> Result<bool, String> {
+    let status = Command::new("git")
+        .args([
+            "grep",
+            "--quiet",
+            "-E",
+            "^name = \"iai_",
+            commit,
+            "--",
+            "*Cargo.toml",
+        ])
+        .status()
+        .map_err(|err| format!("git grep: could not start: {err}"))?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("git grep in {commit} failed ({status})")),
+    }
+}
+
+/// Checks out `commit` in `target/bench-gate/<side>` and runs the gated
+/// benches there.
+fn run_benches(gate: &Path, side: Side, commit: &str) -> Result<BenchOutcome, String> {
+    let worktree = side.worktree(gate);
+    let worktree_arg = worktree.to_string_lossy();
+    git(&["worktree", "add", "--detach", &worktree_arg, commit])?;
+    let mut command = Command::new("cargo");
+    command
+        .args(side.bench_args())
+        .current_dir(&worktree)
+        .env("CARGO_TARGET_DIR", side.target_dir(gate))
+        .env("IAI_CALLGRIND_HOME", gate.join("iai"));
+    let status = run_to_end(&mut command)?;
+    Ok(BenchOutcome::from_code(status.code()))
+}
+
+fn remove_worktrees(gate: &Path) {
+    for side in [Side::MergeBase, Side::Head] {
+        let worktree = side.worktree(gate);
+        if worktree.exists() {
+            let worktree = worktree.to_string_lossy();
+            if let Err(err) = git(&["worktree", "remove", "--force", &worktree]) {
+                eprintln!("xtask: {err}");
+            }
+        }
+    }
+    let _ = git(&["worktree", "prune"]);
+}
+
+fn commit(rev: &str) -> Result<String, String> {
+    git(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{rev}^{{commit}}"),
+    ])
+}
+
+/// Whether `program` is on the PATH. Only that: iai-callgrind-runner has no
+/// `--version`, and checks its own version against the library's when a
+/// benchmark starts.
+fn check_tool(program: &str) -> Result<(), String> {
+    let found = Command::new(program)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok();
+    if found {
+        Ok(())
+    } else {
+        Err(format!(
+            "{program} is not installed (.github/boat/setup --bench installs the version the gate uses)"
+        ))
+    }
+}
+
+/// Runs git and returns its trimmed standard output.
+fn git(args: &[&str]) -> Result<String, String> {
+    let line = format!("git {}", args.join(" "));
+    let out = Command::new("git")
+        .args(args)
+        .output()
+        .map_err(|err| format!("{line}: could not start: {err}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(format!(
+            "{line} ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
 /// Runs one command, printing it and how long it took.
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
-    let line = format!("{program} {}", args.join(" "));
-    eprintln!("\nxtask: $ {line}");
-    let start = Instant::now();
     let mut command = Command::new(program);
     command.args(args);
+    let status = run_to_end(&mut command)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} ({status})", describe(&command)))
+    }
+}
+
+/// Runs a command to its end, printing it, how long it took and how it ended.
+fn run_to_end(command: &mut Command) -> Result<ExitStatus, String> {
+    let line = describe(command);
+    eprintln!("\nxtask: $ {line}");
+    let start = Instant::now();
     if env::var_os("CI").is_some() {
         command
             .env("CARGO_INCREMENTAL", "0")
@@ -173,12 +489,133 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
     let took = minutes(start.elapsed().as_secs());
     if status.success() {
         eprintln!("xtask: ok in {took}: {line}");
-        Ok(())
     } else {
-        Err(format!("{line} ({status}, after {took})"))
+        eprintln!("xtask: {status} after {took}: {line}");
+    }
+    Ok(status)
+}
+
+/// The command as a shell line, with the directory it runs in, if not here.
+fn describe(command: &Command) -> String {
+    let mut line = command.get_program().to_string_lossy().into_owned();
+    for arg in command.get_args() {
+        line.push(' ');
+        line.push_str(&arg.to_string_lossy());
+    }
+    match command.get_current_dir() {
+        Some(dir) => format!("(in {}) {line}", dir.display()),
+        None => line,
     }
 }
 
 fn minutes(secs: u64) -> String {
     format!("{}m{:02}s", secs / 60, secs % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn gate_takes_a_base_and_defaults_the_head_to_head() {
+        assert_eq!(
+            GateRevs::parse(&strings(&["origin/main"])),
+            Ok(GateRevs {
+                base: "origin/main".to_string(),
+                head: "HEAD".to_string(),
+            })
+        );
+        assert_eq!(
+            GateRevs::parse(&strings(&["abc123", "def456"])),
+            Ok(GateRevs {
+                base: "abc123".to_string(),
+                head: "def456".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn gate_needs_one_or_two_revisions() {
+        assert!(GateRevs::parse(&[]).is_err());
+        assert!(GateRevs::parse(&strings(&["a", "b", "c"])).is_err());
+        assert!(GateRevs::parse(&strings(&["--help"])).is_err());
+    }
+
+    #[test]
+    fn the_merge_base_saves_a_baseline_and_sets_no_limit() {
+        let args = Side::MergeBase.bench_args();
+        assert!(args.contains(&"--save-baseline=merge_base".to_string()));
+        assert!(!args.iter().any(|arg| arg.starts_with("--callgrind-limits")));
+    }
+
+    #[test]
+    fn the_head_compares_with_the_merge_base_and_fails_over_three_percent() {
+        let args = Side::Head.bench_args();
+        assert!(args.contains(&"--baseline=merge_base".to_string()));
+        assert!(args.contains(&"--callgrind-limits=ir=3%".to_string()));
+        assert!(!args.iter().any(|arg| arg.starts_with("--save-baseline")));
+    }
+
+    #[test]
+    fn both_sides_run_only_the_gated_bench_targets() {
+        for side in [Side::MergeBase, Side::Head] {
+            let args = side.bench_args();
+            let cargo_args = &args[..args.iter().position(|arg| arg == "--").unwrap()];
+            assert_eq!(
+                cargo_args,
+                ["bench", "--locked", "--workspace", "--bench", "iai_*"]
+            );
+        }
+    }
+
+    #[test]
+    fn each_side_builds_in_a_target_directory_of_its_own() {
+        // A shared one made the head reuse the merge base's binaries.
+        let gate = Path::new("/repo/target/bench-gate");
+        assert_ne!(
+            Side::MergeBase.target_dir(gate),
+            Side::Head.target_dir(gate)
+        );
+        for side in [Side::MergeBase, Side::Head] {
+            assert!(side.target_dir(gate).starts_with(gate));
+            assert!(!side.target_dir(gate).starts_with(side.worktree(gate)));
+        }
+    }
+
+    #[test]
+    fn both_sides_build_at_paths_of_the_same_length() {
+        // Paths of different lengths moved counts in code nobody changed.
+        let gate = Path::new("/repo/target/bench-gate");
+        let len = |path: PathBuf| path.as_os_str().len();
+        assert_eq!(
+            len(Side::MergeBase.worktree(gate)),
+            len(Side::Head.worktree(gate))
+        );
+        assert_eq!(
+            len(Side::MergeBase.target_dir(gate)),
+            len(Side::Head.target_dir(gate))
+        );
+    }
+
+    #[test]
+    fn the_baseline_name_is_one_iai_callgrind_accepts() {
+        // iai-callgrind rejects any other character with a usage error (exit 2).
+        assert!(
+            BASELINE
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        );
+    }
+
+    #[test]
+    fn exit_code_three_is_a_regression() {
+        assert_eq!(BenchOutcome::from_code(Some(0)), BenchOutcome::Passed);
+        assert_eq!(BenchOutcome::from_code(Some(3)), BenchOutcome::Regressed);
+        assert_eq!(BenchOutcome::from_code(Some(1)), BenchOutcome::Failed);
+        assert_eq!(BenchOutcome::from_code(None), BenchOutcome::Failed);
+    }
 }
