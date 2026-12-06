@@ -1,0 +1,15 @@
+---
+status: accepted
+---
+
+# The north star is client-observed end-to-end latency; measure first, and every change shows numbers
+
+MokeQL's success is judged on speed, measured as the client sees it: wall-clock time from sending the first request byte to receiving the last response byte, at p50, p95 and p99 (p99.9 tracked), sliced by endpoint, operation, role and cache hit or miss. It includes network, TLS, auth, every engine stage, connector and database time, serialization and transfer; it excludes an agent's own thinking time, tracked separately as tool-description tokens. Because a server-side number can look good while clients wait, the first work is measurement: a client-side harness, the missing server spans, a `Server-Timing` header on every response, and a baseline of stock upstream v3 GraphQL on the same machine, metadata and connector. The per-stage budgets and system targets in the spec are proposals until revised against that baseline. From then on every change that claims a speedup lands with a measured p50 and p99 drop, and features that add request-path cost need a benchmark showing they fit the budget. Engine overhead (end-to-end minus connector and database time) is the part MokeQL owns outright.
+
+The benchmark workload is Postgres with a small sample schema (Paul, Dec 5, 2026, [#37](https://github.com/pyowell/mokeql/issues/37)), run on boat like every build and test.
+
+Decided Nov 9, 2026 (spec v0.3). Spec: [02 North-star metric and latency budget](../spec/02-north-star-and-latency-budget.md), [14 Benchmarking plan](../spec/14-benchmarking-plan.md), [15 Roadmap](../spec/15-roadmap.md).
+
+## Notes as built
+
+None yet.

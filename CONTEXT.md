@@ -1,0 +1,95 @@
+# MokeQL
+
+MokeQL is the Hasura v3 engine, stripped to v3 and Rust, with an MCP server generated from the same OpenDD metadata as its GraphQL API, and judged on end-to-end latency.
+
+## Speed
+
+**End-to-end latency**:
+Client-observed wall-clock time from sending the first request byte to receiving the last response byte; the north star.
+_Avoid_: response time, server time
+
+**Engine overhead**:
+End-to-end latency minus connector and database time: the part MokeQL owns outright.
+_Avoid_: engine latency
+
+**Stage**:
+One step of the request pipeline (auth, parse, normalize, plan, NDC request build, connector round trip, decode, remote joins, assemble and serialize, MCP layer), each with its own span and budget.
+
+**Latency budget**:
+The p50 and p99 time a stage may take on the reference query; proposed until revised against the baseline.
+
+**Baseline**:
+Stock upstream v3 GraphQL at a pinned upstream commit, measured on the same machine, metadata and connector as MokeQL.
+
+**Benchmark workload**:
+The agreed connector, database, metadata size, roles and hardware every benchmark runs on.
+
+**GraphQL twin**:
+A hand-written GraphQL query returning the same rows as a benchmarked tool call, so the two are compared fairly.
+
+## MCP
+
+**Tool**:
+An MCP tool generated from metadata, such as `query_<model>`, `get_<model>_by_<key>`, `aggregate_<model>` or a Command.
+
+**Per-model mode**:
+Tool discovery with one set of tools per model.
+
+**Compact mode**:
+Progressive tool discovery through a few fixed tools (`list_models`, `describe_model`, `query`, `call_command`); the default above the compact threshold.
+_Avoid_: lazy mode
+
+**Per-role catalog**:
+The tools, resources and prompts one role may see, built once per metadata version and served as prebuilt bytes.
+
+**Context resource**:
+A `mokeql://` resource (schema, model card, glossary, AgentContext) an agent browses instead of loading it up front.
+
+**Working set**:
+Stored intermediate results of an agent's queries, kept in memory or as temp tables and readable as resources.
+
+## Metadata
+
+**MokeQL kind**:
+A metadata kind MokeQL adds beside the OpenDD kinds: McpConfig, AgentContext, Glossary, AgentPrompt, CachePolicy, PlannerHint.
+_Avoid_: custom kind, extension
+
+**Context metadata**:
+What MokeQL tells an agent about the data beyond the schema: business rules, glossary, guardrails, outside docs, relationships and column definitions. Never example queries.
+_Avoid_: examples, sample queries
+
+**Metadata converter**:
+The one-time `mokeql migrate` that rewrites metadata written for Hasura to MokeQL names.
+_Avoid_: compatibility mode, alias
+
+**Guardrail**:
+An AgentContext limit (max rows, required filters) that only narrows what a role may do, never widens it.
+
+## Caching
+
+**Tier 1 cache**:
+A cache of a pure function of metadata and query text (parsed query, normalized query, plan template, per-role schema); always on, never stale.
+
+**Result cache**:
+A cache of query results, keyed by role and session variables; off unless a model's CachePolicy turns it on.
+_Avoid_: response cache, query cache
+
+**Kill switch**:
+The global and per-model switches that make every request bypass the result cache.
+
+## Repository
+
+**Upstream**:
+hasura/graphql-engine, whose `v3/` MokeQL is split from; fetched only, never written to.
+
+**Split**:
+`git subtree split --prefix=v3` of upstream, the history MokeQL's `main` is built on and syncs from.
+
+**Patch list**:
+`MOKEQL_PATCHES.md`, every upstream file MokeQL edits.
+
+**Phase A rename**:
+Renaming a user-facing Hasura name, now.
+
+**Phase B rename**:
+Renaming an internal Hasura name, once a trigger ends upstream tracking.
