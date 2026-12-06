@@ -1,8 +1,10 @@
 # What every pull request must pass, on one boat runner:
 # a few diff-scoped steps that take seconds, then `cargo xtask pr`, the same
 # command an agent runs before pushing (`.github/boat/run cargo xtask pr`,
-# CLAUDE.md). One job, so a push spends one boat start; tiny checks are steps
-# here, never jobs of their own (.github/boat/README.md, "Starts").
+# CLAUDE.md), then the instruction-count gate `cargo xtask bench-gate`, which
+# needs the git history and so runs only here. One job, so a push spends one
+# boat start; tiny checks are steps here, never jobs of their own
+# (.github/boat/README.md, "Starts").
 #
 # Public repository: the job runs only for branches of this repository, never
 # for a pull request from a fork, and this workflow never uses
@@ -32,8 +34,9 @@ jobs:
     # "A snapshot later"); a fresh machine until then.
     runs-on: ${{ vars.BOAT_SNAPSHOT && format('boat-large/from={0}', vars.BOAT_SNAPSHOT) || 'boat-large' }}
     # From nothing (no snapshot, no cache): about 5 minutes on a large boat
-    # sandbox (.github/boat/README.md, "Run time").
-    timeout-minutes: 30
+    # sandbox for `cargo xtask pr` (.github/boat/README.md, "Run time"), plus
+    # two release builds and the benchmarks for the instruction-count gate.
+    timeout-minutes: 60
     env:
       CI: "true"
     steps:
@@ -60,6 +63,11 @@ jobs:
           if printf '%s\n' "$files" | grep -Eq '(^|/)Cargo\.lock$'; then
             echo "lockfile=true" >> "$GITHUB_OUTPUT"
           fi
+          # What can change an instruction count: Rust code, the benches' test
+          # data under crates/, dependencies, the toolchain, the gate itself.
+          if printf '%s\n' "$files" | grep -Eq '^(crates/|xtask/|\.cargo/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/boat/setup$|\.github/workflows/checks\.yml$)'; then
+            echo "benches=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Lint the workflows (only when they change)
         if: steps.changed.outputs.workflows == 'true'
@@ -74,15 +82,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
 
-      - name: Install the toolchain, protoc and cargo-nextest (and cargo-audit when Cargo.lock changes)
+      - name: Install the toolchain, protoc, cargo-nextest, and what the diff-scoped steps need
         env:
           LOCKFILE: ${{ steps.changed.outputs.lockfile }}
+          BENCHES: ${{ steps.changed.outputs.benches }}
         run: |
-          if [ "$LOCKFILE" = true ]; then
-            .github/boat/setup --audit
-          else
-            .github/boat/setup
-          fi
+          flags=()
+          [ "$LOCKFILE" != true ] || flags+=(--audit)   # cargo-audit
+          [ "$BENCHES" != true ] || flags+=(--bench)    # valgrind, iai-callgrind-runner
+          .github/boat/setup "${flags[@]}"
 
       # Advisories are published when they are found, not when a dependency
       # changes: the nightly audits the whole of Cargo.lock and opens an issue.
@@ -118,6 +126,18 @@ jobs:
 
       - name: cargo xtask pr (fmt, check, clippy, offline tests, doctests)
         run: cargo xtask pr
+
+      # Every iai_* bench target, on the merge base and then on the head, in
+      # this one job: fails when an instruction count grows by more than 3%
+      # (docs/spec/14-benchmarking-plan.md, "Gate CI"). It judges the diff
+      # only, never numbers from another run. Skipped when the pull request
+      # changes nothing that can move a count (docs only, say).
+      - name: Instruction-count gate (only when Rust, dependencies or the toolchain change)
+        if: steps.changed.outputs.benches == 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: cargo xtask bench-gate "$BASE" "$HEAD"
 
       - name: Show how full the disk is
         if: always()

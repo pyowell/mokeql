@@ -6,10 +6,14 @@
 # `just test`, the tests that need the Docker services). With --audit
 # it also installs cargo-audit (a prebuilt binary), for pull requests that
 # change Cargo.lock; --audit-only installs cargo-audit alone, for the nightly.
+# With --bench it also installs valgrind and the iai-callgrind-runner of the
+# workspace's iai-callgrind version (a prebuilt binary, checked against its
+# SHA-256), for the instruction-count gate `cargo xtask bench-gate`.
 # Safe to run again: it skips what is there.
 #
 #   .github/boat/setup            # `.github/boat/run` does this before the command
 #   .github/boat/setup --audit
+#   .github/boat/setup --bench    # with --audit too, if both are wanted
 #   .github/boat/setup --audit-only
 #
 # Prebuilt binaries go to ~/.local/bin. On a GitHub Actions runner it adds
@@ -19,15 +23,21 @@ set -euo pipefail
 NEXTEST_VERSION=0.9.151
 JUST_VERSION=1.59.0
 AUDIT_VERSION=0.23.0
+# Must equal the `iai-callgrind = "=…"` pin in the root Cargo.toml.
+IAI_CALLGRIND_VERSION=0.16.1
+IAI_CALLGRIND_RUNNER_SHA256=436feddb83ec916ddaf401dd1cea45aa329745067e8136a774b2fc581de6b448
 
 audit=0
+bench=0
 build=1
-case "${1:-}" in
-  '') ;;
-  --audit) audit=1 ;;
-  --audit-only) audit=1; build=0 ;;
-  *) echo "usage: .github/boat/setup [--audit | --audit-only]" >&2; exit 2 ;;
-esac
+for arg in "$@"; do
+  case "$arg" in
+    --audit) audit=1 ;;
+    --audit-only) audit=1; build=0 ;;
+    --bench) bench=1 ;;
+    *) echo "usage: .github/boat/setup [--audit | --audit-only] [--bench]" >&2; exit 2 ;;
+  esac
+done
 
 cd "$(dirname "$0")/../.."
 bin="$HOME/.local/bin"
@@ -41,7 +51,9 @@ if [ "$build" = 1 ]; then
   # System packages. The French mirror is the fast one from a boat machine
   # (docs.boat.dev/ci).
   need=()
-  for pkg in build-essential pkg-config libssl-dev protobuf-compiler curl ca-certificates git jq; do
+  pkgs=(build-essential pkg-config libssl-dev protobuf-compiler curl ca-certificates git jq)
+  [ "$bench" = 0 ] || pkgs+=(valgrind)
+  for pkg in "${pkgs[@]}"; do
     dpkg -s "$pkg" >/dev/null 2>&1 || need+=("$pkg")
   done
   if [ "${#need[@]}" -gt 0 ]; then
@@ -72,6 +84,24 @@ if [ "$build" = 1 ]; then
       | tar -xz -C "$bin" just
   fi
   just --version
+fi
+
+if [ "$bench" = 1 ]; then
+  valgrind --version
+  # The runner has no --version: a marker file next to it records which one
+  # is installed.
+  if [ "$(cat "$bin/iai-callgrind-runner.version" 2>/dev/null)" != "$IAI_CALLGRIND_VERSION" ]; then
+    tmp="$(mktemp -d)"
+    name="iai-callgrind-runner-v$IAI_CALLGRIND_VERSION-x86_64-unknown-linux-gnu"
+    curl -fsSL -o "$tmp/$name.tar.gz" \
+      "https://github.com/gungraun/gungraun/releases/download/v$IAI_CALLGRIND_VERSION/$name.tar.gz"
+    echo "$IAI_CALLGRIND_RUNNER_SHA256  $tmp/$name.tar.gz" | sha256sum -c - >/dev/null
+    tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+    install -m 0755 "$tmp/$name/iai-callgrind-runner" "$bin/iai-callgrind-runner"
+    echo "$IAI_CALLGRIND_VERSION" > "$bin/iai-callgrind-runner.version"
+    rm -rf "$tmp"
+  fi
+  echo "iai-callgrind-runner $(cat "$bin/iai-callgrind-runner.version")"
 fi
 
 if [ "$audit" = 1 ] && ! cargo-audit --version 2>/dev/null | grep " $AUDIT_VERSION$" >/dev/null; then

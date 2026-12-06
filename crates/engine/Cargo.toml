@@ -20,6 +20,12 @@ bench = false
 name = "execute"
 harness = false
 
+# Instruction counts of the same pipeline stages, for the pull-request gate
+# (`cargo xtask bench-gate`). Every bench target named `iai_*` is in the gate.
+[[bench]]
+name = "iai_execute"
+harness = false
+
 [dependencies]
 axum-ext = { path = "../utils/axum-ext" }
 engine-types = { path = "../engine-types" }
@@ -69,6 +75,7 @@ graphql-ir = { path = "../graphql/ir" }
 
 criterion = { workspace = true }
 goldenfile = { workspace = true }
+iai-callgrind = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio-test = { workspace = true }
 
