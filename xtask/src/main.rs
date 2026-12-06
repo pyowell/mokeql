@@ -204,9 +204,14 @@ enum Side {
 }
 
 impl Side {
+    /// The side's directory names under `target/bench-gate/`. Both the same
+    /// length: under valgrind every address is fixed, and the build paths
+    /// end up in the binaries, so paths of different lengths shift the memory
+    /// layout and move counts by a few thousand instructions (mimalloc's
+    /// first allocations, mostly) in code the pull request never touched.
     fn name(self) -> &'static str {
         match self {
-            Side::MergeBase => "merge-base",
+            Side::MergeBase => "base",
             Side::Head => "head",
         }
     }
@@ -566,6 +571,21 @@ mod tests {
             assert!(side.target_dir(gate).starts_with(gate));
             assert!(!side.target_dir(gate).starts_with(side.worktree(gate)));
         }
+    }
+
+    #[test]
+    fn both_sides_build_at_paths_of_the_same_length() {
+        // Paths of different lengths moved counts in code nobody changed.
+        let gate = Path::new("/repo/target/bench-gate");
+        let len = |path: PathBuf| path.as_os_str().len();
+        assert_eq!(
+            len(Side::MergeBase.worktree(gate)),
+            len(Side::Head.worktree(gate))
+        );
+        assert_eq!(
+            len(Side::MergeBase.target_dir(gate)),
+            len(Side::Head.target_dir(gate))
+        );
     }
 
     #[test]
