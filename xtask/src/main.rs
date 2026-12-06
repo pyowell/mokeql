@@ -164,8 +164,9 @@ const GATED_BENCHES: &str = "iai_*";
 /// (docs/spec/14-benchmarking-plan.md, "Gate CI").
 const REGRESSION_LIMIT: &str = "ir=3%";
 
-/// The iai-callgrind baseline the merge base's counts are saved as.
-const BASELINE: &str = "merge-base";
+/// The iai-callgrind baseline the merge base's counts are saved as (only
+/// ASCII letters, digits and `_` are allowed in a baseline name).
+const BASELINE: &str = "merge_base";
 
 /// The two revisions `cargo xtask bench-gate` compares: `head` with the merge
 /// base of `base` and `head`.
@@ -258,7 +259,7 @@ impl BenchOutcome {
 ///    `target/` so the dependencies build once.
 /// 3. On the merge base, if it has any `iai_*` bench target: every one of them
 ///    (`cargo bench --bench 'iai_*'`), saving the counts as the baseline
-///    `merge-base` in `target/bench-gate/iai`.
+///    `merge_base` in `target/bench-gate/iai`.
 /// 4. On the head: the same, compared with that baseline, with
 ///    `--callgrind-limits=ir=3%`. A benchmark whose instruction count grew by
 ///    more than 3% fails the gate; one the merge base lacks is shown and not
@@ -515,14 +516,14 @@ mod tests {
     #[test]
     fn the_merge_base_saves_a_baseline_and_sets_no_limit() {
         let args = Side::MergeBase.bench_args();
-        assert!(args.contains(&"--save-baseline=merge-base".to_string()));
+        assert!(args.contains(&"--save-baseline=merge_base".to_string()));
         assert!(!args.iter().any(|arg| arg.starts_with("--callgrind-limits")));
     }
 
     #[test]
     fn the_head_compares_with_the_merge_base_and_fails_over_three_percent() {
         let args = Side::Head.bench_args();
-        assert!(args.contains(&"--baseline=merge-base".to_string()));
+        assert!(args.contains(&"--baseline=merge_base".to_string()));
         assert!(args.contains(&"--callgrind-limits=ir=3%".to_string()));
         assert!(!args.iter().any(|arg| arg.starts_with("--save-baseline")));
     }
@@ -537,6 +538,16 @@ mod tests {
                 ["bench", "--locked", "--workspace", "--bench", "iai_*"]
             );
         }
+    }
+
+    #[test]
+    fn the_baseline_name_is_one_iai_callgrind_accepts() {
+        // iai-callgrind rejects any other character with a usage error (exit 2).
+        assert!(
+            BASELINE
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        );
     }
 
     #[test]
