@@ -32,7 +32,7 @@ Use `just` to run the tests, on boat like everything else:
 | What | Command |
 | --- | --- |
 | Every test of the workspace, with the Docker services it needs | `.github/boat/run just test` |
-| Only the tests that need no services (what CI runs) | `.github/boat/run cargo xtask offline` |
+| Only the tests that need no services (the test step of `cargo xtask pr`, which CI runs) | `.github/boat/run cargo xtask offline` |
 
 `just test` starts the services of `docker-compose.yaml` that the tests call (`just start-docker-test-deps`, table below), waits until they are up, then runs `cargo nextest run --no-fail-fast` and `cargo test --doc --no-fail-fast` over the workspace. Extra arguments go to both commands. The first start builds the connector and plugin images from this workspace's Dockerfiles, so it takes several minutes.
 
@@ -99,7 +99,7 @@ Give each stack its own `-p` name and ports (`ENGINE_HOST_PORT` 3000, 3001, ...;
 
 ### Docker image builds are slow
 
-The connector, webhook and plugin images compile Rust from scratch the first time (each Dockerfile starts with `cargo chef`). Later builds on the same sandbox reuse Docker's layer cache.
+The custom connector, auth webhook and plugin images compile Rust from scratch the first time. Later builds on the same sandbox reuse Docker's layer cache.
 
 ### Postgres health check times out
 
