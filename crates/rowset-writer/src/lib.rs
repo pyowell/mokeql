@@ -25,8 +25,12 @@
 //! ```
 
 mod error;
+#[cfg(feature = "prototype")]
+pub mod raw;
 mod row;
 mod shape;
+#[cfg(feature = "prototype")]
+pub mod tape;
 mod write;
 
 pub use error::WriteError;

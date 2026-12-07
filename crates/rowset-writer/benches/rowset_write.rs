@@ -1,10 +1,11 @@
-//! Time per response: the writer against the `value_tree` variant (today's
-//! path), on the three inputs of ADR 0014's benchmark.
+//! Time per response, on the three inputs of ADR 0014's benchmark: step 1 (the
+//! writer), the step 2 prototypes of #83 and the `value_tree` variant (today's
+//! path), all in `support::variants`.
 //!
 //! Two measures, in one run:
 //!
-//! 1. criterion's median, for decoding the connector's bytes with serde_json
-//!    and writing the response (`decode_and_write`), and for the write alone
+//! 1. criterion's median, for decoding the connector's bytes and writing the
+//!    response (`decode_and_write`, every variant), and for the write alone
 //!    (`write`; `value_tree` gets a fresh copy of the rows outside the timing,
 //!    since it takes them by value);
 //! 2. p50 and p99 of single decode-and-writes, each timed on its own in a
@@ -25,49 +26,21 @@ use criterion::{BatchSize, Criterion};
 use ndc_models::RowSet;
 use rowset_writer::RootShape;
 use support::inputs::{Input, inputs};
+use support::variants::{VARIANTS, Variant};
 
 // The engine binary's allocator.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The ways a response is made. #83 adds the step 2 variants here.
-#[derive(Clone, Copy)]
-enum Variant {
-    Writer,
-    ValueTree,
-}
-
-const VARIANTS: [Variant; 2] = [Variant::Writer, Variant::ValueTree];
-
-impl Variant {
-    fn name(self) -> &'static str {
-        match self {
-            Variant::Writer => "writer",
-            Variant::ValueTree => "value_tree",
-        }
-    }
-
-    /// Decodes the connector's bytes and writes the response; returns its
-    /// length.
-    fn decode_and_write(self, bytes: &[u8], root: &RootShape) -> usize {
-        let rowsets: Vec<RowSet> = serde_json::from_slice(bytes).expect("input decodes");
-        self.write(rowsets, root)
-    }
-
-    fn write(self, rowsets: Vec<RowSet>, root: &RootShape) -> usize {
-        match self {
-            Variant::Writer => {
-                // `serde_json::to_vec`'s starting size, as `value_tree` gets.
-                let mut out = Vec::with_capacity(128);
-                rowset_writer::write(&mut out, &rowsets, root).expect("input writes");
-                out.len()
-            }
-            Variant::ValueTree => support::value_tree::write(rowsets, root)
-                .expect("input writes")
-                .0
-                .len(),
-        }
-    }
+/// Decodes the connector's bytes and writes the response into a new buffer
+/// (`serde_json::to_vec`'s starting size, as `value_tree` gets); returns its
+/// length.
+fn decode_and_write(variant: Variant, bytes: &[u8], root: &RootShape) -> usize {
+    let mut out = Vec::with_capacity(128);
+    variant
+        .decode_and_write(bytes, root, &mut out)
+        .expect("input writes");
+    out.len()
 }
 
 fn bench_decode_and_write(c: &mut Criterion, input: &Input) {
@@ -75,7 +48,7 @@ fn bench_decode_and_write(c: &mut Criterion, input: &Input) {
     let mut group = c.benchmark_group(format!("decode_and_write/{}", input.name));
     for variant in VARIANTS {
         group.bench_function(variant.name(), |b| {
-            b.iter(|| black_box(variant.decode_and_write(black_box(input.bytes), &root)));
+            b.iter(|| black_box(decode_and_write(variant, black_box(input.bytes), &root)));
         });
     }
     group.finish();
@@ -96,7 +69,14 @@ fn bench_write(c: &mut Criterion, input: &Input) {
     group.bench_function("value_tree", |b| {
         b.iter_batched(
             || rowsets.clone(),
-            |rowsets| black_box(Variant::ValueTree.write(rowsets, &root)),
+            |rowsets| {
+                black_box(
+                    support::value_tree::write(rowsets, &root)
+                        .expect("input writes")
+                        .0
+                        .len(),
+                )
+            },
             BatchSize::LargeInput,
         );
     });
@@ -123,13 +103,13 @@ fn latency_report() {
         let count = samples(&input);
         for variant in VARIANTS {
             for _ in 0..count / 10 {
-                black_box(variant.decode_and_write(input.bytes, &root));
+                black_box(decode_and_write(variant, input.bytes, &root));
             }
             let mut times: Vec<Duration> = Vec::with_capacity(count);
             let mut length = 0;
             for _ in 0..count {
                 let start = Instant::now();
-                length = black_box(variant.decode_and_write(black_box(input.bytes), &root));
+                length = black_box(decode_and_write(variant, black_box(input.bytes), &root));
                 times.push(start.elapsed());
             }
             times.sort_unstable();
