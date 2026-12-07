@@ -8,6 +8,11 @@
 //! stalls, workers wait instead of piling up requests, so tail latencies
 //! under overload read low. At a fixed concurrency below saturation, as here,
 //! that is the intended measurement.
+//!
+//! A request sent by id (`"send": "persisted"`, ADR 0019) carries the SHA-256
+//! of its text and no text. When the engine answers `PersistedQueryNotFound`,
+//! the worker sends it again with its text, which registers it, and counts a
+//! registration: neither sending is a latency sample or an error.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,18 +24,29 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 
 use crate::draw;
 use crate::stages::{TracedRequest, traceparent};
-use crate::workload::{Kind, Phase, Request, Workload};
+use crate::workload::{Kind, Phase, Request, SendAs, Workload};
 
 /// How many distinct error messages a run keeps for its report.
 const ERROR_SAMPLES: usize = 5;
 
 /// A request ready to send: its URL, its body serialized once, up front
-/// (unless it draws variables), its headers, and what it speaks.
+/// (unless it draws variables), its headers, and what it speaks. For a
+/// request sent by id, also its id and the body that registers it (the text
+/// with the id).
 struct Prepared {
     url: Arc<str>,
     body: Bytes,
     headers: HeaderMap,
     kind: Kind,
+    persisted: Option<Persisted>,
+}
+
+/// What a request sent by id needs besides its body.
+struct Persisted {
+    /// The SHA-256 of the text, in lower-case hex.
+    id: String,
+    /// The body with the text and the id, sent after `PersistedQueryNotFound`.
+    register: Bytes,
 }
 
 /// What every worker of a run shares.
@@ -87,25 +103,33 @@ impl Shared {
         })
     }
 
-    /// The body and headers of the next sending of request `index`.
-    fn next(&self, index: usize) -> anyhow::Result<(Bytes, HeaderMap)> {
+    /// The body and headers of the next sending of request `index`, and for
+    /// a request sent by id, the body that registers it.
+    fn next(&self, index: usize) -> anyhow::Result<(Bytes, HeaderMap, Option<Bytes>)> {
         let request = &self.workload.requests[index];
         let prepared = &self.prepared[index];
+        let register = prepared.persisted.as_ref().map(|p| p.register.clone());
         if self.workload.users.is_empty() && !request.varies() {
-            return Ok((prepared.body.clone(), prepared.headers.clone()));
+            return Ok((prepared.body.clone(), prepared.headers.clone(), register));
         }
         let n = self.sendings[index].fetch_add(1, Ordering::Relaxed);
         let sending = draw::draw(&self.workload, index, n, self.run);
-        let body = if request.varies() {
-            body(request, draw::variables(request, &sending).as_ref())?
+        let (body, register) = if request.varies() {
+            let variables = draw::variables(request, &sending);
+            let id = prepared.persisted.as_ref().map(|p| p.id.as_str());
+            (
+                body(request, variables.as_ref(), Form::of(id, false))?,
+                id.map(|id| body(request, variables.as_ref(), Form::of(Some(id), true)))
+                    .transpose()?,
+            )
         } else {
-            prepared.body.clone()
+            (prepared.body.clone(), register)
         };
         let mut headers = prepared.headers.clone();
         if let Some(user) = sending.user {
             headers.insert(AUTHORIZATION, self.tokens[user].clone());
         }
-        Ok((body, headers))
+        Ok((body, headers, register))
     }
 }
 
@@ -127,6 +151,9 @@ pub struct Recorded {
     /// Requests sent sampled, answered or not: how many traces the engine
     /// exports.
     pub sampled: u64,
+    /// Registrations, by request: sendings by id answered
+    /// `PersistedQueryNotFound` and sent again with their text.
+    pub registrations: Vec<u64>,
 }
 
 /// Which requests of the measured phase ask the engine to trace them: one in
@@ -184,24 +211,86 @@ pub async fn run(
     Ok(phase(&client, &shared, concurrency, workload.measure, sampling).await)
 }
 
+/// What a GraphQL body carries: the text, the id (a SHA-256 in hex), or
+/// both.
+#[derive(Debug, Clone, Copy)]
+enum Form<'a> {
+    Text,
+    Id(&'a str),
+    IdAndText(&'a str),
+}
+
+impl<'a> Form<'a> {
+    /// The text without an id; with one, the id alone or with the text.
+    fn of(id: Option<&'a str>, with_text: bool) -> Self {
+        match (id, with_text) {
+            (None, _) => Self::Text,
+            (Some(id), false) => Self::Id(id),
+            (Some(id), true) => Self::IdAndText(id),
+        }
+    }
+}
+
 /// The JSON body of `request`: its JSON-RPC `body` as it is, or a GraphQL
-/// body of its query with `variables`.
-fn body(request: &Request, variables: Option<&serde_json::Value>) -> anyhow::Result<Bytes> {
+/// body of its query with `variables`, in `form`.
+fn body(
+    request: &Request,
+    variables: Option<&serde_json::Value>,
+    form: Form<'_>,
+) -> anyhow::Result<Bytes> {
     if let Some(body) = &request.body {
         return Ok(serde_json::to_vec(body)?.into());
     }
     let mut body = serde_json::Map::new();
-    body.insert(
-        "query".into(),
-        request.query.clone().unwrap_or_default().into(),
-    );
+    if !matches!(form, Form::Id(_)) {
+        body.insert(
+            "query".into(),
+            request.query.clone().unwrap_or_default().into(),
+        );
+    }
     if let Some(variables) = variables {
         body.insert("variables".into(), variables.clone());
     }
     if let Some(operation_name) = &request.operation_name {
         body.insert("operationName".into(), operation_name.clone().into());
     }
+    if let Form::Id(id) | Form::IdAndText(id) = form {
+        body.insert(
+            "extensions".into(),
+            serde_json::json!({ "persistedQuery": { "version": 1, "sha256Hash": id } }),
+        );
+    }
     Ok(serde_json::to_vec(&serde_json::Value::Object(body))?.into())
+}
+
+/// The SHA-256 of `text` in lower-case hex: a persisted query's id.
+pub fn sha256_hex(text: &str) -> String {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+/// Whether a response is the protocol's `PersistedQueryNotFound`: by its
+/// message or its code, as clients match it.
+pub fn is_persisted_query_not_found(status: reqwest::StatusCode, body: &[u8]) -> bool {
+    if !status.is_success() {
+        return false;
+    }
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    json.get("errors")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|errors| errors.first())
+        .is_some_and(|error| {
+            error["message"] == "PersistedQueryNotFound"
+                || error["extensions"]["code"] == "PERSISTED_QUERY_NOT_FOUND"
+        })
 }
 
 fn prepare(request: &Request, url: Arc<str>) -> anyhow::Result<Prepared> {
@@ -214,11 +303,21 @@ fn prepare(request: &Request, url: Arc<str>) -> anyhow::Result<Prepared> {
             .with_context(|| format!("request {}: bad value for header {name}", request.name))?;
         headers.insert(name, value);
     }
+    let persisted = match request.send {
+        SendAs::Text => None,
+        SendAs::Persisted => {
+            let id = sha256_hex(request.query.as_deref().unwrap_or_default());
+            let register = body(request, request.variables.as_ref(), Form::IdAndText(&id))?;
+            Some(Persisted { id, register })
+        }
+    };
+    let id = persisted.as_ref().map(|p| p.id.as_str());
     Ok(Prepared {
         url,
-        body: body(request, request.variables.as_ref())?,
+        body: body(request, request.variables.as_ref(), Form::of(id, false))?,
         headers,
         kind: request.kind(),
+        persisted,
     })
 }
 
@@ -250,6 +349,7 @@ async fn phase(
                 let mut mine = Recorded {
                     samples: vec![Vec::new(); shared.prepared.len()],
                     errors: vec![0; shared.prepared.len()],
+                    registrations: vec![0; shared.prepared.len()],
                     ..Recorded::default()
                 };
                 let mut next = worker % shared.prepared.len();
@@ -264,7 +364,7 @@ async fn phase(
                     let index = next;
                     next = (next + 1) % shared.prepared.len();
                     // Drawn before the clock starts, so its cost is not timed.
-                    let (body, headers) = match shared.next(index) {
+                    let (body, headers, register) = match shared.next(index) {
                         Ok(next) => next,
                         Err(error) => {
                             mine.errors[index] += 1;
@@ -283,9 +383,34 @@ async fn phase(
                         HeaderValue::try_from(traceparent(id, parent)).ok()
                     });
                     let prepared = &shared.prepared[index];
+                    let register = register.map(|body| (body, headers.clone()));
                     let sent = Instant::now();
                     let response = send(&client, &prepared.url, body, headers, header).await;
                     let latency = sent.elapsed();
+                    if let (Some((register, headers)), Ok((status, answer))) = (register, &response)
+                        && is_persisted_query_not_found(*status, answer)
+                    {
+                        // Not a sample: send the text with the id, which registers it.
+                        match send(&client, &prepared.url, register, headers, None).await {
+                            Ok((status, answer)) => {
+                                match response_error(prepared.kind, status, &answer) {
+                                    None => mine.registrations[index] += 1,
+                                    Some(error) => {
+                                        mine.errors[index] += 1;
+                                        keep_error_sample(
+                                            &mut mine.error_samples,
+                                            format!("registering: {error}"),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                mine.errors[index] += 1;
+                                keep_error_sample(&mut mine.error_samples, error);
+                            }
+                        }
+                        continue;
+                    }
                     match response.and_then(|(status, body)| {
                         match response_error(prepared.kind, status, &body) {
                             None => Ok(()),
@@ -316,6 +441,7 @@ async fn phase(
     let mut all = Recorded {
         samples: vec![Vec::new(); shared.prepared.len()],
         errors: vec![0; shared.prepared.len()],
+        registrations: vec![0; shared.prepared.len()],
         ..Recorded::default()
     };
     for worker in workers {
@@ -329,6 +455,7 @@ async fn phase(
         for (i, samples) in mine.samples.into_iter().enumerate() {
             all.samples[i].extend(samples);
             all.errors[i] += mine.errors[i];
+            all.registrations[i] += mine.registrations[i];
         }
         for error in mine.error_samples {
             keep_error_sample(&mut all.error_samples, error);
@@ -538,7 +665,7 @@ mod tests {
         assert_eq!(&*graphql.url, "http://127.0.0.1:3000/graphql");
         assert_eq!(&*mcp.url, "http://127.0.0.1:3000/mcp");
         assert_eq!((graphql.kind, mcp.kind), (Kind::Graphql, Kind::Mcp));
-        let (body, headers) = shared.next(1).unwrap();
+        let (body, headers, _) = shared.next(1).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(&body, w.requests[1].body.as_ref().unwrap());
         assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
@@ -603,6 +730,9 @@ mod tests {
             headers: [("x-mokeql-role".to_string(), "user".to_string())].into(),
             draw: std::collections::BTreeMap::new(),
             twin: None,
+            query_file: None,
+            send: SendAs::Text,
+            pair_of: None,
         };
         let prepared = prepare(&request, "http://e/graphql".into()).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&prepared.body).unwrap();
@@ -649,7 +779,7 @@ mod tests {
             "Bearer {}",
             draw::token(w.jwt.as_ref().unwrap(), &w.users[0]).unwrap()
         );
-        let (body, headers) = shared.next(1).unwrap();
+        let (body, headers, _) = shared.next(1).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             body,
@@ -657,7 +787,7 @@ mod tests {
         );
         assert_eq!(headers[AUTHORIZATION], token.as_str());
         // A request without draws keeps its body and headers and gets the token.
-        let (body, headers) = shared.next(0).unwrap();
+        let (body, headers, _) = shared.next(0).unwrap();
         assert_eq!(body, shared.prepared[0].body);
         assert_eq!(headers["x-extra"], "1");
         assert_eq!(headers[AUTHORIZATION], token.as_str());
@@ -671,9 +801,76 @@ mod tests {
     fn without_users_no_token_is_sent() {
         let w = workload(false);
         let shared = Shared::new(&w, 0, "http://e:1/").unwrap();
-        let (_, headers) = shared.next(1).unwrap();
+        let (_, headers, _) = shared.next(1).unwrap();
         assert!(headers.get(AUTHORIZATION).is_none());
-        let (body, _) = shared.next(0).unwrap();
+        let (body, _, _) = shared.next(0).unwrap();
         assert_eq!(body, shared.prepared[0].body);
+    }
+
+    #[test]
+    fn the_id_is_the_sha256_of_the_text_in_hex() {
+        assert_eq!(
+            sha256_hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn a_request_sent_by_id_has_no_text_and_registers_with_it() {
+        let mut w = workload(false);
+        w.requests[0].send = SendAs::Persisted;
+        w.requests[1].send = SendAs::Persisted;
+        let shared = Shared::new(&w, 0, "http://e:1/").unwrap();
+        let id = sha256_hex(w.requests[0].query.as_deref().unwrap());
+        let (body, _, register) = shared.next(0).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"extensions": {"persistedQuery": {"version": 1, "sha256Hash": id}}})
+        );
+        let register: serde_json::Value = serde_json::from_slice(&register.unwrap()).unwrap();
+        assert_eq!(
+            register,
+            serde_json::json!({
+                "query": w.requests[0].query,
+                "extensions": {"persistedQuery": {"version": 1, "sha256Hash": id}}
+            })
+        );
+        // With drawn variables, both bodies carry the sending's values.
+        let id = sha256_hex(w.requests[1].query.as_deref().unwrap());
+        let (body, _, register) = shared.next(1).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["variables"], serde_json::json!({"id": 7}));
+        assert_eq!(body["extensions"]["persistedQuery"]["sha256Hash"], id);
+        assert!(body.get("query").is_none());
+        let register: serde_json::Value = serde_json::from_slice(&register.unwrap()).unwrap();
+        assert_eq!(register["variables"], serde_json::json!({"id": 7}));
+        assert_eq!(register["query"], w.requests[1].query.as_deref().unwrap());
+        // A request sent as text has no registering body.
+        let w = workload(false);
+        let shared = Shared::new(&w, 0, "http://e:1/").unwrap();
+        assert!(shared.next(0).unwrap().2.is_none());
+    }
+
+    #[test]
+    fn persisted_query_not_found_is_told_by_message_or_code() {
+        let ok = StatusCode::OK;
+        assert!(is_persisted_query_not_found(
+            ok,
+            br#"{"errors":[{"message":"PersistedQueryNotFound","extensions":{"code":"PERSISTED_QUERY_NOT_FOUND"}}]}"#
+        ));
+        assert!(is_persisted_query_not_found(
+            ok,
+            br#"{"errors":[{"message":"x","extensions":{"code":"PERSISTED_QUERY_NOT_FOUND"}}]}"#
+        ));
+        assert!(!is_persisted_query_not_found(
+            ok,
+            br#"{"errors":[{"message":"no such field"}]}"#
+        ));
+        assert!(!is_persisted_query_not_found(ok, br#"{"data":{}}"#));
+        assert!(!is_persisted_query_not_found(
+            StatusCode::BAD_REQUEST,
+            br#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#
+        ));
     }
 }

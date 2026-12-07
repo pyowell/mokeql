@@ -28,6 +28,8 @@ opentelemetry-proto = { version = "0.31", default-features = false, features = [
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# The id of a request sent by id (src/load.rs, ADR 0019).
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["net", "sync"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "server"] }
 

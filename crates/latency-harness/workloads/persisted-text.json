@@ -1,0 +1,54 @@
+{
+  "name": "persisted-text",
+  "description": "The three text requests of persisted.json only (ADR 0019): the same query as text at 126 bytes, 16 KiB and 64 KiB, to compare full text, long text included, between main and a branch that cannot send ids on main. Stack and profiles as chinook.json.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "tracks_by_album_text",
+      "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    },
+    {
+      "name": "tracks_by_album_16k_text",
+      "query_file": "crates/latency-harness/workloads/persisted/tracks_by_album_16k.graphql",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    },
+    {
+      "name": "tracks_by_album_64k_text",
+      "query_file": "crates/latency-harness/workloads/persisted/tracks_by_album_64k.graphql",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    }
+  ],
+    "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" },
+    { "name": "all-cores-c1", "concurrency": 1, "engine_cores": "all" },
+    { "name": "all-cores-c8", "concurrency": 8, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}

@@ -239,3 +239,4 @@ Fields with the same name and arguments merge, so both long texts return the sam
 ## Notes as built
 
 - [As built: what a request sent by id saves](0019/as-built/81-what-an-id-saves.md)
+- [As built: persisted queries by hash](0019/as-built/90-persisted-queries-built.md)

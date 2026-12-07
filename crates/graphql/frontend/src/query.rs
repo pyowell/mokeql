@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015)
+// MokeQL modified this upstream file: adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015) and runs persisted queries by id (ADR 0019)
 use super::steps;
 use indexmap::IndexMap;
 
@@ -6,6 +6,7 @@ use super::types::GraphQLResponse;
 use crate::execute::{
     ExecuteQueryResult, RootFieldResult, execute_mutation_plan, execute_query_plan,
 };
+use crate::tier1::PersistedQueryNotFound;
 use engine_types::{ExposeInternalErrors, HttpContext, ProjectId};
 use graphql_schema::GDS;
 use hasura_authn_core::Session;
@@ -14,6 +15,7 @@ use lang_graphql::ast::common as ast;
 use lang_graphql::{http::RawRequest, schema::Schema};
 use std::sync::Arc;
 use tier1_cache::Tier1Caches;
+use tier1_cache::persisted::Persisted;
 use tracing_util::set_status_on_current_span;
 use tracing_util::{AttributeVisibility, SpanVisibility, set_attribute_on_active_span};
 
@@ -36,13 +38,17 @@ pub async fn execute_query(
         session,
         request_headers,
         request,
+        None,
         project_id,
     )
     .await
+    .unwrap_or_else(sent_as_text)
 }
 
 /// [`execute_query`], parsing and normalizing through the tier 1 caches
-/// when given (`crate::tier1`).
+/// when given (`crate::tier1`), for a request sent as text or, with
+/// `persisted`, by id (ADR 0019): an id held nowhere is
+/// [`PersistedQueryNotFound`].
 pub async fn execute_query_with_caches(
     caches: Option<&Tier1Caches>,
     expose_internal_errors: ExposeInternalErrors,
@@ -52,9 +58,10 @@ pub async fn execute_query_with_caches(
     session: &Session,
     request_headers: &http::HeaderMap,
     request: RawRequest,
+    persisted: Option<Persisted>,
     project_id: Option<&ProjectId>,
-) -> (Option<ast::OperationType>, GraphQLResponse) {
-    execute_query_internal_with_caches(
+) -> Result<(Option<ast::OperationType>, GraphQLResponse), PersistedQueryNotFound> {
+    match execute_query_internal_with_caches(
         caches,
         expose_internal_errors,
         http_context,
@@ -63,18 +70,23 @@ pub async fn execute_query_with_caches(
         session,
         request_headers,
         request,
+        persisted,
         project_id,
     )
     .await
-    .map_or_else(
-        |e| {
-            (
-                None,
-                GraphQLResponse::from_error(&e, expose_internal_errors),
-            )
-        },
-        |(op_type, response)| (Some(op_type), response),
-    )
+    {
+        Ok(Err(not_found)) => Err(not_found),
+        Err(e) => Ok((
+            None,
+            GraphQLResponse::from_error(&e, expose_internal_errors),
+        )),
+        Ok(Ok((op_type, response))) => Ok((Some(op_type), response)),
+    }
+}
+
+/// A request sent as text is never looked up by id, so never "not found".
+fn sent_as_text<T>(_: PersistedQueryNotFound) -> T {
+    unreachable!("a request sent as text is never looked up by id")
 }
 
 /// Executes a GraphQL query using new pipeline
@@ -97,13 +109,15 @@ pub async fn execute_query_internal(
         session,
         request_headers,
         raw_request,
+        None,
         project_id,
     )
     .await
+    .map(|executed| executed.unwrap_or_else(sent_as_text))
 }
 
 /// [`execute_query_internal`], parsing and normalizing through the tier 1
-/// caches when given (`crate::tier1`).
+/// caches when given (`crate::tier1`), sent as text or by id (ADR 0019).
 pub async fn execute_query_internal_with_caches(
     caches: Option<&Tier1Caches>,
     expose_internal_errors: ExposeInternalErrors,
@@ -113,8 +127,12 @@ pub async fn execute_query_internal_with_caches(
     session: &Session,
     request_headers: &http::HeaderMap,
     raw_request: gql::http::RawRequest,
+    persisted: Option<Persisted>,
     project_id: Option<&ProjectId>,
-) -> Result<(ast::OperationType, GraphQLResponse), crate::RequestError> {
+) -> Result<
+    Result<(ast::OperationType, GraphQLResponse), PersistedQueryNotFound>,
+    crate::RequestError,
+> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -123,16 +141,23 @@ pub async fn execute_query_internal_with_caches(
             SpanVisibility::User,
             || {
                 // Set GraphQL request metadata attributes on the current span
-                set_request_metadata_attributes(&raw_request, session);
+                // (by id alone: once the text is found, in `crate::tier1`)
+                if !persisted.is_some_and(|p| p.id_only()) {
+                    set_request_metadata_attributes(&raw_request, session);
+                }
                 Box::pin(async {
                     // parse and normalize, through the tier 1 caches if given
-                    let normalized = crate::tier1::parse_and_normalize(
+                    let normalized = match crate::tier1::parse_and_normalize_request(
                         caches,
                         schema,
                         session,
                         &raw_request,
+                        persisted,
                         &metadata.runtime_flags,
-                    )?;
+                    )? {
+                        Ok(normalized) => normalized,
+                        Err(not_found) => return Ok(Err(not_found)),
+                    };
                     let normalized_request = normalized.operation();
 
                     // generate IR
@@ -220,7 +245,7 @@ pub async fn execute_query_internal_with_caches(
                     // parent spans of error-ing spans are also error? Then handle in the tracing
                     // code.
                     set_status_on_current_span(&response);
-                    Ok((normalized_request.ty, response))
+                    Ok(Ok((normalized_request.ty, response)))
                 })
             },
         )

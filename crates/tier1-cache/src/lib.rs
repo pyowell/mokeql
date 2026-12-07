@@ -31,8 +31,14 @@
 //! The `off` feature builds the off variant of the benchmarks:
 //! [`Tier1Caches::for_schema`] returns `None`, and every request takes the
 //! uncached path.
+//!
+//! Persisted queries ([ADR 0019](docs/adr/0019-persisted-queries-by-hash.md))
+//! add the persisted-query store, digest to text, and a second form of the
+//! normalized key, with the 32-byte digest in place of the text
+//! ([`NormalizedKey::for_id`]). The protocol's decoding is in [`persisted`].
 
 pub mod key;
+pub mod persisted;
 
 use std::sync::Arc;
 
@@ -43,6 +49,7 @@ use lang_graphql::schema::Schema;
 use moka::sync::Cache;
 
 use key::{KeyError, KeyWriter};
+use persisted::{Digest, Store};
 
 pub use lang_graphql::http::VariableValues;
 
@@ -69,17 +76,22 @@ pub const NORMALIZED_BYTES_PER_TEXT_BYTE: u32 = 49;
 /// A normalized operation, borrowing the schema the cache was built for.
 pub type CachedOperation = Arc<Operation<'static, GDS>>;
 
-/// The tier 1 caches of one metadata version: today the normalized-query
-/// cache.
+/// The tier 1 caches of one metadata version: the normalized-query cache
+/// and the persisted-query store.
 pub struct Tier1Caches {
     schema: &'static Schema<GDS>,
     normalized: Cache<Vec<u8>, Normalized, RandomState>,
+    persisted: Store,
 }
 
 /// A normalized-query cache entry, with its weight worked out at insert.
 #[derive(Clone)]
 struct Normalized {
     operation: CachedOperation,
+    /// An id-form entry's text, shared with the store, so that a hit has it
+    /// for the request's span with no copy and no store read. `None` in a
+    /// text-form entry, whose request carries its text.
+    text: Option<Arc<str>>,
     weight: u32,
 }
 
@@ -121,6 +133,8 @@ impl NormalizedKey {
         writer.write_str(role);
         writer.write_option_str(operation_name);
         writer.write_str(text);
+        // Written out here rather than through `write_variables`: this is on
+        // every text request's path, and the instruction-count gate holds it.
         match variables {
             None => writer.write_map(0, std::iter::empty::<(&str, &serde_json::Value)>())?,
             Some(variables) => writer.write_map(
@@ -131,6 +145,31 @@ impl NormalizedKey {
         Ok(Self {
             bytes: writer.finish(),
             text_len: text.len(),
+        })
+    }
+
+    /// The id-form key of a persisted query (ADR 0019): the role, the
+    /// operation name, the digest in place of the text, and the variable
+    /// values. The digest is a byte string, whose tag differs from the
+    /// text's, so an id-form key never equals a text-form key. `None` when
+    /// a variable value cannot be encoded.
+    ///
+    /// The text's length is not part of it: an id-form entry's weight takes
+    /// it from the text at insert ([`Tier1Caches::insert_id_operation`]).
+    pub fn for_id(
+        role: &str,
+        operation_name: Option<&str>,
+        digest: &Digest,
+        variables: Option<&VariableValues>,
+    ) -> Option<Self> {
+        let mut writer = KeyWriter::with_capacity(role.len() + 32 + 64);
+        writer.write_str(role);
+        writer.write_option_str(operation_name);
+        writer.write_bytes(digest.as_bytes());
+        write_variables(&mut writer, variables).ok()?;
+        Some(Self {
+            bytes: writer.finish(),
+            text_len: 0,
         })
     }
 
@@ -164,7 +203,12 @@ impl Tier1Caches {
             .initial_capacity(INITIAL_ENTRIES)
             .weigher(|_key: &Vec<u8>, entry: &Normalized| entry.weight)
             .build_with_hasher(RandomState::default());
-        Self { schema, normalized }
+        let persisted = Store::new();
+        Self {
+            schema,
+            normalized,
+            persisted,
+        }
     }
 
     /// The schema every cached operation was normalized against. A miss must
@@ -187,14 +231,78 @@ impl Tier1Caches {
             key.text_len,
             NORMALIZED_BYTES_PER_TEXT_BYTE,
         );
-        self.normalized
-            .insert(key.bytes, Normalized { operation, weight });
+        self.normalized.insert(
+            key.bytes,
+            Normalized {
+                operation,
+                text: None,
+                weight,
+            },
+        );
     }
 
-    /// Applies moka's pending reads and writes now, so that the size below
-    /// is up to date. moka otherwise does this on its callers' threads.
+    /// The normalized operation of an id-form key ([`NormalizedKey::for_id`])
+    /// and its text, if cached. A hit reads nothing else, not the store.
+    pub fn get_id_operation(&self, key: &NormalizedKey) -> Option<(CachedOperation, Arc<str>)> {
+        let entry = self.normalized.get(key.as_bytes())?;
+        Some((entry.operation, entry.text?))
+    }
+
+    /// Caches the normalized operation of an id-form key with its text,
+    /// which hashes to the key's digest. Weighed as a text-form entry of the
+    /// same text is. A text above [`MAX_TEXT_BYTES`] is not admitted.
+    pub fn insert_id_operation(
+        &self,
+        key: NormalizedKey,
+        operation: CachedOperation,
+        text: Arc<str>,
+    ) {
+        if text.len() > MAX_TEXT_BYTES {
+            return;
+        }
+        let weight = weight(key.bytes.len(), text.len(), NORMALIZED_BYTES_PER_TEXT_BYTE);
+        self.normalized.insert(
+            key.bytes,
+            Normalized {
+                operation,
+                text: Some(text),
+                weight,
+            },
+        );
+    }
+
+    /// The text the store holds under `digest`, for a request sent by id
+    /// alone whose normalized entry missed.
+    pub fn persisted_text(&self, digest: &Digest) -> Option<Arc<str>> {
+        self.persisted.get(digest)
+    }
+
+    /// Whether the store holds a text under `digest`. Reads no entry.
+    pub fn is_registered(&self, digest: &Digest) -> bool {
+        self.persisted.contains(digest)
+    }
+
+    /// Stores a text under its digest. The caller has checked that the text
+    /// hashes to the digest and that its request normalized without error
+    /// (ADR 0019), so the store holds only checked, valid text. A text above
+    /// [`MAX_TEXT_BYTES`] is not admitted, and a digest already held is left
+    /// as it is.
+    pub fn register(&self, digest: Digest, text: Arc<str>) {
+        self.persisted.register(digest, text);
+    }
+
+    /// Applies the normalized-query cache's pending reads and writes now, so
+    /// that its size below is up to date. moka otherwise does this on its
+    /// callers' threads.
     pub fn run_pending_tasks(&self) {
         self.normalized.run_pending_tasks();
+    }
+
+    /// The persisted-query store's size: entries and weighed bytes, after
+    /// applying its pending reads and writes.
+    pub fn persisted_size(&self) -> CacheSize {
+        self.persisted.run_pending_tasks();
+        self.persisted.size()
     }
 
     /// The normalized-query cache's size: entries and weighed bytes.
@@ -211,6 +319,22 @@ impl Tier1Caches {
 pub struct CacheSize {
     pub entries: u64,
     pub weighed_bytes: u64,
+}
+
+/// The variable values of an id-form key, as a map, as
+/// [`NormalizedKey::new`] writes them. No variables and an empty map write
+/// the same bytes: normalization sees an empty map either way.
+fn write_variables(
+    writer: &mut KeyWriter,
+    variables: Option<&VariableValues>,
+) -> Result<(), KeyError> {
+    match variables {
+        None => writer.write_map(0, std::iter::empty::<(&str, &serde_json::Value)>()),
+        Some(variables) => writer.write_map(
+            variables.len(),
+            variables.iter().map(|(name, value)| (name.as_str(), value)),
+        ),
+    }
 }
 
 /// An entry's weight: its key's bytes plus the estimated heap size of its
@@ -288,6 +412,43 @@ mod tests {
         let long = format!("{TEXT}{}", " ".repeat(MAX_TEXT_BYTES));
         assert!(NormalizedKey::new("user", None, &long, None).is_none());
         assert!(NormalizedKey::new("user", None, &long[..MAX_TEXT_BYTES], None).is_some());
+    }
+
+    #[test]
+    fn every_input_is_in_the_id_form_key() {
+        let id = |role: &str, name: Option<&str>, text: &str, vars: Option<&VariableValues>| {
+            NormalizedKey::for_id(role, name, &Digest::of(text), vars).expect("a key")
+        };
+        let one = variables(&[("id", json!(1))]);
+        let two = variables(&[("id", json!(2))]);
+        let base = id("user", Some("Q"), TEXT, Some(&one));
+        assert_eq!(base, id("user", Some("Q"), TEXT, Some(&one)));
+        assert_ne!(base, id("admin", Some("Q"), TEXT, Some(&one)), "role");
+        assert_ne!(base, id("user", None, TEXT, Some(&one)), "operation name");
+        assert_ne!(
+            base,
+            id("user", Some("Q"), &TEXT.replace("Q(", "R("), Some(&one)),
+            "digest"
+        );
+        assert_ne!(
+            base,
+            id("user", Some("Q"), TEXT, Some(&two)),
+            "variable value"
+        );
+        assert_eq!(
+            id("user", None, TEXT, None),
+            id("user", None, TEXT, Some(&VariableValues::new()))
+        );
+    }
+
+    #[test]
+    fn an_id_form_key_never_equals_a_text_form_key() {
+        // Not the text's key, nor that of a text spelling the digest: the
+        // digest is a byte string, under a tag of its own.
+        let digest = Digest::of(TEXT);
+        let by_id = NormalizedKey::for_id("user", None, &digest, None).unwrap();
+        assert_ne!(by_id, key("user", None, TEXT, None));
+        assert_ne!(by_id, key("user", None, &digest.to_hex(), None));
     }
 
     #[test]

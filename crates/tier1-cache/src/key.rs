@@ -78,6 +78,14 @@ impl KeyWriter {
         self.buf.extend_from_slice(s.as_bytes());
     }
 
+    /// A byte string: the tag, the length, then the bytes. Never equal to a
+    /// [`Self::write_str`] of the same bytes, whose tag differs.
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        self.buf.push(tag::BYTES);
+        self.write_len(bytes.len());
+        self.buf.extend_from_slice(bytes);
+    }
+
     pub fn write_option_str(&mut self, s: Option<&str>) {
         match s {
             None => self.buf.push(tag::NONE),

@@ -34,8 +34,8 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/engine/src/cors.rs` | exposes Server-Timing to cross-origin clients |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
 | `crates/engine/src/lib.rs` | adds the /mcp route |
-| `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql |
-| `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015) |
+| `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019) |
+| `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015); takes persisted queries by id (ADR 0019) |
 | `crates/engine/src/state.rs` | builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015) |
 | `crates/engine/src/types.rs` | adds the MCP catalog to the engine state, and the tier1 field, the tier 1 caches of this metadata version (ADR 0015) |
 | `crates/engine/tests/common.rs` | compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1) |
@@ -52,9 +52,9 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/graphql/frontend/Cargo.toml` | adds rowset-writer, which writes GraphQL responses (ADR 0014 step 1), and the process-response-differential feature the tests use to check it against the old code; depends on tier1-cache for the tier 1 caches on the GraphQL path (ADR 0015) |
 | `crates/graphql/frontend/src/execute.rs` | root fields carry raw JSON from rowset-writer; _entities joins its raw values into one array and introspection converts its Value once (ADR 0014 step 1) |
 | `crates/graphql/frontend/src/execute/types.rs` | root field values are the raw JSON bytes rowset-writer wrote (ADR 0014 step 1) |
-| `crates/graphql/frontend/src/lib.rs` | exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015) |
+| `crates/graphql/frontend/src/lib.rs` | exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015), and the persisted-query answer types (ADR 0019) |
 | `crates/graphql/frontend/src/process_response.rs` | compiles GraphQL output shapes and writes responses straight to bytes through rowset-writer (ADR 0014 step 1), from raw rows (step 2) |
-| `crates/graphql/frontend/src/query.rs` | adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015) |
+| `crates/graphql/frontend/src/query.rs` | adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015) and runs persisted queries by id (ADR 0019) |
 | `crates/graphql/frontend/src/steps.rs` | names the normalize span after its stage of the latency budget |
 | `crates/graphql/frontend/src/types.rs` | adds the assemble_response span of the latency budget |
 | `crates/graphql/graphql-ws/src/protocol/subscribe.rs` | hands the connector's raw rows to process_response (ADR 0014 step 2) |

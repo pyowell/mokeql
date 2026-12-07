@@ -264,6 +264,22 @@ pub struct AcrossRuns {
     /// Each twin's per-run ratios, across the runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub twins: BTreeMap<String, TwinAcrossRuns>,
+    /// Each request sent by id with a `pair_of`, by its name: its p50 and
+    /// p99 as a percentage of its twin's, across the runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pairs: BTreeMap<String, PairAcrossRuns>,
+}
+
+/// A pair's within-run ratios (id over text, in percent) across the runs:
+/// the median run's ratio with its range and spread, and in how many runs
+/// the request sent by id was lower.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairAcrossRuns {
+    pub twin: String,
+    pub p50_pct: AcrossStat,
+    pub p99_pct: AcrossStat,
+    pub p50_lower_runs: usize,
+    pub p99_lower_runs: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -348,9 +364,28 @@ impl ProfileReport {
                 Some((name.clone(), TwinAcrossRuns::of(&ratios)?))
             })
             .collect();
+        let mut pairs = BTreeMap::new();
+        for (name, pair) in &runs[0].pairs {
+            let ratios: Vec<&PairRatio> = runs.iter().filter_map(|r| r.pairs.get(name)).collect();
+            let p50: Vec<f64> = ratios.iter().map(|r| r.p50_pct).collect();
+            let p99: Vec<f64> = ratios.iter().map(|r| r.p99_pct).collect();
+            if let (Some(p50_pct), Some(p99_pct)) = (AcrossStat::of(&p50), AcrossStat::of(&p99)) {
+                pairs.insert(
+                    name.clone(),
+                    PairAcrossRuns {
+                        twin: pair.twin.clone(),
+                        p50_pct,
+                        p99_pct,
+                        p50_lower_runs: p50.iter().filter(|&&r| r < 100.0).count(),
+                        p99_lower_runs: p99.iter().filter(|&&r| r < 100.0).count(),
+                    },
+                );
+            }
+        }
         let throughput: Vec<f64> = runs.iter().map(|r| r.throughput_rps).collect();
         self.across_runs = Some(AcrossRuns {
             twins,
+            pairs,
             runs: runs.len(),
             latency_us: AcrossPercentiles::of(
                 &runs
@@ -385,6 +420,10 @@ pub struct RunReport {
     /// Each twin's MCP request against its GraphQL request in this run.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub twins: BTreeMap<String, TwinRatio>,
+    /// Each request sent by id with a `pair_of`, by its name: its p50 and
+    /// p99 in this run as a percentage of its twin's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pairs: BTreeMap<String, PairRatio>,
     /// With stages: the traced requests, stage by stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stages: Option<StagesReport>,
@@ -401,7 +440,24 @@ pub struct RequestReport {
     pub twin: Option<String>,
     pub requests: u64,
     pub errors: u64,
+    /// Sendings by id answered `PersistedQueryNotFound` and sent again with
+    /// their text. A measured phase after warm-up should have none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub registrations: u64,
     pub latency_us: Option<Latency>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// One run's ratio of a request sent by id to its twin sent as text, in
+/// percent, to 0.1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PairRatio {
+    pub twin: String,
+    pub p50_pct: f64,
+    pub p99_pct: f64,
 }
 
 /// A twin in one run: the MCP request's p50 and p99 as a percentage of the
@@ -508,11 +564,16 @@ impl RunReport {
         let mut per_request = BTreeMap::new();
         let mut all = Vec::new();
         let mut errors = 0;
-        for ((request, samples), errs) in workload
+        let registrations = recorded
+            .registrations
+            .into_iter()
+            .chain(std::iter::repeat(0));
+        for (((request, samples), errs), registrations) in workload
             .requests
             .iter()
             .zip(recorded.samples)
             .zip(recorded.errors)
+            .zip(registrations)
         {
             errors += errs;
             all.extend_from_slice(&samples);
@@ -524,6 +585,7 @@ impl RunReport {
                     twin: request.twin.clone(),
                     requests: samples.len() as u64,
                     errors: errs,
+                    registrations,
                     latency_us: Summary::from_samples(samples).map(Latency::from),
                 },
             );
@@ -549,6 +611,7 @@ impl RunReport {
                 )
             })
             .collect();
+        let pairs = pairs(&per_request, &workload.pairs());
         let requests = all.len() as u64;
         #[allow(clippy::cast_precision_loss, reason = "a request count as a rate")]
         let throughput_rps = if elapsed_s > 0.0 {
@@ -565,9 +628,34 @@ impl RunReport {
             latency_us: Summary::from_samples(all).map(Latency::from),
             per_request,
             twins,
+            pairs,
             stages: None,
         }
     }
+}
+
+/// For each (request sent by id, its twin), the id request's p50 and p99
+/// over the twin's, when both have latencies.
+fn pairs(
+    per_request: &BTreeMap<String, RequestReport>,
+    pairs: &[(String, String)],
+) -> BTreeMap<String, PairRatio> {
+    pairs
+        .iter()
+        .filter_map(|(name, twin)| {
+            let id = per_request.get(name)?.latency_us.as_ref()?;
+            let text = per_request.get(twin)?.latency_us.as_ref()?;
+            let pct = |a: f64, b: f64| (b > 0.0).then(|| round1(a / b * 100.0));
+            Some((
+                name.clone(),
+                PairRatio {
+                    twin: twin.clone(),
+                    p50_pct: pct(id.p50, text.p50)?,
+                    p99_pct: pct(id.p99, text.p99)?,
+                },
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -611,6 +699,7 @@ mod tests {
             elapsed: Duration::from_secs(2),
             traced: vec![],
             sampled: 0,
+            registrations: vec![],
         };
         let report = RunReport::new(&workload_of(&["a", "b"]), recorded);
         assert_eq!((report.requests, report.errors), (3, 4));
@@ -675,6 +764,7 @@ mod tests {
                 elapsed: Duration::from_secs(1),
                 traced: vec![],
                 sampled: 0,
+                registrations: vec![],
             },
         )
     }
@@ -722,6 +812,7 @@ mod tests {
                 elapsed: Duration::from_secs(1),
                 traced: vec![],
                 sampled: 0,
+                registrations: vec![],
             },
         );
         assert_eq!(
@@ -786,6 +877,7 @@ mod tests {
             elapsed: Duration::from_secs(1),
             traced: vec![],
             sampled: 0,
+            registrations: vec![],
         };
         let report = RunReport::new(&workload_of(&["a"]), recorded);
         assert!(report.latency_us.is_none());
@@ -809,6 +901,7 @@ mod tests {
                     elapsed: Duration::from_secs(1),
                     traced: vec![],
                     sampled: 0,
+                    registrations: vec![],
                 },
             )
         };
@@ -862,6 +955,7 @@ mod tests {
                     elapsed: Duration::from_secs(1),
                     traced: vec![],
                     sampled: 0,
+                    registrations: vec![],
                 },
             );
             let traces = std::collections::HashMap::from([(1, trace(p50_us / 2))]);
@@ -906,5 +1000,59 @@ mod tests {
         let names: Vec<&str> = a.stages.iter().map(|s| s.stage.as_str()).collect();
         assert_eq!(names.first(), Some(&"auth"));
         assert_eq!(names.last(), Some(&"outside_server"));
+    }
+
+    #[test]
+    fn pairs_compare_a_request_by_id_with_its_twin_run_by_run() {
+        let workload = workload_with(&[
+            serde_json::json!({"name": "by_id", "query": "query { a }", "send": "persisted", "pair_of": "text"}),
+            serde_json::json!({"name": "text", "query": "query { a }"}),
+        ]);
+        let run = |id_us: u64, text_us: u64, registrations: u64| {
+            RunReport::new(
+                &workload,
+                Recorded {
+                    samples: vec![vec![id_us * 1000; 10], vec![text_us * 1000; 10]],
+                    errors: vec![0, 0],
+                    error_samples: vec![],
+                    elapsed: Duration::from_secs(1),
+                    traced: vec![],
+                    sampled: 0,
+                    registrations: vec![registrations, 0],
+                },
+            )
+        };
+        let first = run(90, 100, 3);
+        assert_eq!(first.per_request["by_id"].registrations, 3);
+        assert_eq!(first.per_request["text"].registrations, 0);
+        let ratio = &first.pairs["by_id"];
+        assert_eq!(
+            (ratio.twin.as_str(), ratio.p50_pct, ratio.p99_pct),
+            ("text", 90.0, 90.0)
+        );
+        // Registrations are written only when there are some.
+        let json = serde_json::to_value(&first).unwrap();
+        assert_eq!(json["per_request"]["by_id"]["registrations"], 3);
+        assert!(json["per_request"]["text"].get("registrations").is_none());
+
+        let mut profile = ProfileReport {
+            name: "p".into(),
+            variant: None,
+            concurrency: 1,
+            engine_cores: None,
+            engine_cpus: None,
+            others_cpus: None,
+            runs: vec![first, run(105, 100, 0), run(95, 100, 0)],
+            spread_pct: None,
+            across_runs: None,
+        };
+        profile.compute_across_runs();
+        let pair = &profile.across_runs.unwrap().pairs["by_id"];
+        assert_eq!(pair.twin, "text");
+        assert_eq!(
+            (pair.p50_pct.median, pair.p50_pct.min, pair.p50_pct.max),
+            (95.0, 90.0, 105.0)
+        );
+        assert_eq!((pair.p50_lower_runs, pair.p99_lower_runs), (2, 2));
     }
 }

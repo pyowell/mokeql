@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql
+// MokeQL modified this upstream file: keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019)
 use std::borrow::Cow;
 
 use crate::EngineState;
@@ -177,6 +177,19 @@ pub async fn authentication_middleware(
     }
 }
 
+/// The persisted-query protocol's answer: a constant body (ADR 0019).
+pub(crate) fn persisted_rejection(
+    rejection: tier1_cache::persisted::Rejection,
+) -> axum::response::Response {
+    (
+        reqwest::StatusCode::from_u16(rejection.status())
+            .unwrap_or(reqwest::StatusCode::BAD_REQUEST),
+        [(axum::http::header::CONTENT_TYPE, rejection.content_type())],
+        rejection.body(),
+    )
+        .into_response()
+}
+
 pub async fn plugins_middleware(
     ConnectInfo(client_address): ConnectInfo<std::net::SocketAddr>,
     State(state): State<WithMiddlewareErrorConverter<EngineState>>,
@@ -194,21 +207,31 @@ pub async fn plugins_middleware(
             (reqwest::StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
         })?
         .to_bytes();
-    let raw_request = bytes.clone();
+    let plugin_configs = &engine_state.resolved_metadata.plugin_configs;
+    // Plugins decode the body as a `RawRequest`, so a persisted query sent by
+    // id alone reaches them as its text (ADR 0019).
+    let text_body: Option<axum::body::Bytes> = if plugin_configs.pre_parse_plugins.is_empty()
+        && plugin_configs.pre_response_plugins.is_empty()
+    {
+        None
+    } else {
+        match tier1_cache::persisted::text_body_for_plugins(&bytes, engine_state.tier1.as_deref()) {
+            Ok(text_body) => text_body.map(Into::into),
+            Err(rejection) => return Ok(persisted_rejection(rejection)),
+        }
+    };
+    let raw_request = text_body.clone().unwrap_or_else(|| bytes.clone());
 
     // Check if the pre_parse_plugins_config is empty
-    let response = match nonempty::NonEmpty::from_slice(
-        &engine_state
-            .resolved_metadata
-            .plugin_configs
-            .pre_parse_plugins,
-    ) {
+    let response = match nonempty::NonEmpty::from_slice(&plugin_configs.pre_parse_plugins) {
         None => {
             // If empty, do nothing and pass the request to the next middleware
             let recreated_request = Request::from_parts(parts, axum::body::Body::from(bytes));
             Ok::<_, axum::response::ErrorResponse>(next.run(recreated_request).await)
         }
         Some(pre_parse_plugins) => {
+            // A persisted query sent by id alone then runs as its text.
+            let bytes = text_body.unwrap_or(bytes);
             let response = pre_parse_plugins_handler(
                 client_address,
                 &pre_parse_plugins,
@@ -252,10 +275,7 @@ pub async fn plugins_middleware(
         .to_bytes();
 
     // Execute pre-response plugins
-    let pre_response_plugins = &engine_state
-        .resolved_metadata
-        .plugin_configs
-        .pre_response_plugins;
+    let pre_response_plugins = &plugin_configs.pre_response_plugins;
 
     if !pre_response_plugins.is_empty() {
         let plugin_response = pre_response_plugins_handler(

@@ -41,7 +41,7 @@ pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
     let workload_file = std::path::absolute(&args.workload)?;
     let root = std::path::absolute(&args.root)?;
     let bin_dir = std::path::absolute(&args.bin_dir)?;
-    let workload = Workload::read(&workload_file)?;
+    let workload = Workload::read_in(&workload_file, &root)?;
     let stack = workload.stack.as_ref().with_context(|| {
         format!(
             "workload {} has no stack to start; use `run` against a running engine",
