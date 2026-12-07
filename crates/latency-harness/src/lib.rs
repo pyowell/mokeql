@@ -16,6 +16,10 @@
 //! - With stages (`--stages-one-in`), the client traces one request in N
 //!   and breaks it into the stages of the latency budget from the
 //!   engine's own spans, which it receives over OTLP ([`stages`], [`otlp`]).
+//! - A request is GraphQL (`query`) or MCP (a JSON-RPC `body`), and may name
+//!   its own `endpoint`, so a tool call and its GraphQL `twin` share one
+//!   workload and its rounds; the report gives each pair's MCP p50 and p99
+//!   as a share of the GraphQL twin's, run by run and across runs.
 //! - A workload with users or drawn variables gives each sending a user (and
 //!   that user's JWT) and variable values drawn from fixed sets in an order
 //!   fixed by its seed ([`draw`]); `latency-harness hit-rates` replays the
