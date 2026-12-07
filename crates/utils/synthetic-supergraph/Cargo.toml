@@ -1,0 +1,40 @@
+[package]
+name = "synthetic-supergraph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Deterministic synthetic OpenDD supergraphs (50 to 2,000 models, 1 to 20 roles) for MokeQL's benchmarks."
+
+[lib]
+bench = false
+
+[[bin]]
+name = "synthetic-supergraph"
+path = "src/main.rs"
+bench = false
+
+[[bench]]
+name = "metadata_resolve"
+harness = false
+
+[dependencies]
+clap = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+custom-connector = { path = "../../custom-connector" }
+engine = { path = "../../engine" }
+engine-types = { path = "../../engine-types" }
+metadata-resolve = { path = "../../metadata-resolve" }
+open-dds = { path = "../../open-dds" }
+
+axum = { workspace = true }
+criterion = { workspace = true }
+mimalloc = { workspace = true }
+ndc-models = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

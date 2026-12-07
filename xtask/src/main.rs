@@ -44,6 +44,14 @@
 //! .github/boat/run cargo xtask bench
 //! ```
 //!
+//! `cargo xtask supergraphs [arguments]` writes the synthetic supergraphs the
+//! benchmarks use (`crates/utils/synthetic-supergraph`), by default every
+//! preset into `target/synthetic-supergraphs`; `--help` lists its arguments.
+//! Like every task it runs on boat, where the files last as long as the
+//! sandbox, so run it in the same `.github/boat/run` as the command that
+//! reads them, e.g.
+//! `.github/boat/run bash -c 'cargo xtask supergraphs && <benchmark>'`.
+//!
 //! With `CI` set (boat's `run` and every workflow set it), builds use no
 //! incremental state and line tables only for debuginfo, which a throwaway
 //! machine never reuses and which saves disk and time.
@@ -80,7 +88,11 @@ tasks:
                           the latency harness on a workload (default
                           crates/latency-harness/workloads/smoke.json, N = 2): starts
                           its stack, writes target/bench/<workload>.json
-                          (.github/boat/run cargo xtask bench)";
+                          (.github/boat/run cargo xtask bench)
+  supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
+                          models; 1, 10 and 20 roles) to target/synthetic-supergraphs,
+                          on boat in the same run as what reads them;
+                          `cargo xtask supergraphs --help` for the arguments";
 
 const SMOKE_WORKLOAD: &str = "crates/latency-harness/workloads/smoke.json";
 
@@ -115,6 +127,7 @@ fn main() -> ExitCode {
         Some("patches") if rest == ["--check"] => patches::run(patches::Mode::Check),
         Some("bench-gate") => bench_gate(&rest),
         Some("bench") => bench(&rest),
+        Some("supergraphs") => supergraphs(&rest),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -536,6 +549,19 @@ fn bench(args: &[String]) -> Result<(), String> {
         minutes(start.elapsed().as_secs())
     );
     Ok(())
+}
+
+fn supergraphs(extra: &[String]) -> Result<(), String> {
+    let mut args = vec![
+        "run",
+        "--quiet",
+        "--locked",
+        "--package",
+        "synthetic-supergraph",
+        "--",
+    ];
+    args.extend(extra.iter().map(String::as_str));
+    run("cargo", &args)
 }
 
 /// Runs one command, printing it and how long it took.

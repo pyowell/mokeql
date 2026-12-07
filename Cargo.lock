@@ -5937,6 +5937,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "synthetic-supergraph"
+version = "3.0.0"
+dependencies = [
+ "axum",
+ "clap",
+ "criterion",
+ "custom-connector",
+ "engine",
+ "engine-types",
+ "metadata-resolve",
+ "mimalloc",
+ "ndc-models 0.2.12",
+ "open-dds",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "system-configuration"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
