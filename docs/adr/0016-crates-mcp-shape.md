@@ -42,7 +42,7 @@ pub fn check_origin(policy: &OriginPolicy, headers: &http::HeaderMap) -> Result<
 pub async fn handle(
     catalog: &Catalog,
     engine: EngineContext<'_>,
-    session: &hasura_authn_core::Session,
+    session: &Session,                  // from the engine's auth core crate
     headers: &http::HeaderMap,
     body: bytes::Bytes,
 ) -> axum::response::Response;
@@ -70,7 +70,7 @@ What a caller must know beyond the signatures:
 
 No seam is put around the planner or `execute`. There is one adapter of each (the real ones), and `plan::plan_query_request` does no I/O, so offline tests can run decode then plan with no connector; only execution needs the Docker services.
 
-**Placement and dependencies.** `crates/mcp` depends on `metadata-resolve`, `open-dds`, `plan`, `plan-types`, `execute`, `engine-types`, `hasura-authn-core`, `ndc-models`, `axum`, `http`, `bytes`, `serde`, `serde_json`, `indexmap`, `sha2` and, once built, `rowset-writer`. All are workspace crates or already in `Cargo.lock`, so the crate adds no new third-party crate. It does not depend on `engine`, `lang-graphql`, `graphql-schema` or `jsonapi`. rmcp is a dev-dependency of this crate only, as the research note recommends (`=3.12.1`, `default-features = false`, `client` and `transport-streamable-http-client-reqwest`).
+**Placement and dependencies.** `crates/mcp` depends on `metadata-resolve`, `open-dds`, `plan`, `plan-types`, `execute`, `engine-types`, the auth core crate (for `Session`), `ndc-models`, `axum`, `http`, `bytes`, `serde`, `serde_json`, `indexmap`, `sha2` and, once built, `rowset-writer`. All are workspace crates or already in `Cargo.lock`, so the crate adds no new third-party crate. It does not depend on `engine`, `lang-graphql`, `graphql-schema` or `jsonapi`. rmcp is a dev-dependency of this crate only, as the research note recommends (`=3.12.1`, `default-features = false`, `client` and `transport-streamable-http-client-reqwest`).
 
 ## The per-role catalog
 
@@ -206,7 +206,7 @@ pub fn get_mcp_route(state: EngineState, cors_allow_origin: &[String], request_b
     let origins = Arc::new(mcp::OriginPolicy::new(cors_allow_origin));
     Router::new()
         .route("/mcp", post(handle_mcp).get(method_not_allowed).delete(method_not_allowed))
-        .layer(from_fn_with_state(with_mcp_errors(()), hasura_authn_core::resolve_session))
+        .layer(from_fn_with_state(with_mcp_errors(()), resolve_session))
         .layer(from_fn_with_state(with_mcp_errors(state.clone()), authentication_middleware))
         .layer(from_fn_with_state(origins, origin_middleware))   // calls mcp::check_origin, before auth
         .layer(from_fn(mcp_request_tracing_middleware))
