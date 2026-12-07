@@ -1,0 +1,104 @@
+{
+  "version": "v4",
+  "definition": {
+    "mode": {
+      "jwt": {
+        "claimsConfig": {
+          "namespace": {
+            "claimsFormat": "Json",
+            "location": "/claims.jwt.hasura.io"
+          }
+        },
+        "tokenLocation": {
+          "type": "BearerAuthorization"
+        },
+        "key": {
+          "fixed": {
+            "algorithm": "HS256",
+            "key": {
+              "value": "token"
+            }
+          }
+        }
+      }
+    },
+    "alternativeModes": [
+      {
+        "identifier": "mapped-claims",
+        "config": {
+          "jwt": {
+            "claimsConfig": {
+              "locations": {
+                "x-hasura-default-role": {
+                  "path": {
+                    "path": "/claims.jwt.hasura.io/x-hasura-default-role"
+                  }
+                },
+                "x-hasura-allowed-roles": {
+                  "path": {
+                    "path": "/claims.jwt.hasura.io/x-hasura-allowed-roles"
+                  }
+                },
+                "x-hasura-user-id": {
+                  "literal": "1"
+                }
+              }
+            },
+            "tokenLocation": {
+              "type": "Header",
+              "name": "X-Token"
+            },
+            "key": {
+              "fixed": {
+                "algorithm": "HS256",
+                "key": {
+                  "value": "token"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "identifier": "dev",
+        "config": {
+          "noAuth": {
+            "role": "admin",
+            "sessionVariables": {
+              "x-hasura-user-id": "1"
+            }
+          }
+        }
+      },
+      {
+        "identifier": "hook",
+        "config": {
+          "webhook": {
+            "method": "POST",
+            "url": {
+              "value": "http://localhost:3060/validate-request"
+            },
+            "customHeadersConfig": {
+              "headers": {
+                "forward": [
+                  "Authorization",
+                  "X-Hasura-Role",
+                  "X-Hasura-Auth-Mode"
+                ],
+                "additional": {
+                  "user-agent": "mokeql"
+                }
+              }
+            }
+          }
+        }
+      }
+    ],
+    "sessionVariableToTraceAttributeMap": [
+      {
+        "sessionVariable": "x-hasura-tenant-id",
+        "traceAttribute": "tenant-id"
+      }
+    ]
+  }
+}

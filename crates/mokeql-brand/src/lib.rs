@@ -21,6 +21,9 @@
 //! Schema `$id` URLs, #17) are built from one `domain!` literal. No domain is
 //! chosen yet (#33): when one is, only that literal changes, and the generated
 //! JSON Schemas are regenerated.
+//!
+//! One name is not `x-mokeql-*`: `PLUGIN_AUTH_HEADER`, a header the plugin
+//! examples choose rather than one the engine reads or sends (#46).
 
 /// The product name, as users see it.
 pub const PRODUCT_NAME: &str = "MokeQL";
@@ -81,6 +84,15 @@ pub fn schema_id(name: &str) -> String {
 /// beside the metadata definitions rather than under `SCHEMA_ID_BASE`.
 pub const ENVIRONMENT_VALUE_SCHEMA_ID: &str =
     concat!("https://", domain!(), "/jsonschemas/EnvironmentValue");
+
+/// The header the plugin examples use to authenticate the engine's requests
+/// to a plugin: a lifecycle plugin hook's config adds it with a shared
+/// secret. Not `x-mokeql-*`: spec 08 names it so, and it is a convention of
+/// the examples, not a header the engine reads or sends of its own accord
+/// (it sends whatever header a hook's config names). The metadata
+/// converter writes it in place of upstream's (#46). Lower case, as header
+/// names in metadata are written.
+pub const PLUGIN_AUTH_HEADER: &str = "mokeql-plugin-auth";
 
 #[cfg(test)]
 mod tests {

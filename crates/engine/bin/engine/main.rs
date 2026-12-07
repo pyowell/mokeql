@@ -1,5 +1,5 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version
-use clap::Parser;
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand
+use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
     StartupError, VERSION, get_base_routes, get_cors_layer, get_jsonapi_route, get_metadata_routes,
     internal_flags::{UnstableFeature, resolve_unstable_features},
@@ -91,10 +91,39 @@ struct ServerOptions {
     request_body_limit: usize,
 }
 
+/// What the command line asks for: run the engine (no subcommand), or one of
+/// MokeQL's subcommands.
+enum CommandLine {
+    Serve(ServerOptions),
+    /// `mokeql migrate`: convert metadata written for the upstream engine
+    /// (ADR 0011).
+    Migrate(mokeql_migrate::Args),
+}
+
+/// Parses the command line. The engine's options are required only without
+/// a subcommand, so `mokeql migrate` needs none of them.
+fn parse_command_line() -> CommandLine {
+    let mut command = ServerOptions::command()
+        .subcommand(mokeql_migrate::Args::command())
+        .subcommand_negates_reqs(true)
+        .disable_help_subcommand(true);
+    let matches = command.get_matches_mut();
+    let parsed = match matches.subcommand() {
+        Some((_, migrate)) => {
+            mokeql_migrate::Args::from_arg_matches(migrate).map(CommandLine::Migrate)
+        }
+        None => ServerOptions::from_arg_matches(&matches).map(CommandLine::Serve),
+    };
+    parsed.unwrap_or_else(|error| error.format(&mut command).exit())
+}
+
 #[tokio::main]
 #[allow(clippy::print_stdout)]
 async fn main() {
-    let server_options = ServerOptions::parse();
+    let server_options = match parse_command_line() {
+        CommandLine::Serve(server_options) => server_options,
+        CommandLine::Migrate(args) => std::process::exit(mokeql_migrate::main(&args)),
+    };
     let export_traces_stdout = if server_options.export_traces_stdout {
         tracing_util::ExportTracesStdout::Enable
     } else {

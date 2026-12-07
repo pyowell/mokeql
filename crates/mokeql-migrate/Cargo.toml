@@ -1,0 +1,21 @@
+[package]
+name = "mokeql-migrate"
+description = "mokeql migrate: converts metadata written for the upstream engine to MokeQL's names, once"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+bench = false
+
+[dependencies]
+mokeql-brand = { path = "../mokeql-brand" }
+
+clap = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+
+[lints]
+workspace = true

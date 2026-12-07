@@ -764,3 +764,15 @@ reason = "MokeQL's own docs and tooling: plain statements of where MokeQL comes 
 # New As-built notes, which often name what their ticket renames. ADR bodies
 # keep their own lines: a new ADR that names it adds one.
 "docs/adr/*/as-built/*.md" = 10
+
+[[allow]]
+reason = "The metadata converter, mokeql migrate (ADR 0011, #46): apart from this file and the old prefix in mokeql-brand, the one place where MokeQL code spells the upstream names on purpose, to recognize and rewrite them, and its fixture of metadata written for the upstream engine, the hand-written conversion (which keeps the names it reports as left as is) and the expected report"
+
+[allow.files]
+"crates/mokeql-migrate/src/old_names.rs" = 5
+"crates/mokeql-migrate/tests/fixtures/expected/auth_config.json" = 4
+"crates/mokeql-migrate/tests/fixtures/expected/metadata.json" = 4
+"crates/mokeql-migrate/tests/fixtures/report.txt" = 32
+"crates/mokeql-migrate/tests/fixtures/upstream/auth_config.json" = 12
+"crates/mokeql-migrate/tests/fixtures/upstream/metadata.json" = 11
+"crates/mokeql-migrate/tests/fixtures/upstream/schema_refs.json" = 3

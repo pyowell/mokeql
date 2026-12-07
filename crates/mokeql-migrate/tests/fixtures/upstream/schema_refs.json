@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hasura.io/jsonschemas/metadata/TeamConventions",
+  "title": "TeamConventions",
+  "description": "Our own checks on OpenDD models, on top of the engine's metadata schema.",
+  "type": "object",
+  "properties": {
+    "model": {
+      "$ref": "https://hasura.io/jsonschemas/metadata/Model"
+    },
+    "url": {
+      "$ref": "https://hasura.io/jsonschemas/EnvironmentValue"
+    }
+  }
+}
