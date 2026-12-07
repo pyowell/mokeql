@@ -1,0 +1,100 @@
+---
+source: crates/mcp/tests/context_resources.rs
+expression: resources_of_each_role(&built).await
+---
+{
+  "admin": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Artist",
+      "mokeql://model/Albums",
+      "mokeql://model/Tracks",
+      "mokeql://model/Genres"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Artist\n\n- Fields: `ArtistId` Int, `Name` String\n- Relationships: `Albums` to `Albums` (many)\n\n## Albums\n\n- Fields: `AlbumId` Int, `Title` String, `ArtistId` Int\n- Relationships: `Artist` to `Artist` (one), `Tracks` to `Tracks` (many)\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n- Relationships: `Album` to `Albums` (one), `Genre` to `Genres` (one), `TrackAlbums` to `Albums` (many)\n\n## Genres\n\n- Fields: `GenreId` Int, `Name` String\n",
+    "card": {
+      "uri": "mokeql://model/Artist",
+      "text": "# Artist\n\nModel `Artist` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `ArtistId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Relationships\n\nEach target's card is `mokeql://model/{name}`. In `where`, a relationship marked filterable takes the target's fields.\n\n| Relationship | Returns | Target model | Filterable | Description |\n| --- | --- | --- | --- | --- |\n| `Albums` | many rows | `Albums` | yes |  |\n\n## Unique identifiers\n\n- `ArtistId`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Artist",
+      "mokeql://model/Albums",
+      "mokeql://model/Tracks",
+      "mokeql://model/Genres"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Artist\n\n- Fields: `ArtistId` Int, `Name` String\n- Relationships: `Albums` to `Albums` (many)\n\n## Albums\n\n- Fields: `AlbumId` Int, `Title` String, `ArtistId` Int\n- Relationships: `Artist` to `Artist` (one), `Tracks` to `Tracks` (many)\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n- Relationships: `Album` to `Albums` (one), `Genre` to `Genres` (one), `TrackAlbums` to `Albums` (many)\n\n## Genres\n\n- Fields: `GenreId` Int, `Name` String\n",
+    "card": {
+      "uri": "mokeql://model/Artist",
+      "text": "# Artist\n\nModel `Artist` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `ArtistId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Relationships\n\nEach target's card is `mokeql://model/{name}`. In `where`, a relationship marked filterable takes the target's fields.\n\n| Relationship | Returns | Target model | Filterable | Description |\n| --- | --- | --- | --- | --- |\n| `Albums` | many rows | `Albums` | yes |  |\n\n## Unique identifiers\n\n- `ArtistId`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_nested_relationship": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Tracks"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n",
+    "card": {
+      "uri": "mokeql://model/Tracks",
+      "text": "# Tracks\n\nModel `Tracks` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `TrackId_opendd` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n| `AlbumId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `GenreId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `TrackId_opendd`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_nested_relationship_and": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Tracks"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n",
+    "card": {
+      "uri": "mokeql://model/Tracks",
+      "text": "# Tracks\n\nModel `Tracks` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `TrackId_opendd` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n| `AlbumId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `GenreId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `TrackId_opendd`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_nested_relationship_or": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Tracks"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n",
+    "card": {
+      "uri": "mokeql://model/Tracks",
+      "text": "# Tracks\n\nModel `Tracks` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `TrackId_opendd` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n| `AlbumId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `GenreId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `TrackId_opendd`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_relationship": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Tracks"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n",
+    "card": {
+      "uri": "mokeql://model/Tracks",
+      "text": "# Tracks\n\nModel `Tracks` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `TrackId_opendd` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n| `AlbumId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `GenreId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `TrackId_opendd`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_relationship_and": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Tracks"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n",
+    "card": {
+      "uri": "mokeql://model/Tracks",
+      "text": "# Tracks\n\nModel `Tracks` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `TrackId_opendd` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n| `AlbumId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `GenreId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `TrackId_opendd`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_relationship_or": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Tracks"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Tracks\n\n- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int\n",
+    "card": {
+      "uri": "mokeql://model/Tracks",
+      "text": "# Tracks\n\nModel `Tracks` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `TrackId_opendd` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `Name` | `String` | `_eq`, `_ilike`, `_is_null` | yes |  |\n| `AlbumId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n| `GenreId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `TrackId_opendd`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  }
+}

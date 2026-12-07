@@ -7,7 +7,8 @@
 //!   per-model tools (which models, fields, relationships and functions a role
 //!   sees: `visibility.rs`; their tables: `tools.rs`; their JSON Schemas:
 //!   `schema.rs`; the decoder of their arguments, with the guardrails:
-//!   `decode.rs`).
+//!   `decode.rs`), and the context resources, `mokeql://schema` and one
+//!   `mokeql://model/{name}` card per model the role sees (`cards.rs`).
 //! - [`check_origin`], run before authentication: a present, invalid `Origin` is `403`.
 //! - [`handle`], which answers one POST for an already resolved session: the MCP
 //!   2026-07-28 header and `_meta` checks, JSON-RPC, and the reply.
@@ -33,10 +34,12 @@
 //! 6. A notification (no id): `202`, no body.
 //! 7. Dispatch: the prebuilt bytes; a `cursor` is `-32602`; an unknown method,
 //!    `initialize`, `ping` and `subscriptions/listen` included, is `404` with
-//!    `-32601`. `tools/call` and `resources/read` answer `-32602` until calls (#98)
-//!    and resources (#101) exist.
+//!    `-32601`. `resources/read` of a URI the role
+//!    has no resource for is `-32602`; `tools/call` answers `-32602` until calls
+//!    (#98) exist.
 //! 8. `200`, `application/json`, an exact `Content-Length`.
 
+mod cards;
 mod catalog;
 mod decode;
 mod handle;

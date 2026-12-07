@@ -118,6 +118,12 @@ fn build(metadata: &Value, settings: &McpSettings) -> Built {
 
 /// A list result of `role`: the result object and the byte size of its prebuilt body.
 async fn list(built: &Built, role: &str, method: &str) -> (Value, usize) {
+    respond(built, role, method, None).await
+}
+
+/// A result of `method` for `role`, with `uri` for `resources/read`: the result
+/// object and the byte size of its prebuilt body.
+async fn respond(built: &Built, role: &str, method: &str, uri: Option<&str>) -> (Value, usize) {
     let mut headers = HeaderMap::new();
     for (name, value) in [
         ("content-type", "application/json"),
@@ -126,13 +132,15 @@ async fn list(built: &Built, role: &str, method: &str) -> (Value, usize) {
         headers.insert(name, HeaderValue::from_static(value));
     }
     headers.insert("mcp-method", HeaderValue::from_str(method).unwrap());
-    let body = json!({
-        "jsonrpc": "2.0", "id": 1, "method": method,
-        "params": { "_meta": {
-            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
-        } },
-    });
+    let mut params = json!({ "_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    } });
+    if let Some(uri) = uri {
+        headers.insert("mcp-name", HeaderValue::from_str(uri).unwrap());
+        params["uri"] = json!(uri);
+    }
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     let http_context = engine_types::HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
@@ -201,7 +209,8 @@ fn strings(value: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Per role: tool count, list body sizes, bytes per tool and tool names.
+/// Per role: tool count, list body sizes, bytes per tool, tool names, and the
+/// byte size of each context resource's `resources/read` body.
 async fn sizes(built: &Built) -> Value {
     let mut roles = Vec::new();
     for role in &built.metadata.roles {
@@ -217,12 +226,20 @@ async fn sizes(built: &Built) -> Value {
         }
         let (result, tools_bytes) = list(built, role, "tools/list").await;
         let tools = result["tools"].as_array().unwrap();
+        let mut resources = serde_json::Map::new();
+        let (listed, _) = list(built, role, "resources/list").await;
+        for resource in listed["resources"].as_array().unwrap() {
+            let uri = resource["uri"].as_str().unwrap();
+            let (_, read_bytes) = respond(built, role, "resources/read", Some(uri)).await;
+            resources.insert(uri.into(), json!(read_bytes));
+        }
         roles.push(json!({
             "role": role,
             "tools": tools.len(),
             "bytes": bytes,
             "bytes_per_tool": tools_bytes.checked_div(tools.len()),
             "names": names(tools),
+            "resources/read": resources,
         }));
     }
     json!(roles)
@@ -568,10 +585,17 @@ async fn descriptions_are_cut_on_a_character_boundary() {
     );
     assert_eq!(
         built.warnings,
-        [Warning::DescriptionCut {
-            tool: "query_albums".to_owned(),
-            what: "description".to_owned(),
-        }]
+        [
+            Warning::DescriptionCut {
+                tool: "query_albums".to_owned(),
+                what: "description".to_owned(),
+            },
+            // The same description in the model's card (#101).
+            Warning::ResourceDescriptionCut {
+                resource: "mokeql://model/Albums".to_owned(),
+                what: "description".to_owned(),
+            },
+        ]
     );
     let tools = tools(&built, "admin").await;
     assert_eq!(tool(&tools, "query_albums")["description"], "Ålbü");

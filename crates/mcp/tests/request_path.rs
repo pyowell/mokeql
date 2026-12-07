@@ -218,11 +218,11 @@ async fn the_request_id_is_copied_verbatim() {
 
 #[tokio::test]
 async fn the_lists_are_complete_and_private() {
-    // `admin` has per-model tools (#96); resources arrive with #101.
+    // `admin` has per-model tools (#96) and context resources (#101).
     for (method, items, empty) in [
         ("tools/list", "tools", false),
-        ("resources/list", "resources", true),
-        ("resources/templates/list", "resourceTemplates", true),
+        ("resources/list", "resources", false),
+        ("resources/templates/list", "resourceTemplates", false),
     ] {
         let reply = post_json(method, &request(method)).await;
         assert_eq!(reply.status, StatusCode::OK, "{method}");
@@ -546,7 +546,7 @@ async fn a_cursor_is_invalid_params() {
 }
 
 #[tokio::test]
-async fn tools_call_and_resources_read_name_nothing_yet() {
+async fn tools_call_names_nothing_yet_and_resources_read_only_known_uris() {
     let mut call_headers = headers("tools/call");
     call_headers.push(("mcp-name", "query_albums".to_owned()));
     let call = json!({
@@ -566,11 +566,27 @@ async fn tools_call_and_resources_read_name_nothing_yet() {
     let reply = post(&encoded_headers, call.to_string()).await;
     reply.assert_error(StatusCode::OK, -32602);
 
+    // The schema resource of the role reads (#101); a URI it has no resource for does not.
     let mut read_headers = headers("resources/read");
     read_headers.push(("mcp-name", "mokeql://schema".to_owned()));
     let read = json!({
         "jsonrpc": "2.0", "id": 3, "method": "resources/read",
         "params": { "_meta": meta(), "uri": "mokeql://schema" }
+    });
+    let reply = post(&read_headers, read.to_string()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    reply.assert_json_headers();
+    assert!(reply.headers.contains_key("etag"));
+    assert_eq!(
+        reply.json()["result"]["contents"][0]["uri"],
+        "mokeql://schema"
+    );
+
+    let mut read_headers = headers("resources/read");
+    read_headers.push(("mcp-name", "mokeql://model/NoSuchModel".to_owned()));
+    let read = json!({
+        "jsonrpc": "2.0", "id": 3, "method": "resources/read",
+        "params": { "_meta": meta(), "uri": "mokeql://model/NoSuchModel" }
     });
     let reply = post(&read_headers, read.to_string()).await;
     assert_eq!(reply.assert_error(StatusCode::OK, -32602), 3);

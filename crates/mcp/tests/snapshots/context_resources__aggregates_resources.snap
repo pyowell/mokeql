@@ -1,0 +1,39 @@
+---
+source: crates/mcp/tests/context_resources.rs
+expression: resources_of_each_role(&built).await
+---
+{
+  "admin": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Invoice"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Invoice\n\n- Fields: `BillingAddress` String, `BillingCity` String, `BillingCountry` String, `BillingPostalCode` String, `BillingState` String, `CustomerId` Int, `InvoiceDate` Timestamp, `InvoiceId` Int, `Total` Numeric\n",
+    "card": {
+      "uri": "mokeql://model/Invoice",
+      "text": "# Invoice\n\nModel `Invoice` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `BillingAddress` | `String` | - | yes | The billing street address |\n| `BillingCity` | `String` | - | yes | The billing address city |\n| `BillingCountry` | `String` | - | yes | The billing address country |\n| `BillingPostalCode` | `String` | - | yes | The billing address postal code |\n| `BillingState` | `String` | - | yes | The billing address state |\n| `CustomerId` | `Int` | - | yes | The ID of the Customer |\n| `InvoiceDate` | `Timestamp` | - | yes | The date of the invoice |\n| `InvoiceId` | `Int` | - | yes | The ID of the Invoice |\n| `Total` | `Numeric` | - | yes | The total value of the Invoice |\n\n## Unique identifiers\n\n- `InvoiceId`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "australianuser": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Invoice"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Invoice\n\n- Fields: `BillingAddress` String, `BillingCity` String, `BillingCountry` String, `BillingPostalCode` String, `BillingState` String, `CustomerId` Int, `InvoiceDate` Timestamp, `InvoiceId` Int, `Total` Numeric\n",
+    "card": {
+      "uri": "mokeql://model/Invoice",
+      "text": "# Invoice\n\nModel `Invoice` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `BillingAddress` | `String` | - | yes | The billing street address |\n| `BillingCity` | `String` | - | yes | The billing address city |\n| `BillingCountry` | `String` | - | yes | The billing address country |\n| `BillingPostalCode` | `String` | - | yes | The billing address postal code |\n| `BillingState` | `String` | - | yes | The billing address state |\n| `CustomerId` | `Int` | - | yes | The ID of the Customer |\n| `InvoiceDate` | `Timestamp` | - | yes | The date of the invoice |\n| `InvoiceId` | `Int` | - | yes | The ID of the Invoice |\n| `Total` | `Numeric` | - | yes | The total value of the Invoice |\n\n## Unique identifiers\n\n- `InvoiceId`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/Invoice"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## Invoice\n\n- Fields: `BillingPostalCode` String, `BillingState` String, `CustomerId` Int, `InvoiceDate` Timestamp, `InvoiceId` Int, `Total` Numeric\n",
+    "card": {
+      "uri": "mokeql://model/Invoice",
+      "text": "# Invoice\n\nModel `Invoice` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `BillingPostalCode` | `String` | - | yes | The billing address postal code |\n| `BillingState` | `String` | - | yes | The billing address state |\n| `CustomerId` | `Int` | - | yes | The ID of the Customer |\n| `InvoiceDate` | `Timestamp` | - | yes | The date of the invoice |\n| `InvoiceId` | `Int` | - | yes | The ID of the Invoice |\n| `Total` | `Numeric` | - | yes | The total value of the Invoice |\n\n## Unique identifiers\n\n- `InvoiceId`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  }
+}

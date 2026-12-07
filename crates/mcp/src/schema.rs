@@ -610,19 +610,19 @@ impl Defs {
 }
 
 /// A JSON object being written, member by member.
-struct Object<'o> {
+pub(crate) struct Object<'o> {
     out: &'o mut Vec<u8>,
     empty: bool,
 }
 
 impl<'o> Object<'o> {
-    fn new(out: &'o mut Vec<u8>) -> Self {
+    pub(crate) fn new(out: &'o mut Vec<u8>) -> Self {
         out.push(b'{');
         Object { out, empty: true }
     }
 
     /// Starts a member: writes its key, and returns where its value goes.
-    fn key(&mut self, key: &str) -> &mut Vec<u8> {
+    pub(crate) fn key(&mut self, key: &str) -> &mut Vec<u8> {
         if self.empty {
             self.empty = false;
         } else {
@@ -637,7 +637,7 @@ impl<'o> Object<'o> {
         self.key(key).extend_from_slice(value);
     }
 
-    fn str(&mut self, key: &str, value: &str) {
+    pub(crate) fn str(&mut self, key: &str, value: &str) {
         let out = self.key(key);
         string(out, value);
     }
@@ -646,7 +646,7 @@ impl<'o> Object<'o> {
         Object::new(self.key(key))
     }
 
-    fn end(self) {
+    pub(crate) fn end(self) {
         self.out.push(b'}');
     }
 }

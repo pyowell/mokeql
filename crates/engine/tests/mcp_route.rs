@@ -2,7 +2,7 @@
 //! "The interface with the engine" and steps 1 to 3 of "The request path, in order"):
 //! `405` for GET and DELETE, the route's own body limit, the `Origin` check before
 //! authentication, and rmcp's 2026-07-28 client (`ClientLifecycleMode::Discover`)
-//! connecting and listing through the real route. The status and error rules after
+//! connecting, listing, and reading the context resources through the real route. The status and error rules after
 //! authentication are `crates/mcp/tests/request_path.rs`'s.
 //!
 //! Offline: discover and the lists call no connector. The metadata is the JSON:API
@@ -17,7 +17,9 @@ use jsonwebtoken::{EncodingKey, Header, encode};
 use reqwest::StatusCode;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt,
-    model::{CacheScope, ClientConfig, ProtocolVersion},
+    model::{
+        CacheScope, ClientConfig, ProtocolVersion, ReadResourceRequestParams, ResourceContents,
+    },
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
     },
@@ -303,7 +305,7 @@ async fn a_listed_origin_replaces_loopback() {
 }
 
 #[tokio::test]
-async fn rmcp_discovers_and_lists_through_the_route() {
+async fn rmcp_discovers_lists_and_reads_through_the_route() {
     let address =
         start_engine_on(&chinook_metadata(), &noauth_config(), &[], 10 * 1024 * 1024).await;
     let transport = StreamableHttpClientTransport::from_config(
@@ -354,15 +356,79 @@ async fn rmcp_discovers_and_lists_through_the_route() {
     assert_eq!(tools.cache_scope, Some(CacheScope::Private), "{tools:?}");
     assert!(tools.next_cursor.is_none());
 
+    // The context resources of `admin`: the schema and a card per model (#101).
     let resources = client.list_resources(None).await.expect("resources/list");
-    assert!(resources.resources.is_empty(), "{resources:?}");
+    let uris: Vec<&str> = resources
+        .resources
+        .iter()
+        .map(|resource| resource.uri.as_str())
+        .collect();
+    assert_eq!(
+        uris,
+        [
+            "mokeql://schema",
+            "mokeql://model/Artist",
+            "mokeql://model/Albums",
+            "mokeql://model/Tracks",
+            "mokeql://model/Genres",
+        ],
+        "{resources:?}"
+    );
     assert_eq!(resources.cache_scope, Some(CacheScope::Private));
+    assert_eq!(resources.ttl_ms, Some(60_000));
 
     let templates = client
         .list_resource_templates(None)
         .await
         .expect("resources/templates/list");
-    assert!(templates.resource_templates.is_empty(), "{templates:?}");
+    let template_uris: Vec<&str> = templates
+        .resource_templates
+        .iter()
+        .map(|template| template.uri_template.as_str())
+        .collect();
+    assert_eq!(template_uris, ["mokeql://model/{name}"], "{templates:?}");
+
+    // rmcp reads each listed resource, with the size the list gave.
+    for resource in &resources.resources {
+        let read = client
+            .read_resource(ReadResourceRequestParams::new(resource.uri.clone()))
+            .await
+            .unwrap_or_else(|error| panic!("resources/read {}: {error}", resource.uri));
+        assert_eq!(read.cache_scope, Some(CacheScope::Private));
+        let [
+            ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text,
+                ..
+            },
+        ] = read.contents.as_slice()
+        else {
+            panic!("one text content: {read:?}");
+        };
+        assert_eq!(uri, &resource.uri);
+        assert_eq!(mime_type.as_deref(), Some("text/markdown"));
+        assert_eq!(
+            resource.size,
+            Some(u64::try_from(text.len()).unwrap()),
+            "{}",
+            resource.uri
+        );
+    }
+    let albums = client
+        .read_resource(ReadResourceRequestParams::new("mokeql://model/Albums"))
+        .await
+        .expect("the Albums card");
+    let ResourceContents::TextResourceContents { text, .. } = &albums.contents[0] else {
+        panic!("a text card");
+    };
+    assert!(text.starts_with("# Albums\n"), "{text}");
+    assert!(text.contains("| `Title` | `String` |"), "{text}");
+    // A model it cannot see, or a URI with no resource, is an error.
+    client
+        .read_resource(ReadResourceRequestParams::new("mokeql://model/Nope"))
+        .await
+        .expect_err("no such card");
 
     client.cancel().await.expect("close the client");
 }

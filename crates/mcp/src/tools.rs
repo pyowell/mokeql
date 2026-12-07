@@ -500,6 +500,8 @@ impl RoleTools {
 /// keeps the catalog build from growing with the number of roles. Anything
 /// else the tools are built from (limits, descriptions, operators) is the same
 /// for every role; a per-role value added later must join [`model_key`].
+/// The model cards (`cards.rs`) are cached under the same key, so the same
+/// holds for what a card is built from.
 pub(crate) struct BuiltModel {
     /// Each tool, with its `tools/list` entry.
     tools: Vec<(String, CompiledTool, Vec<u8>)>,
@@ -513,7 +515,7 @@ pub(crate) type ModelCache = HashMap<String, BuiltModel>;
 /// Everything of a role's view that a model's tools are built from: the
 /// model, its visible fields, its relationships with each target's visible
 /// fields, and its unpreset arguments.
-fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> String {
+pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> String {
     use std::fmt::Write;
     let mut key = String::with_capacity(256);
     let _ = write!(key, "{}", model.model.model.name);

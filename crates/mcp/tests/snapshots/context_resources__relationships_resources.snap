@@ -1,0 +1,60 @@
+---
+source: crates/mcp/tests/context_resources.rs
+expression: resources_of_each_role(&built).await
+---
+{
+  "admin": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/ArticlesRemote",
+      "mokeql://model/Articles",
+      "mokeql://model/Authors",
+      "mokeql://model/Album",
+      "mokeql://model/Artist",
+      "mokeql://model/Customer",
+      "mokeql://model/Genre",
+      "mokeql://model/Invoice",
+      "mokeql://model/InvoiceLine",
+      "mokeql://model/MediaType",
+      "mokeql://model/Playlist",
+      "mokeql://model/PlaylistTrack",
+      "mokeql://model/Track",
+      "mokeql://model/spatial_ref_sys",
+      "mokeql://model/topology_layer",
+      "mokeql://model/topology_topology",
+      "mokeql://model/institutions",
+      "mokeql://model/Actors"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## ArticlesRemote\n\n- Fields: `article_id` Int!, `title` String!, `author_id` CustomInt!\n- Relationships: `Author` to `Authors` (one)\n\n## Articles\n\n- Fields: `article_id` Int!, `title` String!, `author_id` CustomInt!\n- Relationships: `Author` to `Authors` (one)\n\n## Authors\n\ntop level Authors model description\n\n- Fields: `author_id` CustomInt!, `first_name` String!\n- Relationships: `articles` to `Articles` (many), `articles_remote` to `ArticlesRemote` (many)\n\n## Album\n\n- Fields: `AlbumId` int4!, `ArtistId` int4!, `Title` varchar!\n- Relationships: `Artist` to `Artist` (one), `Tracks` to `Track` (many)\n\n## Artist\n\n- Fields: `ArtistId` int4!, `Name` varchar\n- Relationships: `Albums` to `Album` (many)\n\n## Customer\n\n- Fields: `Address` varchar, `City` varchar, `Company` varchar, `Country` varchar, `CustomerId` int4!, `Email` varchar!, `Fax` varchar, `FirstName` varchar!, `LastName` varchar!, `Phone` varchar, `PostalCode` varchar, `State` varchar, `SupportRepId` int4\n- Relationships: `Invoices` to `Invoice` (many)\n\n## Genre\n\n- Fields: `GenreId` int4!, `Name` varchar\n- Relationships: `Tracks` to `Track` (many)\n\n## Invoice\n\n- Fields: `BillingAddress` varchar, `BillingCity` varchar, `BillingCountry` varchar, `BillingPostalCode` varchar, `BillingState` varchar, `CustomerId` int4!, `InvoiceDate` timestamp!, `InvoiceId` int4!, `Total` numeric!\n- Relationships: `Customer` to `Customer` (one), `InvoiceLines` to `InvoiceLine` (many)\n\n## InvoiceLine\n\n- Fields: `InvoiceId` int4!, `InvoiceLineId` int4!, `Quantity` int4!, `TrackId` int4!, `UnitPrice` numeric!\n- Relationships: `Invoice` to `Invoice` (one), `Track` to `Track` (one)\n\n## MediaType\n\n- Fields: `MediaTypeId` int4!, `Name` varchar\n- Relationships: `Tracks` to `Track` (many)\n\n## Playlist\n\n- Fields: `Name` varchar, `PlaylistId` int4!\n- Relationships: `PlaylistTracks` to `PlaylistTrack` (many)\n\n## PlaylistTrack\n\n- Fields: `PlaylistId` int4!, `TrackId` int4!\n- Relationships: `Playlist` to `Playlist` (one), `Track` to `Track` (one)\n\n## Track\n\n- Fields: `AlbumId` int4, `Bytes` int4, `Composer` varchar, `GenreId` int4, `MediaTypeId` int4!, `Milliseconds` int4!, `Name` varchar!, `TrackId` int4!, `UnitPrice` numeric!\n- Relationships: `Album` to `Album` (one), `Genre` to `Genre` (one), `InvoiceLines` to `InvoiceLine` (many), `MediaType` to `MediaType` (one), `PlaylistTracks` to `PlaylistTrack` (many)\n\n## spatial_ref_sys\n\n- Fields: `auth_name` varchar, `auth_srid` int4, `proj4text` varchar, `srid` int4!, `srtext` varchar\n\n## topology_layer\n\n- Fields: `child_id` int4, `feature_column` varchar!, `feature_type` int4!, `layer_id` int4!, `level` int4!, `schema_name` varchar!, `table_name` varchar!, `topology_id` int4!\n- Relationships: `topology_topology` to `topology_topology` (one)\n\n## topology_topology\n\n- Fields: `hasz` bool!, `id` int4!, `name` varchar!, `precision` float8!, `srid` int4!\n- Relationships: `topology_layers` to `topology_layer` (many)\n\n## institutions\n\n- Fields: `id` Int!, `name` String!, `departments` [String]\n\n## Actors\n\n- Fields: `actor_id` Int!, `name` String!, `movie_id` Int!\n",
+    "card": {
+      "uri": "mokeql://model/ArticlesRemote",
+      "text": "# ArticlesRemote\n\nModel `ArticlesRemote` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `article_id` | `Int!` | `_is_null` | yes |  |\n| `title` | `String!` | `_like`, `_is_null` | yes |  |\n| `author_id` | `CustomInt!` | `_eq`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Relationships\n\nEach target's card is `mokeql://model/{name}`. In `where`, a relationship marked filterable takes the target's fields.\n\n| Relationship | Returns | Target model | Filterable | Description |\n| --- | --- | --- | --- | --- |\n| `Author` | one row | `Authors` | - |  |\n\n## Unique identifiers\n\n- `article_id`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_1": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/ArticlesRemote",
+      "mokeql://model/Articles",
+      "mokeql://model/Album",
+      "mokeql://model/Actors"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## ArticlesRemote\n\n- Fields: `article_id` Int!, `author_id` CustomInt!\n\n## Articles\n\n- Fields: `article_id` Int!, `author_id` CustomInt!\n\n## Album\n\n- Fields: `AlbumId` int4!, `Title` varchar!\n\n## Actors\n\n- Fields: `actor_id` Int!, `name` String!, `movie_id` Int!\n",
+    "card": {
+      "uri": "mokeql://model/ArticlesRemote",
+      "text": "# ArticlesRemote\n\nModel `ArticlesRemote` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `article_id` | `Int!` | `_is_null` | yes |  |\n| `author_id` | `CustomInt!` | `_eq`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `article_id`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  },
+  "user_2": {
+    "resources": [
+      "mokeql://schema",
+      "mokeql://model/ArticlesRemote",
+      "mokeql://model/Articles"
+    ],
+    "schema": "# Schema\n\nThe models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.\n\n## ArticlesRemote\n\n- Fields: `article_id` Int!, `title` String!\n\n## Articles\n\n- Fields: `article_id` Int!, `title` String!\n",
+    "card": {
+      "uri": "mokeql://model/ArticlesRemote",
+      "text": "# ArticlesRemote\n\nModel `ArticlesRemote` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.\n\n## Fields\n\n| Field | Type | `where` operators | Sortable | Description |\n| --- | --- | --- | --- | --- |\n| `article_id` | `Int!` | `_is_null` | yes |  |\n| `title` | `String!` | `_like`, `_is_null` | yes |  |\n\n`where` also takes `_and`, `_or` and `_not`.\n\n## Unique identifiers\n\n- `article_id`\n\n## Guardrails\n\n- Rows per query: 50 unless `limit` says otherwise, at most 1000.\n"
+    }
+  }
+}

@@ -12,6 +12,7 @@ use open_dds::permissions::Role;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::cards::{self, CardCache, ResourceMap, RoleResources};
 use crate::decode::{DecodedCall, ToolError};
 use crate::jsonrpc::PROTOCOL_VERSION;
 use crate::settings::{McpSettings, ToolMode};
@@ -50,6 +51,12 @@ pub enum Warning {
     },
     /// A description longer than `max_description_chars`, cut there.
     DescriptionCut { tool: String, what: String },
+    /// Two models a role sees, of different subgraphs, share a name, so their
+    /// cards would share a URI: the later one has no card.
+    ResourceNameClash { role: Role, resource: String },
+    /// A description in a context resource longer than
+    /// `max_description_chars`, cut there.
+    ResourceDescriptionCut { resource: String, what: String },
 }
 
 impl fmt::Display for Warning {
@@ -75,6 +82,18 @@ impl fmt::Display for Warning {
             Warning::DescriptionCut { tool, what } => {
                 write!(f, "tool {tool}: the {what} is cut to the maximum length")
             }
+            Warning::ResourceNameClash { role, resource } => {
+                write!(
+                    f,
+                    "role {role}: a second model card named {resource} is left out"
+                )
+            }
+            Warning::ResourceDescriptionCut { resource, what } => {
+                write!(
+                    f,
+                    "resource {resource}: the {what} is cut to the maximum length"
+                )
+            }
         }
     }
 }
@@ -97,7 +116,11 @@ impl Warning {
                 role: role.clone(),
                 tool,
             },
-            Warning::DescriptionCut { .. } => self,
+            Warning::ResourceNameClash { resource, .. } => Warning::ResourceNameClash {
+                role: role.clone(),
+                resource,
+            },
+            Warning::DescriptionCut { .. } | Warning::ResourceDescriptionCut { .. } => self,
         }
     }
 }
@@ -110,23 +133,23 @@ impl Catalog {
     ) -> (Catalog, Vec<Warning>) {
         let mut warnings = BTreeSet::new();
         let mut cache = ModelCache::new();
+        let mut cards = CardCache::new();
         let roles = metadata
             .roles
             .iter()
             .map(|role| {
-                let selectable = (settings.tool_mode != ToolMode::Compact)
-                    .then(|| selectable_models(metadata, role));
-                let per_model = match (settings.tool_mode, &selectable) {
-                    (ToolMode::PerModel, _) => true,
-                    (ToolMode::Auto, Some(selectable)) => {
-                        selectable.len() <= settings.compact_threshold
-                    }
-                    _ => false,
+                let selectable = selectable_models(metadata, role);
+                let per_model = match settings.tool_mode {
+                    ToolMode::PerModel => true,
+                    ToolMode::Auto => selectable.len() <= settings.compact_threshold,
+                    ToolMode::Compact => false,
                 };
+                // Every role's view is built: its context resources need it in
+                // either tool mode.
+                let view = role_view(metadata, role, selectable);
                 // Compact mode's four tools come with #102; until then a role
                 // in compact mode lists no tools.
-                let tools = selectable.filter(|_| per_model).map(|selectable| {
-                    let view = role_view(metadata, role, selectable);
+                let tools = per_model.then(|| {
                     tools::compile(
                         &mut Ctx {
                             metadata,
@@ -138,9 +161,10 @@ impl Catalog {
                         &mut cache,
                     )
                 });
+                let resources = cards::build(settings, role, &view, &mut cards, &mut warnings);
                 (
                     role.clone(),
-                    RoleCatalog::new(settings, MetadataRole::Known, tools),
+                    RoleCatalog::new(settings, MetadataRole::Known(resources), tools),
                 )
             })
             .collect();
@@ -174,10 +198,10 @@ impl Catalog {
     }
 }
 
-/// Whether a catalog is for a role of the metadata, or the one a role it does not know gets.
-#[derive(Clone, Copy)]
+/// Whether a catalog is for a role of the metadata, with its context
+/// resources, or the one a role it does not know gets.
 enum MetadataRole {
-    Known,
+    Known(RoleResources),
     Unknown,
 }
 
@@ -188,14 +212,16 @@ pub(crate) struct RoleCatalog {
     pub tools_list: Prebuilt,
     pub resources_list: Prebuilt,
     pub resource_templates: Prebuilt,
+    /// `resources/read` results by URI: `mokeql://schema` and the model cards.
+    pub resources: ResourceMap,
     /// The tools of `tools_list`, by name, in listing order.
     pub tools: IndexMap<Box<str>, CompiledTool>,
 }
 
 impl RoleCatalog {
     fn new(settings: &McpSettings, role: MetadataRole, tools: Option<RoleTools>) -> Self {
-        let capabilities = match role {
-            MetadataRole::Known => json!({
+        let capabilities = match &role {
+            MetadataRole::Known(_) => json!({
                 "tools": { "listChanged": false },
                 "resources": { "listChanged": false },
             }),
@@ -209,15 +235,23 @@ impl RoleCatalog {
             Some(RoleTools { tools, list }) => (tools, list),
             None => (IndexMap::new(), b"[]".to_vec()),
         };
-        // Resources arrive with #101.
+        let (resources, resources_array, templates_array) = match role {
+            MetadataRole::Known(RoleResources {
+                list,
+                templates,
+                read,
+            }) => (read, list, templates),
+            MetadataRole::Unknown => (ResourceMap::default(), b"[]".to_vec(), b"[]".to_vec()),
+        };
         RoleCatalog {
             discover: Prebuilt::result(&discover, settings),
             tools_list: Prebuilt::result(&[("tools", tools_array)], settings),
-            resources_list: Prebuilt::result(&[("resources", b"[]".to_vec())], settings),
+            resources_list: Prebuilt::result(&[("resources", resources_array)], settings),
             resource_templates: Prebuilt::result(
-                &[("resourceTemplates", b"[]".to_vec())],
+                &[("resourceTemplates", templates_array)],
                 settings,
             ),
+            resources,
             tools,
         }
     }
@@ -242,7 +276,7 @@ impl Prebuilt {
     /// then `ttlMs`, `cacheScope` and the server's identity. `cacheScope` is
     /// `private` because the catalog is per role. A list has no `nextCursor`:
     /// every list is one page.
-    fn result(members: &[(&str, Vec<u8>)], settings: &McpSettings) -> Self {
+    pub(crate) fn result(members: &[(&str, Vec<u8>)], settings: &McpSettings) -> Self {
         let size: usize = members.iter().map(|(_, value)| value.len() + 32).sum();
         let mut body = Vec::with_capacity(size + 192);
         body.extend_from_slice(br#"{"resultType":"complete""#);

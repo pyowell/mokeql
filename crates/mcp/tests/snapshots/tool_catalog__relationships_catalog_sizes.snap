@@ -9,8 +9,8 @@ expression: sizes(&built).await
     "bytes": {
       "server/discover": 261,
       "tools/list": 53563,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 3903,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 1306,
     "names": [
@@ -55,7 +55,28 @@ expression: sizes(&built).await
       "get_latest_article",
       "get_latest_article_id",
       "get_movie_by_id"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 3618,
+      "mokeql://model/ArticlesRemote": 1128,
+      "mokeql://model/Articles": 1110,
+      "mokeql://model/Authors": 1188,
+      "mokeql://model/Album": 1143,
+      "mokeql://model/Artist": 1050,
+      "mokeql://model/Customer": 1419,
+      "mokeql://model/Genre": 959,
+      "mokeql://model/Invoice": 1350,
+      "mokeql://model/InvoiceLine": 1153,
+      "mokeql://model/MediaType": 1069,
+      "mokeql://model/Playlist": 990,
+      "mokeql://model/PlaylistTrack": 1044,
+      "mokeql://model/Track": 1437,
+      "mokeql://model/spatial_ref_sys": 818,
+      "mokeql://model/topology_layer": 1332,
+      "mokeql://model/topology_topology": 1126,
+      "mokeql://model/institutions": 689,
+      "mokeql://model/Actors": 734
+    }
   },
   {
     "role": "user_1",
@@ -63,8 +84,8 @@ expression: sizes(&built).await
     "bytes": {
       "server/discover": 261,
       "tools/list": 7942,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 1116,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 794,
     "names": [
@@ -78,7 +99,14 @@ expression: sizes(&built).await
       "get_article_by_id",
       "get_author_by_id",
       "get_movie_by_id"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 732,
+      "mokeql://model/ArticlesRemote": 782,
+      "mokeql://model/Articles": 764,
+      "mokeql://model/Album": 757,
+      "mokeql://model/Actors": 734
+    }
   },
   {
     "role": "user_2",
@@ -86,8 +114,8 @@ expression: sizes(&built).await
     "bytes": {
       "server/discover": 261,
       "tools/list": 3751,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 750,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 937,
     "names": [
@@ -95,6 +123,11 @@ expression: sizes(&built).await
       "get_articles_remote_by_article_id",
       "query_articles",
       "get_articles_by_article_id"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 584,
+      "mokeql://model/ArticlesRemote": 777,
+      "mokeql://model/Articles": 759
+    }
   }
 ]

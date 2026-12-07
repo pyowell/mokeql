@@ -9,15 +9,19 @@ expression: sizes(&built).await
     "bytes": {
       "server/discover": 261,
       "tools/list": 2875,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 529,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 958,
     "names": [
       "query_invoice",
       "get_invoice_by_invoice_id",
       "aggregate_invoice"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 678,
+      "mokeql://model/Invoice": 1220
+    }
   },
   {
     "role": "australianuser",
@@ -25,15 +29,19 @@ expression: sizes(&built).await
     "bytes": {
       "server/discover": 261,
       "tools/list": 2875,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 529,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 958,
     "names": [
       "query_invoice",
       "get_invoice_by_invoice_id",
       "aggregate_invoice"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 678,
+      "mokeql://model/Invoice": 1220
+    }
   },
   {
     "role": "user",
@@ -41,14 +49,18 @@ expression: sizes(&built).await
     "bytes": {
       "server/discover": 261,
       "tools/list": 2635,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 529,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 878,
     "names": [
       "query_invoice",
       "get_invoice_by_invoice_id",
       "aggregate_invoice"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 606,
+      "mokeql://model/Invoice": 1008
+    }
   }
 ]
