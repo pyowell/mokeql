@@ -16,3 +16,4 @@ Decided Nov 9, 2026 (spec v0.3). Spec: [02 North-star metric and latency budget]
 - [As built: the client-side end-to-end latency harness](0005/as-built/5-client-side-latency-harness.md)
 - [As built: a generator of synthetic supergraphs (#8)](0005/as-built/8-synthetic-supergraph-generator.md)
 - [As built: the stage spans of the latency budget](0005/as-built/6-stage-spans.md)
+- [As built: a light permission shape for the synthetic supergraphs (#62)](0005/as-built/62-light-permission-shape.md)

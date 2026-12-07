@@ -49,7 +49,9 @@
 //!
 //! `cargo xtask supergraphs [arguments]` writes the synthetic supergraphs the
 //! benchmarks use (`crates/utils/synthetic-supergraph`), by default every
-//! preset into `target/synthetic-supergraphs`; `--help` lists its arguments.
+//! preset into `target/synthetic-supergraphs`; `--permissions light` writes
+//! them with row filters that cross no relationship (`-light` file names)
+//! instead of the heavy default, and `--help` lists the other arguments.
 //! Like every task it runs on boat, where the files last as long as the
 //! sandbox, so run it in the same `.github/boat/run` as the command that
 //! reads them, e.g.
@@ -97,7 +99,8 @@ tasks:
                           (.github/boat/run cargo xtask bench)
   supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
                           models; 1, 10 and 20 roles) to target/synthetic-supergraphs,
-                          on boat in the same run as what reads them;
+                          on boat in the same run as what reads them; --permissions light
+                          for row filters that cross no relationship;
                           `cargo xtask supergraphs --help` for the arguments";
 
 const SMOKE_WORKLOAD: &str = "crates/latency-harness/workloads/smoke.json";

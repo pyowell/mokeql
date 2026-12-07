@@ -1,13 +1,17 @@
-//! The engine loads each generated preset file and serves a GraphQL query
-//! against it, with the custom connector running in this process. The query
-//! runs as the graph's last role, so for every preset but the one-role ones
-//! the row filters (including one across a relationship) apply.
+//! The engine loads each generated preset file, in both permission shapes,
+//! and serves a GraphQL query against it, with the custom connector running
+//! in this process. The query runs as the graph's last role, so for every
+//! preset but the one-role ones the row filters apply: with the heavy shape
+//! an actor model's crosses a relationship, with the light shape none does.
 //!
-//! Engine startup grows steeply with the role count, and a debug build is
-//! far slower than a release one, so the four biggest presets are ignored by
-//! default and run in release on boat (`--no-capture` runs them one at a
-//! time, so the times are not inflated by each other; the As-built note,
-//! `docs/adr/0005/as-built/8-synthetic-supergraph-generator.md`, has them):
+//! Engine startup grows steeply with the role count (most steeply on the
+//! heavy shape), and a debug build is far slower than a release one, so the
+//! four biggest heavy presets and the two biggest light ones (2,000 models,
+//! 10 and 20 roles) are ignored by default and run in release on boat
+//! (`--no-capture` runs them one at a time, so the times are not inflated by
+//! each other; the As-built notes,
+//! `docs/adr/0005/as-built/8-synthetic-supergraph-generator.md` and
+//! `docs/adr/0005/as-built/62-light-permission-shape.md`, have them):
 //!
 //! ```text
 //! .github/boat/run cargo nextest run --release --locked -p synthetic-supergraph \
@@ -30,7 +34,7 @@ use axum::{Json, Router};
 use custom_connector::state::AppState;
 use serde_json::{Value, json};
 use synthetic_supergraph::{
-    ModelKind, RowFilter, Shape, model_kind, role_name, select_many_root_field,
+    ModelKind, Permissions, RowFilter, Shape, model_kind, role_name, select_many_root_field,
 };
 
 // The engine binary's allocator, so startup times match the engine's.
@@ -104,12 +108,14 @@ async fn start_engine(metadata_json: &str, role: &str, label: &str) -> SocketAdd
     serve(engine::get_base_routes(state, 10 * MB)).await
 }
 
-async fn serves_a_query(models: usize, roles: usize) {
-    let shape = Shape::new(models, roles).unwrap();
+async fn serves_a_query(models: usize, roles: usize, permissions: Permissions) {
+    let shape = Shape::new(models, roles)
+        .unwrap()
+        .with_permissions(permissions);
     let connector = start_connector().await;
 
     let dir = std::env::temp_dir().join(format!(
-        "synthetic-supergraph-{}-serve-{}m-{}r",
+        "synthetic-supergraph-{}-serve-{}m-{}r-{permissions}",
         std::process::id(),
         models,
         roles
@@ -148,7 +154,7 @@ async fn serves_a_query(models: usize, roles: usize) {
     assert!(body.get("errors").is_none(), "{body}");
 
     let filter = RowFilter::for_role(role);
-    let expected = expected_actor_ids(filter);
+    let expected = expected_actor_ids(filter, permissions);
     assert!(
         !expected.is_empty(),
         "role {role}'s filter {filter:?} matches no actor"
@@ -174,8 +180,9 @@ async fn serves_a_query(models: usize, roles: usize) {
 
 /// The actor ids a role with `filter` sees, worked out from the custom
 /// connector's own data: every actor for `admin`; otherwise the actors whose
-/// movie id is `filter.movie_id` or whose movie's rating is `filter.rating`.
-fn expected_actor_ids(filter: Option<RowFilter>) -> Vec<i64> {
+/// movie id is `filter.movie_id`, or, with the heavy shape only, whose
+/// movie's rating is `filter.rating`.
+fn expected_actor_ids(filter: Option<RowFilter>, permissions: Permissions) -> Vec<i64> {
     let state = custom_connector::state::init_app_state().unwrap();
     let rating = |movie_id: &Value| {
         let movie_id = i32::try_from(movie_id.as_i64().unwrap()).unwrap();
@@ -190,7 +197,9 @@ fn expected_actor_ids(filter: Option<RowFilter>) -> Vec<i64> {
         .filter(|actor| {
             filter.is_none_or(|filter| {
                 let movie_id = actor.get("movie_id").unwrap();
-                *movie_id == filter.movie_id || rating(movie_id).is_some_and(|r| r == filter.rating)
+                *movie_id == filter.movie_id
+                    || (permissions == Permissions::Heavy
+                        && rating(movie_id).is_some_and(|r| r == filter.rating))
             })
         })
         .map(|actor| actor.get("id").unwrap().as_i64().unwrap())
@@ -200,50 +209,56 @@ fn expected_actor_ids(filter: Option<RowFilter>) -> Vec<i64> {
 }
 
 macro_rules! serves {
-    ($($(#[$attribute:meta])* $name:ident: $models:expr, $roles:expr;)*) => {
+    ($($(#[$attribute:meta])* $name:ident: $models:expr, $roles:expr, $permissions:ident;)*) => {
         $(
             #[tokio::test(flavor = "multi_thread")]
             $(#[$attribute])*
             async fn $name() {
-                serves_a_query($models, $roles).await;
+                serves_a_query($models, $roles, Permissions::$permissions).await;
             }
         )*
+        const COVERED: &[(usize, usize, Permissions)] =
+            &[$(($models, $roles, Permissions::$permissions)),*];
     };
 }
 
 serves! {
-    serves_50_models_1_role: 50, 1;
-    serves_50_models_10_roles: 50, 10;
-    serves_50_models_20_roles: 50, 20;
-    serves_500_models_1_role: 500, 1;
+    serves_50_models_1_role: 50, 1, Heavy;
+    serves_50_models_10_roles: 50, 10, Heavy;
+    serves_50_models_20_roles: 50, 20, Heavy;
+    serves_500_models_1_role: 500, 1, Heavy;
     #[ignore = "slow in a debug build; run in release (see the module docs)"]
-    serves_500_models_10_roles: 500, 10;
+    serves_500_models_10_roles: 500, 10, Heavy;
     #[ignore = "slow in a debug build; run in release (see the module docs)"]
-    serves_500_models_20_roles: 500, 20;
-    serves_2000_models_1_role: 2_000, 1;
+    serves_500_models_20_roles: 500, 20, Heavy;
+    serves_2000_models_1_role: 2_000, 1, Heavy;
     #[ignore = "slow in a debug build; run in release (see the module docs)"]
-    serves_2000_models_10_roles: 2_000, 10;
+    serves_2000_models_10_roles: 2_000, 10, Heavy;
     #[ignore = "slow in a debug build; run in release (see the module docs)"]
-    serves_2000_models_20_roles: 2_000, 20;
+    serves_2000_models_20_roles: 2_000, 20, Heavy;
+
+    serves_light_50_models_1_role: 50, 1, Light;
+    serves_light_50_models_10_roles: 50, 10, Light;
+    serves_light_50_models_20_roles: 50, 20, Light;
+    serves_light_500_models_1_role: 500, 1, Light;
+    serves_light_500_models_10_roles: 500, 10, Light;
+    serves_light_500_models_20_roles: 500, 20, Light;
+    serves_light_2000_models_1_role: 2_000, 1, Light;
+    #[ignore = "slow in a debug build; run in release (see the module docs)"]
+    serves_light_2000_models_10_roles: 2_000, 10, Light;
+    #[ignore = "slow in a debug build; run in release (see the module docs)"]
+    serves_light_2000_models_20_roles: 2_000, 20, Light;
 }
 
 #[test]
-fn the_tests_cover_every_preset() {
-    let covered = [
-        (50, 1),
-        (50, 10),
-        (50, 20),
-        (500, 1),
-        (500, 10),
-        (500, 20),
-        (2_000, 1),
-        (2_000, 10),
-        (2_000, 20),
-    ];
-    for shape in synthetic_supergraph::PRESETS {
-        assert!(
-            covered.contains(&(shape.models(), shape.roles())),
-            "{shape:?}"
-        );
+fn the_tests_cover_every_preset_in_both_permission_shapes() {
+    for permissions in Permissions::ALL {
+        for shape in synthetic_supergraph::presets(permissions) {
+            assert!(
+                COVERED.contains(&(shape.models(), shape.roles(), permissions)),
+                "{shape:?}"
+            );
+        }
     }
+    assert_eq!(COVERED.len(), 2 * synthetic_supergraph::PRESETS.len());
 }

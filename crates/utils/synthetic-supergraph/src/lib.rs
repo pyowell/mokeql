@@ -28,12 +28,15 @@
 //!   neighbouring actor model. A one-model graph has no relationships;
 //! - permissions for every role: `admin` (always the first role) sees every
 //!   field and every row; `roleNN` sees every field (odd `NN` hide the
-//!   string field) and the rows its row filter ([`RowFilter`]) allows. An
-//!   actor model's filter crosses the `movie` relationship.
+//!   string field) and the rows its row filter ([`RowFilter`]) allows. With
+//!   [`Permissions::Heavy`] (the default) an actor model's filter crosses the
+//!   `movie` relationship; with [`Permissions::Light`] every filter compares
+//!   the model's own columns only.
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use serde_json::{Value, json};
 
@@ -48,7 +51,8 @@ pub const MODEL_COUNTS: [usize; 3] = [50, 500, 2_000];
 pub const ROLE_COUNTS: [usize; 3] = [1, 10, 20];
 
 /// Every benchmark shape: each of [`MODEL_COUNTS`] with each of
-/// [`ROLE_COUNTS`], smallest first.
+/// [`ROLE_COUNTS`], smallest first, with [`Permissions::Heavy`].
+/// [`presets`] gives them with either permission shape.
 pub const PRESETS: [Shape; 9] = [
     Shape::preset(50, 1),
     Shape::preset(50, 10),
@@ -61,14 +65,86 @@ pub const PRESETS: [Shape; 9] = [
     Shape::preset(2_000, 20),
 ];
 
+/// [`PRESETS`] with `permissions`.
+pub fn presets(permissions: Permissions) -> [Shape; 9] {
+    PRESETS.map(|shape| shape.with_permissions(permissions))
+}
+
 /// The data connector link's name in every generated supergraph.
 pub const DATA_CONNECTOR: &str = "custom";
 
-/// How big a supergraph is.
+/// The permission shape: which row filters the roles other than `admin` get.
+/// Only the `ModelPermissions` objects differ between the two; models,
+/// types, relationships and descriptions are the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Permissions {
+    /// An actor model's row filter crosses its `movie` relationship (the
+    /// actors whose movie id matches, or whose movie's rating does). The
+    /// stress case, and the default (Paul, 2026-12-06): metadata resolve
+    /// grows with the square of the role count on this shape.
+    #[default]
+    Heavy,
+    /// Every row filter compares the model's own columns only, with no
+    /// relationship crossing: an actor model shows the actors whose movie id
+    /// matches. For everyday benchmarks of the larger presets: resolve grows
+    /// about linearly with the role count and is several times faster than
+    /// heavy on the 500- and 2,000-model presets with 10 and 20 roles
+    /// (`docs/adr/0005/as-built/62-light-permission-shape.md`).
+    Light,
+}
+
+impl Permissions {
+    /// Both permission shapes, the default first.
+    pub const ALL: [Self; 2] = [Self::Heavy, Self::Light];
+
+    /// The name the `--permissions` flag takes: `heavy` or `light`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Heavy => "heavy",
+            Self::Light => "light",
+        }
+    }
+}
+
+impl fmt::Display for Permissions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A permission shape name other than `heavy` or `light`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownPermissions(pub String);
+
+impl fmt::Display for UnknownPermissions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unknown permission shape {:?}: expected heavy or light",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for UnknownPermissions {}
+
+impl FromStr for Permissions {
+    type Err = UnknownPermissions;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|permissions| permissions.name() == name)
+            .ok_or_else(|| UnknownPermissions(name.to_string()))
+    }
+}
+
+/// How big a supergraph is, and its permission shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Shape {
     models: usize,
     roles: usize,
+    permissions: Permissions,
 }
 
 /// Why a [`Shape`] was refused.
@@ -90,19 +166,33 @@ impl fmt::Display for ShapeError {
 impl std::error::Error for ShapeError {}
 
 impl Shape {
-    /// A shape of `models` models and `roles` roles (`admin` included).
+    /// A shape of `models` models and `roles` roles (`admin` included), with
+    /// [`Permissions::Heavy`].
     pub fn new(models: usize, roles: usize) -> Result<Self, ShapeError> {
         if models == 0 {
             Err(ShapeError::NoModels)
         } else if roles == 0 {
             Err(ShapeError::NoRoles)
         } else {
-            Ok(Self { models, roles })
+            Ok(Self::preset(models, roles))
         }
     }
 
     const fn preset(models: usize, roles: usize) -> Self {
-        Self { models, roles }
+        Self {
+            models,
+            roles,
+            permissions: Permissions::Heavy,
+        }
+    }
+
+    /// The same shape with `permissions`.
+    #[must_use]
+    pub const fn with_permissions(self, permissions: Permissions) -> Self {
+        Self {
+            permissions,
+            ..self
+        }
     }
 
     pub fn models(&self) -> usize {
@@ -113,9 +203,24 @@ impl Shape {
         self.roles
     }
 
-    /// The file a shape is written to, e.g. `supergraph-500m-10r.json`.
+    pub fn permissions(&self) -> Permissions {
+        self.permissions
+    }
+
+    /// A short name for the shape, e.g. `500m-10r`, or `500m-10r-light` with
+    /// [`Permissions::Light`].
+    pub fn id(&self) -> String {
+        let suffix = match self.permissions {
+            Permissions::Heavy => "",
+            Permissions::Light => "-light",
+        };
+        format!("{}m-{}r{suffix}", self.models, self.roles)
+    }
+
+    /// The file a shape is written to, `supergraph-<id>.json` (see
+    /// [`Shape::id`]), so both permission shapes can share a directory.
     pub fn file_name(&self) -> String {
-        format!("supergraph-{}m-{}r.json", self.models, self.roles)
+        format!("supergraph-{}.json", self.id())
     }
 
     /// The role names, `admin` first, then `role01`, `role02`...
@@ -136,10 +241,13 @@ pub fn role_name(index: usize) -> String {
 /// The literals in role `index`'s row filters; `None` for `admin`, which
 /// sees every row.
 ///
-/// An actor model shows a role the actors whose `movieId` is `movie_id` or
-/// whose `movie` has a `rating` of `rating`; a movie model shows the movies
-/// whose `id` is `movie_id` or whose `rating` is `rating`. So every actor a
-/// role sees has a movie the role also sees.
+/// With [`Permissions::Heavy`] an actor model shows a role the actors whose
+/// `movieId` is `movie_id` or whose `movie` has a `rating` of `rating` (only
+/// the first when the model has no `movie` relationship, in a one-model
+/// graph); with [`Permissions::Light`], only the actors whose `movieId` is
+/// `movie_id`. A movie model shows the movies whose `id` is `movie_id` or
+/// whose `rating` is `rating`, in both. So every actor a role sees has a
+/// movie the role also sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowFilter {
     pub movie_id: u64,
@@ -480,8 +588,11 @@ fn model_objects(shape: &Shape, index: usize, objects: &mut Vec<Value>) {
             "permissions": (0..shape.roles).map(|role| json!({
                 "role": role_name(role),
                 "select": {
-                    "filter": RowFilter::for_role(role)
-                        .map(|filter| row_filter(kind, filter, !relationships.is_empty())),
+                    "filter": RowFilter::for_role(role).map(|filter| {
+                        let crosses_movie = shape.permissions == Permissions::Heavy
+                            && !relationships.is_empty();
+                        row_filter(kind, filter, crosses_movie)
+                    }),
                 },
             })).collect::<Vec<_>>(),
         },
@@ -530,9 +641,11 @@ fn field_equals(field: &str, value: u64) -> Value {
     })
 }
 
-fn row_filter(kind: ModelKind, filter: RowFilter, has_relationships: bool) -> Value {
+/// The row filter of a model of `kind` for a role with `filter`; an actor
+/// model's crosses its `movie` relationship if `crosses_movie`.
+fn row_filter(kind: ModelKind, filter: RowFilter, crosses_movie: bool) -> Value {
     match kind {
-        ModelKind::Actor if has_relationships => json!({
+        ModelKind::Actor if crosses_movie => json!({
             "or": [
                 field_equals("movieId", filter.movie_id),
                 {
@@ -740,13 +853,142 @@ mod tests {
             .count()
     }
 
+    /// Every row filter of `supergraph`'s model permissions, with its model
+    /// and role.
+    fn row_filters(supergraph: &Value) -> Vec<(String, String, Value)> {
+        objects(supergraph)
+            .iter()
+            .filter(|object| object["kind"] == "ModelPermissions")
+            .flat_map(|object| {
+                let model = object["definition"]["modelName"].as_str().unwrap();
+                object["definition"]["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(move |permission| {
+                        (
+                            model.to_string(),
+                            permission["role"].as_str().unwrap().to_string(),
+                            permission["select"]["filter"].clone(),
+                        )
+                    })
+            })
+            .collect()
+    }
+
+    /// Whether `predicate` has a `relationship` predicate anywhere in it.
+    fn crosses_a_relationship(predicate: &Value) -> bool {
+        match predicate {
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, value)| key == "relationship" || crosses_a_relationship(value)),
+            Value::Array(items) => items.iter().any(crosses_a_relationship),
+            _ => false,
+        }
+    }
+
     #[test]
     fn same_arguments_give_the_same_bytes() {
+        for permissions in Permissions::ALL {
+            for shape in presets(permissions) {
+                assert_eq!(
+                    to_bytes(&shape, DEFAULT_CONNECTOR_URL),
+                    to_bytes(&shape, DEFAULT_CONNECTOR_URL),
+                    "{shape:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn heavy_is_the_default_permission_shape() {
+        assert_eq!(Permissions::default(), Permissions::Heavy);
+        assert_eq!(
+            Shape::new(50, 10).unwrap().permissions(),
+            Permissions::Heavy
+        );
+        assert_eq!(presets(Permissions::Heavy), PRESETS);
         for shape in PRESETS {
+            assert_eq!(shape.permissions(), Permissions::Heavy);
+        }
+    }
+
+    #[test]
+    fn permission_shapes_parse_from_their_names() {
+        for permissions in Permissions::ALL {
             assert_eq!(
-                to_bytes(&shape, DEFAULT_CONNECTOR_URL),
-                to_bytes(&shape, DEFAULT_CONNECTOR_URL),
-                "{shape:?}"
+                permissions.to_string().parse::<Permissions>(),
+                Ok(permissions)
+            );
+        }
+        assert_eq!("heavy".parse::<Permissions>(), Ok(Permissions::Heavy));
+        assert_eq!("light".parse::<Permissions>(), Ok(Permissions::Light));
+        assert_eq!(
+            "Light".parse::<Permissions>(),
+            Err(UnknownPermissions("Light".to_string()))
+        );
+    }
+
+    #[test]
+    fn light_files_have_their_own_names() {
+        let shape = Shape::new(500, 10).unwrap();
+        assert_eq!(shape.id(), "500m-10r");
+        assert_eq!(shape.file_name(), "supergraph-500m-10r.json");
+        assert_eq!(
+            shape.with_permissions(Permissions::Light).file_name(),
+            "supergraph-500m-10r-light.json"
+        );
+    }
+
+    #[test]
+    fn light_differs_from_heavy_only_in_model_permissions() {
+        let heavy = generate(&Shape::new(50, 10).unwrap(), DEFAULT_CONNECTOR_URL);
+        let light = generate(
+            &Shape::new(50, 10)
+                .unwrap()
+                .with_permissions(Permissions::Light),
+            DEFAULT_CONNECTOR_URL,
+        );
+        assert_ne!(heavy, light);
+        assert_eq!(heavy["flags"], light["flags"]);
+        let (heavy, light) = (objects(&heavy), objects(&light));
+        assert_eq!(heavy.len(), light.len());
+        for (heavy, light) in heavy.iter().zip(light) {
+            assert_eq!(heavy["kind"], light["kind"]);
+            if heavy["kind"] != "ModelPermissions" {
+                assert_eq!(heavy, light);
+            }
+        }
+    }
+
+    #[test]
+    fn no_light_row_filter_crosses_a_relationship() {
+        let odd_shapes = [(1, 3), (2, 2), (7, 4)]
+            .map(|(models, roles)| Shape::new(models, roles).unwrap())
+            .map(|shape| shape.with_permissions(Permissions::Light));
+        for shape in odd_shapes.into_iter().chain(presets(Permissions::Light)) {
+            let filters = row_filters(&generate(&shape, DEFAULT_CONNECTOR_URL));
+            assert_eq!(filters.len(), shape.models() * shape.roles());
+            for (model, role, filter) in filters {
+                assert!(
+                    !crosses_a_relationship(&filter),
+                    "{shape:?}: {model}, {role}: {filter}"
+                );
+                // Every role but admin is still filtered.
+                assert_eq!(filter.is_null(), role == "admin", "{model}, {role}");
+            }
+        }
+    }
+
+    #[test]
+    fn heavy_actor_row_filters_cross_the_movie_relationship() {
+        let shape = Shape::new(50, 20).unwrap();
+        for (model, role, filter) in row_filters(&generate(&shape, DEFAULT_CONNECTOR_URL)) {
+            let crosses = model.starts_with("Actors") && role != "admin";
+            assert_eq!(
+                crosses_a_relationship(&filter),
+                crosses,
+                "{model}, {role}: {filter}"
             );
         }
     }
