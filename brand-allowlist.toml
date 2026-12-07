@@ -37,6 +37,8 @@ reason = "Third-party dependencies: git dependencies published under the upstrea
 [allow.files]
 "Cargo.lock" = 32
 "Cargo.toml" = 4
+"crates/custom-connector-ndc-v01/Cargo.lock" = 1
+"crates/custom-connector-ndc-v01/Cargo.toml" = 1
 
 [[allow]]
 reason = "Phase B: the crates/auth/hasura-* crates keep their names until a phase B trigger (ADR 0004); the phase A claim and header renames in them lower these counts"
@@ -752,6 +754,7 @@ reason = "MokeQL's own docs and tooling: plain statements of where MokeQL comes 
 "scripts/sync-upstream.sh" = 3
 "xtask/src/brand.rs" = 2
 "xtask/tests/brand_check.rs" = 1
+"xtask/tests/compose.rs" = 1
 # New As-built notes, which often name what their ticket renames. ADR bodies
 # keep their own lines: a new ADR that names it adds one.
 "docs/adr/*/as-built/*.md" = 10

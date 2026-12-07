@@ -15,6 +15,7 @@ The image tag (`bef8a750…`) is a commit of a repository that is not public, so
 - `docker-compose.yaml`: `custom_connector_ndc_v01` builds from that directory and has no `image`, so compose builds it and never pulls; it gained the same `/schema` health check as the other two custom connector services, so `just start-docker-test-deps` (`up --wait`) waits for it. The file got its MokeQL notice.
 - `justfile`: `docker-refresh` builds `custom_connector_ndc_v01` with the other images (notice reason extended).
 - `CLAUDE.md`: the services table row no longer says "prebuilt image".
+- `brand-allowlist.toml`: the crate's `Cargo.toml` and `Cargo.lock` (1 each, the third-party `ndc-spec` git dependency) and `xtask/tests/compose.rs` (1, the image it keeps out). `docker-compose.yaml` goes from 4 matches to 3, under its entry.
 
 `ghcr.io/hasura/ndc-postgres` stays, as a third-party image. Nothing is published to a registry.
 
