@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::load::Recorded;
 use crate::stages::StagesReport;
 use crate::stats::{Summary, median, spread_pct};
-use crate::workload::{Cores, Phase, Request, Workload};
+use crate::workload::{Cores, Phase, Request, User, Workload};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -33,6 +33,12 @@ pub struct WorkloadInfo {
     pub requests: Vec<Request>,
     pub warmup: Phase,
     pub measure: Phase,
+    /// The seed of the draws, when there are users or drawn variables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// The users requests are sent as (their JWT key is left out).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<User>,
 }
 
 impl WorkloadInfo {
@@ -44,6 +50,8 @@ impl WorkloadInfo {
             requests: workload.requests.clone(),
             warmup: workload.warmup,
             measure: workload.measure,
+            seed: workload.draws().then_some(workload.seed),
+            users: workload.users.clone(),
         }
     }
 }

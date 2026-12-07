@@ -19,6 +19,9 @@ anyhow = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+# Signs the JWTs of a workload's users (src/draw.rs).
+jsonwebtoken = { workspace = true }
+mokeql-brand = { path = "../mokeql-brand" }
 # The OTLP/gRPC receiver of runs with stages (src/otlp.rs): the versions the
 # engine's exporter (opentelemetry-otlp) already brings, with tonic's server.
 opentelemetry-proto = { version = "0.31", default-features = false, features = ["gen-tonic", "trace"] }
