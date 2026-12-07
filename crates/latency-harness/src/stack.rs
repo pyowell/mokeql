@@ -16,6 +16,10 @@ use crate::workload::{Compose, Engine, Process};
 const COMPOSE_PROJECT: &str = "mokeql-bench";
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
 const DOCKER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Where every engine `bench` starts exports its spans: the OTLP receiver of a
+/// run with stages listens there, and otherwise nothing does (the port is
+/// the OTLP default, so this changes nothing for a run without stages).
+pub const OTLP_RECEIVER: &str = "127.0.0.1:4317";
 
 /// The CPU lists given to `taskset`: core 0 for an engine on one core, the
 /// rest for everything else.
@@ -126,7 +130,10 @@ impl Running {
             .arg(self.root.join(&engine.authn_config))
             .arg("--port")
             .arg(engine.port.to_string())
-            .args(&engine.args);
+            .arg("--otlp-endpoint")
+            .arg(format!("http://{OTLP_RECEIVER}"))
+            .args(&engine.args)
+            .envs(&engine.env);
         self.spawn(name, command)?;
         self.wait_ready_of(name, &format!("http://localhost:{}/health", engine.port))
     }

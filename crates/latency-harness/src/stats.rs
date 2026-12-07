@@ -81,9 +81,32 @@ pub fn spread_pct(values: &[f64]) -> Option<f64> {
     (min > 0.0).then(|| (max - min) / min * 100.0)
 }
 
+/// The median of one statistic across repeated runs: the middle value, or
+/// the mean of the two middle values when there is an even number. `None`
+/// with no values.
+pub fn median(values: &[f64]) -> Option<f64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let n = sorted.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(sorted[n / 2]),
+        _ => Some(f64::midpoint(sorted[n / 2 - 1], sorted[n / 2])),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "exact halves")]
+    fn the_median_of_runs_is_the_middle_one() {
+        assert_eq!(median(&[]), None);
+        assert_eq!(median(&[3.0]), Some(3.0));
+        assert_eq!(median(&[5.0, 1.0, 3.0]), Some(3.0));
+        assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
+    }
 
     /// 1..=n, in a scrambled order (a fixed permutation, so the test is
     /// deterministic and the input is not already sorted).

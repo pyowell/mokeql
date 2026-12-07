@@ -17,6 +17,7 @@ use anyhow::Context;
 use bytes::Bytes;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 
+use crate::stages::{TracedRequest, traceparent};
 use crate::workload::{Phase, Request};
 
 /// How many distinct error messages a run keeps for its report.
@@ -40,16 +41,44 @@ pub struct Recorded {
     pub error_samples: Vec<String>,
     /// From the phase's start to its last response.
     pub elapsed: Duration,
+    /// The requests sent sampled (see [`Sampling`]) and answered without
+    /// error.
+    pub traced: Vec<TracedRequest>,
+}
+
+/// Which requests of the measured phase ask the engine to trace them: one in
+/// `one_in` of each workload request, counted over all workers (counted per
+/// request, so the round robin can never line up with `one_in` and trace one
+/// request only), with a `traceparent` header whose trace id is `prefix`
+/// (high 64 bits), the request's index (16 bits) and its number (48 bits).
+#[derive(Debug, Clone, Copy)]
+pub struct Sampling {
+    pub one_in: u64,
+    pub prefix: u64,
+}
+
+impl Sampling {
+    /// The trace id of the `n`th sending (from 0) of workload request
+    /// `request` in the measured phase, when it is sampled.
+    pub fn trace_id(self, request: usize, n: u64) -> Option<u128> {
+        (self.one_in > 0 && n.is_multiple_of(self.one_in)).then(|| {
+            (u128::from(self.prefix) << 64)
+                | (u128::from(u16::try_from(request).unwrap_or(u16::MAX)) << 48)
+                | u128::from((n + 1) & ((1 << 48) - 1))
+        })
+    }
 }
 
 /// Sends `requests` to `url` for a warm-up phase, throws its samples away,
-/// then records a measured phase.
+/// then records a measured phase, in which `sampling` (if any) marks some
+/// requests to be traced.
 pub async fn run(
     url: &str,
     requests: &[Request],
     concurrency: usize,
     warmup: Phase,
     measure: Phase,
+    sampling: Option<Sampling>,
 ) -> anyhow::Result<Recorded> {
     let client = reqwest::Client::builder()
         // Bodies are read as sent; a workload that wants compression sets
@@ -68,8 +97,8 @@ pub async fn run(
             .collect::<anyhow::Result<Vec<_>>>()?,
     );
     let url: Arc<str> = url.into();
-    phase(&client, &url, &prepared, concurrency, warmup).await;
-    Ok(phase(&client, &url, &prepared, concurrency, measure).await)
+    phase(&client, &url, &prepared, concurrency, warmup, None).await;
+    Ok(phase(&client, &url, &prepared, concurrency, measure, sampling).await)
 }
 
 fn prepare(request: &Request) -> anyhow::Result<Prepared> {
@@ -102,16 +131,21 @@ async fn phase(
     prepared: &Arc<Vec<Prepared>>,
     concurrency: usize,
     until: Phase,
+    sampling: Option<Sampling>,
 ) -> Recorded {
     let started = Instant::now();
     let budget = Arc::new(AtomicU64::new(0));
+    // How often each request has been sent, for the sampling.
+    let sent_count: Arc<Vec<AtomicU64>> =
+        Arc::new(prepared.iter().map(|_| AtomicU64::new(0)).collect());
     let workers: Vec<_> = (0..concurrency)
         .map(|worker| {
-            let (client, url, prepared, budget) = (
+            let (client, url, prepared, budget, sent_count) = (
                 client.clone(),
                 url.clone(),
                 prepared.clone(),
                 budget.clone(),
+                sent_count.clone(),
             );
             tokio::spawn(async move {
                 let deadline = match until {
@@ -135,15 +169,31 @@ async fn phase(
                     let index = next;
                     next = (next + 1) % prepared.len();
                     let request = &prepared[index];
+                    let trace = sampling.and_then(|s| {
+                        let n = sent_count[index].fetch_add(1, Ordering::Relaxed);
+                        s.trace_id(index, n).map(|id| (id, n + 1))
+                    });
+                    let header = trace.and_then(|(id, parent)| {
+                        HeaderValue::try_from(traceparent(id, parent)).ok()
+                    });
                     let sent = Instant::now();
-                    let response = send(&client, &url, request).await;
+                    let response = send(&client, &url, request, header).await;
                     let latency = sent.elapsed();
                     match response.and_then(|(status, body)| match response_error(status, &body) {
                         None => Ok(()),
                         Some(error) => Err(error),
                     }) {
-                        Ok(()) => mine.samples[index]
-                            .push(u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX)),
+                        Ok(()) => {
+                            let latency_ns = u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX);
+                            mine.samples[index].push(latency_ns);
+                            if let Some((trace_id, _)) = trace {
+                                mine.traced.push(TracedRequest {
+                                    trace_id,
+                                    request: index,
+                                    latency_ns,
+                                });
+                            }
+                        }
                         Err(error) => {
                             mine.errors[index] += 1;
                             keep_error_sample(&mut mine.error_samples, error);
@@ -174,6 +224,7 @@ async fn phase(
         for error in mine.error_samples {
             keep_error_sample(&mut all.error_samples, error);
         }
+        all.traced.extend(mine.traced);
     }
     all.elapsed = started.elapsed();
     all
@@ -183,10 +234,15 @@ async fn send(
     client: &reqwest::Client,
     url: &str,
     request: &Prepared,
+    traceparent: Option<HeaderValue>,
 ) -> Result<(reqwest::StatusCode, Bytes), String> {
+    let mut headers = request.headers.clone();
+    if let Some(value) = traceparent {
+        headers.insert(HeaderName::from_static("traceparent"), value);
+    }
     let response = client
         .post(url)
-        .headers(request.headers.clone())
+        .headers(headers)
         .body(request.body.clone())
         .send()
         .await
@@ -279,6 +335,29 @@ mod tests {
             keep_error_sample(&mut samples, format!("f{i}"));
         }
         assert_eq!(samples.len(), ERROR_SAMPLES);
+    }
+
+    #[test]
+    fn one_request_in_n_is_sampled_with_the_prefix_in_its_trace_id() {
+        let sampling = Sampling {
+            one_in: 4,
+            prefix: 0xabcd,
+        };
+        let sampled: Vec<u64> = (0..12)
+            .filter(|&n| sampling.trace_id(2, n).is_some())
+            .collect();
+        assert_eq!(sampled, [0, 4, 8]);
+        assert_eq!(
+            sampling.trace_id(2, 4),
+            Some((0xabcd_u128 << 64) | (2 << 48) | 5)
+        );
+        // Each request has its own ids.
+        assert_ne!(sampling.trace_id(1, 4), sampling.trace_id(2, 4));
+        let never = Sampling {
+            one_in: 0,
+            prefix: 1,
+        };
+        assert_eq!(never.trace_id(0, 0), None);
     }
 
     #[test]

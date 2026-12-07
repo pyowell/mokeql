@@ -92,11 +92,12 @@ tasks:
                           merge base of <base> and <head> (default HEAD), then on
                           <head>, and fails on a regression over 3% (Linux, valgrind,
                           iai-callgrind-runner: .github/boat/setup --bench)
-  bench [workload] [--repeat N]
+  bench [workload] [--repeat N] [-- harness bench args]
                           the latency harness on a workload (default
                           crates/latency-harness/workloads/smoke.json, N = 2): starts
                           its stack, writes target/bench/<workload>.json
-                          (.github/boat/run cargo xtask bench)
+                          (.github/boat/run cargo xtask bench); after --, more
+                          arguments for `latency-harness bench` (--variant, --stages)
   supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
                           models; 1, 10 and 20 roles) to target/synthetic-supergraphs,
                           on boat in the same run as what reads them; --permissions light
@@ -510,9 +511,13 @@ fn bench(args: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let mut workload: Option<&str> = None;
     let mut repeat = "2";
+    let mut harness_args: Vec<&str> = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--" => {
+                harness_args.extend(args.by_ref().map(String::as_str));
+            }
             "--repeat" => {
                 repeat = args
                     .next()
@@ -543,20 +548,19 @@ fn bench(args: &[String]) -> Result<(), String> {
             "latency-harness",
         ],
     )?;
-    run(
-        "target/release/latency-harness",
-        &[
-            "bench",
-            "--workload",
-            workload,
-            "--bin-dir",
-            "target/release",
-            "--out",
-            &out,
-            "--repeat",
-            repeat,
-        ],
-    )?;
+    let mut harness = vec![
+        "bench",
+        "--workload",
+        workload,
+        "--bin-dir",
+        "target/release",
+        "--out",
+        &out,
+        "--repeat",
+        repeat,
+    ];
+    harness.extend(harness_args);
+    run("target/release/latency-harness", &harness)?;
     eprintln!(
         "xtask: cargo xtask bench finished in {}; the report is {out}",
         minutes(start.elapsed().as_secs())

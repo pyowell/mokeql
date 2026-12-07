@@ -19,10 +19,14 @@ anyhow = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+# The OTLP/gRPC receiver of runs with stages (src/otlp.rs): the versions the
+# engine's exporter (opentelemetry-otlp) already brings, with tonic's server.
+opentelemetry-proto = { version = "0.31", default-features = false, features = ["gen-tonic", "trace"] }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["net", "sync"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "server"] }
 
 [lints]
 workspace = true

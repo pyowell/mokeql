@@ -6,16 +6,20 @@
     reason = "a command-line tool: the report on stdout, progress on stderr"
 )]
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
-use latency_harness::bench::{BenchArgs, bench};
+use latency_harness::bench::{BenchArgs, bench, parse_variants};
+use latency_harness::load::Sampling;
+use latency_harness::otlp::{Keep, Receiver};
 use latency_harness::report::{Machine, ProfileReport, Report, RunReport, Stamp, WorkloadInfo};
 use latency_harness::workload::Workload;
-use latency_harness::{HARNESS, load, now};
+use latency_harness::{HARNESS, load, now, stages};
 
 #[derive(Parser)]
 #[command(version, about = "Client-side end-to-end latency harness")]
@@ -43,6 +47,14 @@ enum Commands {
         /// No summary on stderr (`bench` prints its own, over all runs).
         #[arg(long, hide = true)]
         quiet: bool,
+        /// Trace one request in this many and report its stages from the
+        /// engine's spans (the engine must export to `--otlp-listen` and run
+        /// with OTEL_TRACES_SAMPLER=parentbased_always_off).
+        #[arg(long)]
+        stages_one_in: Option<u64>,
+        /// Where the OTLP/gRPC receiver of a run with stages listens.
+        #[arg(long, default_value = "127.0.0.1:4317")]
+        otlp_listen: SocketAddr,
     },
     /// Start the workload's stack, run every profile, and report.
     Bench {
@@ -57,9 +69,21 @@ enum Commands {
         /// Where to write the JSON report (it is also printed on stdout).
         #[arg(long)]
         out: PathBuf,
-        /// Runs per profile, back to back against the same engine.
+        /// Runs per profile: back to back against the same engine, or with
+        /// several variants, each variant once per run.
         #[arg(long, default_value_t = 1)]
         repeat: usize,
+        /// An engine build to measure, as NAME=DIR (the directory holding its
+        /// `engine`); repeat it to compare builds. Without it: `--bin-dir`.
+        #[arg(long = "variant", value_name = "NAME=DIR")]
+        variants: Vec<String>,
+        /// A variant (by name) whose runs trace one request in
+        /// `--stages-one-in` and report stages; repeatable.
+        #[arg(long = "stages", value_name = "NAME")]
+        stages: Vec<String>,
+        /// One request in this many is traced in a `--stages` variant.
+        #[arg(long, default_value_t = 10)]
+        stages_one_in: u64,
     },
 }
 
@@ -72,9 +96,17 @@ fn main() -> ExitCode {
             profile,
             out,
             quiet,
+            stages_one_in,
+            otlp_listen,
         } => {
             let print = out.is_none();
-            (run(&workload, &url, profile.as_deref()), out, print, quiet)
+            let tracing = stages_one_in.map(|one_in| (one_in, otlp_listen));
+            (
+                run(&workload, &url, profile.as_deref(), tracing),
+                out,
+                print,
+                quiet,
+            )
         }
         Commands::Bench {
             workload,
@@ -82,15 +114,21 @@ fn main() -> ExitCode {
             bin_dir,
             out,
             repeat,
+            variants,
+            stages,
+            stages_one_in,
         } => {
-            let args = BenchArgs {
-                workload,
-                root,
-                bin_dir,
-                out: out.clone(),
-                repeat,
-            };
-            (bench(&args), Some(out), true, false)
+            let report = parse_variants(&variants, &stages, stages_one_in).and_then(|variants| {
+                bench(&BenchArgs {
+                    workload,
+                    root,
+                    bin_dir,
+                    out: out.clone(),
+                    repeat,
+                    variants,
+                })
+            });
+            (report, Some(out), true, false)
         }
     };
     match report.and_then(|report| finish(&report, out.as_deref(), print, quiet)) {
@@ -106,7 +144,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(workload_file: &Path, url: &str, profile: Option<&str>) -> anyhow::Result<Report> {
+/// `tracing`: with stages, one request in this many traced, and where the
+/// OTLP receiver listens.
+fn run(
+    workload_file: &Path,
+    url: &str,
+    profile: Option<&str>,
+    tracing: Option<(u64, SocketAddr)>,
+) -> anyhow::Result<Report> {
     let workload = Workload::read(workload_file)?;
     let profile = workload.profile(profile)?;
     let started_at = now();
@@ -115,14 +160,50 @@ fn run(workload_file: &Path, url: &str, profile: Option<&str>) -> anyhow::Result
         .build()
         .context("could not start the async runtime")?;
     let target = format!("{}{}", url.trim_end_matches('/'), workload.endpoint);
-    let recorded = runtime.block_on(load::run(
-        &target,
-        &workload.requests,
-        profile.concurrency,
-        workload.warmup,
-        workload.measure,
-    ))?;
     let names: Vec<String> = workload.requests.iter().map(|r| r.name.clone()).collect();
+    let (recorded, stages) = runtime.block_on(async {
+        let traced = match tracing {
+            Some((one_in, listen)) => {
+                let prefix = trace_prefix();
+                let receiver = Receiver::start(listen, Keep { prefix }).await?;
+                Some((Sampling { one_in, prefix }, receiver))
+            }
+            None => None,
+        };
+        let recorded = load::run(
+            &target,
+            &workload.requests,
+            profile.concurrency,
+            workload.warmup,
+            workload.measure,
+            traced.as_ref().map(|(sampling, _)| *sampling),
+        )
+        .await?;
+        let stages = match traced {
+            Some((sampling, receiver)) => {
+                // The engine exports in batches; wait for the last ones.
+                receiver
+                    .wait_for_roots(
+                        recorded.traced.len() as u64,
+                        Duration::from_secs(3),
+                        Duration::from_secs(30),
+                    )
+                    .await;
+                let received = receiver.finish().await;
+                Some(stages::summarize(
+                    &names,
+                    &recorded.traced,
+                    &received.traces,
+                    sampling.one_in,
+                    received.spans,
+                ))
+            }
+            None => None,
+        };
+        anyhow::Ok((recorded, stages))
+    })?;
+    let mut run = RunReport::new(&names, recorded);
+    run.stages = stages;
     Ok(Report {
         harness: HARNESS.into(),
         workload: WorkloadInfo::new(&workload, &workload_file.display().to_string()),
@@ -132,14 +213,27 @@ fn run(workload_file: &Path, url: &str, profile: Option<&str>) -> anyhow::Result
         finished_at: now(),
         profiles: vec![ProfileReport {
             name: profile.name.clone(),
+            variant: None,
             concurrency: profile.concurrency,
             engine_cores: None,
             engine_cpus: None,
             others_cpus: None,
-            runs: vec![RunReport::new(&names, recorded)],
+            runs: vec![run],
             spread_pct: None,
+            across_runs: None,
         }],
     })
+}
+
+/// The high 64 bits of every trace id this run samples: different in every
+/// run, never 0 (a trace id of 0 is invalid).
+fn trace_prefix() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mixed =
+        (now.as_secs().wrapping_mul(1_000_000_007) ^ u64::from(now.subsec_nanos())).rotate_left(17);
+    (mixed ^ (u64::from(std::process::id()) << 40)) | 1
 }
 
 /// Writes the report, prints a summary on stderr unless `quiet` (and the
@@ -166,6 +260,10 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
         return Ok(errors);
     }
     for profile in &report.profiles {
+        let label = match &profile.variant {
+            Some(variant) => format!("{} {}", profile.name, variant.name),
+            None => profile.name.clone(),
+        };
         for (n, run) in profile.runs.iter().enumerate() {
             let latency = run.latency_us.as_ref().map_or_else(
                 || "no successful requests".to_string(),
@@ -173,7 +271,7 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
             );
             eprintln!(
                 "latency-harness: {} run {}: {latency}, {} req/s, {} requests, {} errors",
-                profile.name,
+                label,
                 n + 1,
                 run.throughput_rps,
                 run.requests,
@@ -182,11 +280,17 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
             for error in &run.error_samples {
                 eprintln!("latency-harness:   error: {error}");
             }
+            if let Some(stages) = &run.stages {
+                eprintln!(
+                    "latency-harness:   stages: {} of {} traced requests complete, {} spans",
+                    stages.complete, stages.traced, stages.spans_received
+                );
+            }
         }
         if let Some(spread) = &profile.spread_pct {
             eprintln!(
                 "latency-harness: {} spread between runs: p50 {}, p99 {}",
-                profile.name,
+                label,
                 pct(spread.p50),
                 pct(spread.p99)
             );

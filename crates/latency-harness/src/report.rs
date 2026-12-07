@@ -8,7 +8,8 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::load::Recorded;
-use crate::stats::{Summary, spread_pct};
+use crate::stages::StagesReport;
+use crate::stats::{Summary, median, spread_pct};
 use crate::workload::{Cores, Phase, Request, Workload};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -148,6 +149,9 @@ impl Machine {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ProfileReport {
     pub name: String,
+    /// With `bench --variant`: the engine build this entry measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<Variant>,
     pub concurrency: usize,
     /// `None` when `run` was used against an engine it did not start.
     pub engine_cores: Option<Cores>,
@@ -158,6 +162,9 @@ pub struct ProfileReport {
     pub runs: Vec<RunReport>,
     /// With two runs or more: how far apart the runs' p50 and p99 are.
     pub spread_pct: Option<Spread>,
+    /// Each statistic's median across the runs, with its range and spread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across_runs: Option<AcrossRuns>,
 }
 
 impl ProfileReport {
@@ -185,6 +192,157 @@ impl ProfileReport {
     }
 }
 
+/// One engine build `bench` measures, side by side with others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Variant {
+    pub name: String,
+    /// Where its `engine` binary is.
+    pub bin_dir: String,
+    /// With stages: one request in this many is traced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages_one_in: Option<u64>,
+}
+
+/// One statistic over the runs of a profile: the median run's value, the
+/// smallest and largest, and the spread, (largest − smallest) / smallest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcrossStat {
+    pub median: f64,
+    pub min: f64,
+    pub max: f64,
+    pub spread_pct: Option<f64>,
+}
+
+impl AcrossStat {
+    /// `None` with no values.
+    pub fn of(values: &[f64]) -> Option<Self> {
+        let median = median(values)?;
+        let min = values.iter().copied().reduce(f64::min)?;
+        let max = values.iter().copied().reduce(f64::max)?;
+        Some(Self {
+            median: round1(median),
+            min,
+            max,
+            spread_pct: spread_pct(values).map(round1),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcrossPercentiles {
+    pub p50: AcrossStat,
+    pub p95: AcrossStat,
+    pub p99: AcrossStat,
+}
+
+impl AcrossPercentiles {
+    fn of(latencies: &[&Latency]) -> Option<Self> {
+        let pick = |f: fn(&Latency) -> f64| latencies.iter().map(|l| f(l)).collect::<Vec<_>>();
+        Some(Self {
+            p50: AcrossStat::of(&pick(|l| l.p50))?,
+            p95: AcrossStat::of(&pick(|l| l.p95))?,
+            p99: AcrossStat::of(&pick(|l| l.p99))?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcrossRuns {
+    pub runs: usize,
+    /// Over every request.
+    pub latency_us: Option<AcrossPercentiles>,
+    pub throughput_rps: Option<AcrossStat>,
+    pub per_request: BTreeMap<String, RequestAcrossRuns>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestAcrossRuns {
+    pub latency_us: Option<AcrossPercentiles>,
+    /// With stages: each stage's p50 and p99, across the runs, in the order
+    /// of [`crate::stages::RequestStages::stages`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageAcrossRuns>,
+    /// With stages: the runs' median engine-overhead share, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_overhead_share_pct: Option<AcrossStat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageAcrossRuns {
+    pub stage: String,
+    pub p50_us: AcrossStat,
+    pub p99_us: AcrossStat,
+}
+
+impl ProfileReport {
+    /// Fills in `across_runs` from the runs.
+    pub fn compute_across_runs(&mut self) {
+        if self.runs.is_empty() {
+            self.across_runs = None;
+            return;
+        }
+        let runs = &self.runs;
+        let names: Vec<&String> = runs[0].per_request.keys().collect();
+        let mut per_request = BTreeMap::new();
+        for name in names {
+            let latencies: Vec<&Latency> = runs
+                .iter()
+                .filter_map(|r| r.per_request.get(name)?.latency_us.as_ref())
+                .collect();
+            let stage_runs: Vec<&crate::stages::RequestStages> = runs
+                .iter()
+                .filter_map(|r| r.stages.as_ref()?.per_request.get(name))
+                .collect();
+            let mut stages = Vec::new();
+            let order = stage_runs
+                .iter()
+                .max_by_key(|s| s.stages.len())
+                .map(|s| s.stages.iter().map(|l| l.stage.clone()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            for stage in order {
+                let found: Vec<&Latency> = stage_runs
+                    .iter()
+                    .filter_map(|s| s.stages.iter().find(|l| l.stage == stage))
+                    .map(|l| &l.latency_us)
+                    .collect();
+                let p50: Vec<f64> = found.iter().map(|l| l.p50).collect();
+                let p99: Vec<f64> = found.iter().map(|l| l.p99).collect();
+                if let (Some(p50_us), Some(p99_us)) = (AcrossStat::of(&p50), AcrossStat::of(&p99)) {
+                    stages.push(StageAcrossRuns {
+                        stage,
+                        p50_us,
+                        p99_us,
+                    });
+                }
+            }
+            let shares: Vec<f64> = stage_runs
+                .iter()
+                .filter_map(|s| s.engine_overhead_share_pct.as_ref().map(|x| x.p50))
+                .collect();
+            per_request.insert(
+                name.clone(),
+                RequestAcrossRuns {
+                    latency_us: AcrossPercentiles::of(&latencies),
+                    stages,
+                    engine_overhead_share_pct: AcrossStat::of(&shares),
+                },
+            );
+        }
+        let throughput: Vec<f64> = runs.iter().map(|r| r.throughput_rps).collect();
+        self.across_runs = Some(AcrossRuns {
+            runs: runs.len(),
+            latency_us: AcrossPercentiles::of(
+                &runs
+                    .iter()
+                    .filter_map(|r| r.latency_us.as_ref())
+                    .collect::<Vec<_>>(),
+            ),
+            throughput_rps: AcrossStat::of(&throughput),
+            per_request,
+        });
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Spread {
     pub p50: Option<f64>,
@@ -203,6 +361,9 @@ pub struct RunReport {
     /// Over every successful request; `None` when there were none.
     pub latency_us: Option<Latency>,
     pub per_request: BTreeMap<String, RequestReport>,
+    /// With stages: the traced requests, stage by stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<StagesReport>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -277,6 +438,7 @@ impl RunReport {
             throughput_rps,
             latency_us: Summary::from_samples(all).map(Latency::from),
             per_request,
+            stages: None,
         }
     }
 }
@@ -297,6 +459,7 @@ mod tests {
             errors: vec![0, 4],
             error_samples: vec!["e".into()],
             elapsed: Duration::from_secs(2),
+            traced: vec![],
         };
         let report = RunReport::new(&["a".into(), "b".into()], recorded);
         assert_eq!((report.requests, report.errors), (3, 4));
@@ -327,6 +490,7 @@ mod tests {
             errors: vec![2],
             error_samples: vec![],
             elapsed: Duration::from_secs(1),
+            traced: vec![],
         };
         let report = RunReport::new(&["a".into()], recorded);
         assert!(report.latency_us.is_none());
@@ -348,17 +512,20 @@ mod tests {
                     errors: vec![0],
                     error_samples: vec![],
                     elapsed: Duration::from_secs(1),
+                    traced: vec![],
                 },
             )
         };
         let mut profile = ProfileReport {
             name: "p".into(),
+            variant: None,
             concurrency: 1,
             engine_cores: None,
             engine_cpus: None,
             others_cpus: None,
             runs: vec![run(100, 200)],
             spread_pct: None,
+            across_runs: None,
         };
         profile.compute_spread();
         assert!(profile.spread_pct.is_none());
@@ -366,5 +533,81 @@ mod tests {
         profile.compute_spread();
         let spread = profile.spread_pct.unwrap();
         assert_eq!((spread.p50, spread.p99), (Some(10.0), Some(50.0)));
+    }
+
+    /// Three runs of one request, each with a stages report: every
+    /// statistic becomes the median run's value with its range and spread.
+    #[test]
+    fn across_runs_takes_the_median_run_and_its_spread() {
+        use crate::stages::{self, SpanRecord, TracedRequest};
+        let trace = |connector_us: u64| {
+            let span = |name: &str, dur_us: u64| SpanRecord {
+                name: name.into(),
+                start_ns: 0,
+                end_ns: dur_us * 1000,
+            };
+            let mut spans: Vec<SpanRecord> = stages::STAGES
+                .iter()
+                .filter(|s| s.required)
+                .flat_map(|s| s.spans.iter().map(|n| span(n, 1)))
+                .collect();
+            spans.retain(|s| s.name != "send_request");
+            spans.push(span("send_request", connector_us));
+            spans.push(span("/graphql", connector_us + 100));
+            spans
+        };
+        let run = |p50_us: u64| {
+            let mut report = RunReport::new(
+                &["a".into()],
+                Recorded {
+                    samples: vec![vec![p50_us * 1000; 10]],
+                    errors: vec![0],
+                    error_samples: vec![],
+                    elapsed: Duration::from_secs(1),
+                    traced: vec![],
+                },
+            );
+            let traces = std::collections::HashMap::from([(1, trace(p50_us / 2))]);
+            let traced = [TracedRequest {
+                trace_id: 1,
+                request: 0,
+                latency_ns: p50_us * 1000,
+            }];
+            report.stages = Some(stages::summarize(&["a".into()], &traced, &traces, 10, 20));
+            report
+        };
+        let mut profile = ProfileReport {
+            name: "p".into(),
+            variant: None,
+            concurrency: 1,
+            engine_cores: None,
+            engine_cpus: None,
+            others_cpus: None,
+            runs: vec![run(1000), run(1200), run(1100)],
+            spread_pct: None,
+            across_runs: None,
+        };
+        profile.compute_across_runs();
+        let across = profile.across_runs.unwrap();
+        assert_eq!(across.runs, 3);
+        let p50 = across.latency_us.unwrap().p50;
+        assert_eq!(
+            (p50.median, p50.min, p50.max, p50.spread_pct),
+            (1100.0, 1000.0, 1200.0, Some(20.0))
+        );
+        let a = &across.per_request["a"];
+        assert_eq!(a.latency_us.as_ref().unwrap().p99.median, 1100.0);
+        let connector = a
+            .stages
+            .iter()
+            .find(|s| s.stage == "connector_round_trip")
+            .unwrap();
+        // send_request (half the latency) plus read_response_body (1 µs).
+        assert_eq!(connector.p50_us.median, 551.0);
+        // Overhead is end to end minus the connector: 1,100 - 551 of 1,100.
+        assert_eq!(a.engine_overhead_share_pct.as_ref().unwrap().median, 49.9);
+        let names: Vec<&str> = a.stages.iter().map(|s| s.stage.as_str()).collect();
+        assert_eq!(names.first(), Some(&"auth"));
+        assert_eq!(names.last(), Some(&"outside_server"));
     }
 }
