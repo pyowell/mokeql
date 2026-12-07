@@ -12,6 +12,7 @@ use open_dds::permissions::Role;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::decode::{DecodedCall, ToolError};
 use crate::jsonrpc::PROTOCOL_VERSION;
 use crate::settings::{McpSettings, ToolMode};
 use crate::tools::{self, CompiledTool, Ctx, ModelCache, RoleTools};
@@ -153,6 +154,23 @@ impl Catalog {
     /// The catalog of `role`, or the empty one when metadata does not know the role.
     pub(crate) fn role(&self, role: &Role) -> &RoleCatalog {
         self.roles.get(role).unwrap_or(&self.unknown_role)
+    }
+
+    /// Decodes a call of `role`'s tool `tool` from its `arguments` object:
+    /// ADR 0016's internal tool-decode seam, open for the decode benches. `None`
+    /// when the role has no such tool. Not part of the engine's interface:
+    /// `handle` decodes `tools/call` itself.
+    #[doc(hidden)]
+    pub fn decode_call(
+        &self,
+        role: &Role,
+        tool: &str,
+        arguments: &[u8],
+    ) -> Option<Result<DecodedCall, ToolError>> {
+        self.role(role)
+            .tools
+            .get(tool)
+            .map(|tool| tool.decode(arguments))
     }
 }
 

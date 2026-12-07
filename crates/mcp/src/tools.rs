@@ -3,23 +3,27 @@
 //! `Catalog::new` from the role's [`RoleView`].
 //!
 //! The JSON Schema of each tool is written from these same tables
-//! (`schema.rs`), so a schema cannot list something the decoder (#97) refuses,
-//! or the reverse. Decoding and calling are not here yet.
+//! (`schema.rs`), so a schema cannot list something the decoder (`decode.rs`)
+//! refuses, or the reverse.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use metadata_resolve::{Qualified, QualifiedTypeReference, RelationshipTarget};
+use metadata_resolve::{
+    Qualified, QualifiedBaseType, QualifiedTypeName, QualifiedTypeReference, RelationshipTarget,
+};
 use open_dds::aggregates::AggregationFunctionName;
 use open_dds::arguments::ArgumentName;
 use open_dds::commands::CommandName;
 use open_dds::data_connector::DataConnectorName;
 use open_dds::models::ModelName;
 use open_dds::permissions::Role;
+use open_dds::query::ComparisonOperator;
 use open_dds::relationships::RelationshipName;
-use open_dds::types::{FieldName, OperatorName};
+use open_dds::types::{FieldName, InbuiltType, OperatorName};
+use rowset_writer::{Cardinality, FieldSource, OutputShape, RootShape};
 
 use crate::catalog::Warning;
 use crate::names::{MAX_TOOL_NAME, cut, snake_case};
@@ -55,7 +59,7 @@ pub(crate) enum CompiledTool {
 }
 
 /// What a per-model tool is decoded with.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ModelTool {
     /// The model's own tables, shared with the tools that include or filter through it.
     pub tables: Arc<ModelTables>,
@@ -69,15 +73,21 @@ pub(crate) struct ModelTool {
     pub args: ArgTable,
     /// The unique identifiers the role can look rows up by.
     pub keys: Vec<UniqueKey>,
+    /// The output of `query_<model>` when the call names no `fields` and no `include`.
+    pub default_rows: Arc<RootShape>,
+    /// The output of `get_<model>_by_<key>` when the call names no `fields` and no `include`.
+    pub default_row: Arc<RootShape>,
 }
 
 /// A model's tables: what a tool reads of it, and what an include of it reads.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ModelTables {
     pub target: Qualified<ModelName>,
     /// The connector the model reads through, for the JSON types of custom scalars.
     pub data_connector: Qualified<DataConnectorName>,
     pub fields: FieldTable,
+    /// The JSON type of each field's values, by field index: what a flat or key argument takes.
+    pub field_types: Vec<ValueType>,
     pub filters: FilterTable,
     /// The fields `order_by` may name, as indexes into `fields`.
     pub order_fields: FieldSet,
@@ -85,10 +95,17 @@ pub(crate) struct ModelTables {
 }
 
 /// The role-visible fields, in declared order; a field's index is its position.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct FieldTable(pub IndexMap<FieldName, QualifiedTypeReference>);
 
 impl FieldTable {
+    /// The name of the field at `index`.
+    pub fn name(&self, index: usize) -> &str {
+        self.0
+            .get_index(index)
+            .map_or("", |(name, _)| name.as_str())
+    }
+
     fn new(fields: &[VisibleField<'_>]) -> Self {
         Self(
             fields
@@ -100,23 +117,33 @@ impl FieldTable {
 }
 
 /// The fields `where` compares, with their operators.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct FilterTable {
-    /// In declared order.
+    /// In declared order, so by ascending field index.
     pub fields: Vec<FieldFilter>,
     /// Whether `_and`, `_or` and `_not` are allowed.
     pub logical_operators: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct FieldFilter {
     /// Index into the [`FieldTable`].
     pub field: usize,
-    /// The operators of the field's boolean expression type, each with its argument type.
-    pub operators: Arc<BTreeMap<OperatorName, QualifiedTypeReference>>,
-    /// Whether the connector compares it with equality.
-    #[allow(dead_code, reason = "read by the decoder (#97)")]
-    pub equality: bool,
+    /// The operators of the field's boolean expression type, by name (so in
+    /// the boolean expression type's order), each with its argument type.
+    pub operators: Arc<[FilterOperator]>,
+}
+
+/// One operator `where` takes on a field.
+#[derive(Debug, Clone)]
+pub(crate) struct FilterOperator {
+    pub name: OperatorName,
+    /// The JSON type of its argument.
+    pub argument: ValueType,
+    /// What the decoder sends the planner: `Equals` for the operator the
+    /// connector maps to its equality operator, `Custom(name)` for the others
+    /// (ADR 0016, `plan/src/filter.rs`).
+    pub planned: ComparisonOperator,
 }
 
 /// A set of field indexes.
@@ -141,17 +168,162 @@ impl FieldSet {
     pub fn is_empty(&self) -> bool {
         self.0.iter().all(|word| *word == 0)
     }
+
+    /// The indexes in the set, ascending.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.0.iter().enumerate().flat_map(|(word_index, word)| {
+            (0..64)
+                .filter(move |bit| word & (1u64 << bit) != 0)
+                .map(move |bit| word_index * 64 + bit)
+        })
+    }
+}
+
+/// The JSON values an argument, a field or an operator takes: the one rule
+/// both the input schemas (`schema.rs`, its `type` keys) and the decoder (its
+/// type check) read. Custom scalars take the JSON type of their
+/// representation on the model's connector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ValueType {
+    /// Anything: JSON, geometry, or a scalar with no representation.
+    Any,
+    Boolean,
+    Integer,
+    Number,
+    String,
+    /// `Int64` and `BigInteger`: numbers on some connectors, strings on others.
+    IntegerOrString,
+    /// `BigDecimal`.
+    NumberOrString,
+    /// A string, one of these.
+    Enum(Arc<[String]>),
+    /// An object type's value.
+    Object,
+    List(Box<ValueType>),
+}
+
+impl ValueType {
+    /// The JSON type of a value of `type_reference`.
+    pub fn of(
+        metadata: &metadata_resolve::Metadata,
+        type_reference: &QualifiedTypeReference,
+        data_connector: &Qualified<DataConnectorName>,
+    ) -> ValueType {
+        match &type_reference.underlying_type {
+            QualifiedBaseType::List(inner) => {
+                ValueType::List(Box::new(Self::of(metadata, inner, data_connector)))
+            }
+            QualifiedBaseType::Named(QualifiedTypeName::Inbuilt(inbuilt)) => match inbuilt {
+                InbuiltType::String | InbuiltType::ID => ValueType::String,
+                InbuiltType::Int => ValueType::Integer,
+                InbuiltType::Float => ValueType::Number,
+                InbuiltType::Boolean => ValueType::Boolean,
+            },
+            QualifiedBaseType::Named(QualifiedTypeName::Custom(name)) => {
+                if metadata.object_types.contains_key(name) {
+                    return ValueType::Object;
+                }
+                let Some(scalar) = metadata.scalar_types.get(name) else {
+                    return ValueType::Any;
+                };
+                let representation = scalar.representations.get(data_connector).or_else(|| {
+                    match scalar.representations.len() {
+                        1 => scalar.representations.values().next(),
+                        _ => None,
+                    }
+                });
+                representation.map_or(ValueType::Any, Self::of_representation)
+            }
+        }
+    }
+
+    fn of_representation(representation: &ndc_models::TypeRepresentation) -> ValueType {
+        use ndc_models::TypeRepresentation as R;
+        match representation {
+            R::Boolean => ValueType::Boolean,
+            R::String | R::UUID | R::Date | R::Timestamp | R::TimestampTZ | R::Bytes => {
+                ValueType::String
+            }
+            R::Int8 | R::Int16 | R::Int32 => ValueType::Integer,
+            R::Float32 | R::Float64 => ValueType::Number,
+            R::Int64 | R::BigInteger => ValueType::IntegerOrString,
+            R::BigDecimal => ValueType::NumberOrString,
+            R::Enum { one_of } => ValueType::Enum(one_of.iter().cloned().collect()),
+            R::Geography | R::Geometry | R::JSON => ValueType::Any,
+        }
+    }
+
+    /// Whether `value` is one of these values. `null` is only `Any`'s, as the
+    /// schemas say.
+    pub fn accepts(&self, value: &serde_json::Value) -> bool {
+        use serde_json::Value as J;
+        match (self, value) {
+            (ValueType::Any, _)
+            | (ValueType::Boolean, J::Bool(_))
+            | (ValueType::Number | ValueType::NumberOrString, J::Number(_))
+            | (
+                ValueType::String | ValueType::IntegerOrString | ValueType::NumberOrString,
+                J::String(_),
+            )
+            | (ValueType::Object, J::Object(_)) => true,
+            (ValueType::Integer | ValueType::IntegerOrString, J::Number(number)) => {
+                number.is_i64() || number.is_u64()
+            }
+            (ValueType::Enum(values), J::String(value)) => values.iter().any(|v| v == value),
+            (ValueType::List(inner), J::Array(items)) => {
+                items.iter().all(|item| inner.accepts(item))
+            }
+            _ => false,
+        }
+    }
+
+    /// What an error says the value must be: "an integer", "an array of strings".
+    pub fn describe(&self) -> String {
+        match self {
+            ValueType::Any => "any value".to_owned(),
+            ValueType::Boolean => "a boolean".to_owned(),
+            ValueType::Integer => "an integer".to_owned(),
+            ValueType::Number => "a number".to_owned(),
+            ValueType::String => "a string".to_owned(),
+            ValueType::IntegerOrString => "an integer or a string".to_owned(),
+            ValueType::NumberOrString => "a number or a string".to_owned(),
+            ValueType::Enum(values) => format!("one of {}", quoted_list(values.iter())),
+            ValueType::Object => "an object".to_owned(),
+            ValueType::List(inner) => {
+                let inner = inner.describe();
+                let inner = inner
+                    .strip_prefix("an ")
+                    .or_else(|| inner.strip_prefix("a "))
+                    .unwrap_or(&inner);
+                format!("an array of {inner}")
+            }
+        }
+    }
+}
+
+/// `"a", "b", "c"`: how an error names the allowed values.
+pub(crate) fn quoted_list<S: AsRef<str>>(values: impl Iterator<Item = S>) -> String {
+    let mut out = String::new();
+    for (i, value) in values.enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push('"');
+        out.push_str(value.as_ref());
+        out.push('"');
+    }
+    out
 }
 
 /// Flat equality arguments: argument name to field index.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct FlatArgs(pub IndexMap<Box<str>, usize>);
 
 /// Relationships `include` may name.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct IncludeTable(pub IndexMap<RelationshipName, Include>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Include {
     /// An array relationship takes `where`, `order_by`, `limit` and `offset`;
     /// an object relationship only `fields`.
@@ -166,18 +338,47 @@ pub(crate) struct Limits {
     pub default_limit: u32,
     pub max_limit: u32,
     /// Fields a top-level conjunct must compare. None before phase 4.
-    #[allow(dead_code, reason = "read by the decoder (#97)")]
     pub required_filters: FieldSet,
 }
 
+impl Limits {
+    /// The row limit a call gets: `default_limit` when it gives none, an error
+    /// naming the maximum when it gives more than `max_limit`. Every limit
+    /// check (a tool's, an include's, compact `query`'s) is this one.
+    pub fn limit(&self, given: Option<u64>) -> Result<u64, String> {
+        match given {
+            None => Ok(u64::from(self.default_limit)),
+            Some(limit) if limit > u64::from(self.max_limit) => Err(format!(
+                "limit {limit} is over the maximum of {}",
+                self.max_limit
+            )),
+            Some(limit) => Ok(limit),
+        }
+    }
+
+    /// `Err` with the first required field that no top-level conjunct compares.
+    pub fn check_required_filters(&self, compared: &FieldSet) -> Result<(), usize> {
+        match self
+            .required_filters
+            .iter()
+            .find(|field| !compared.contains(*field))
+        {
+            Some(field) => Err(field),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Arguments of a model or a command, in declared order.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct ArgTable(pub Vec<Arg>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Arg {
     pub name: ArgumentName,
     pub argument_type: QualifiedTypeReference,
+    /// The JSON type of its value.
+    pub value_type: ValueType,
     pub description: Option<String>,
 }
 
@@ -195,7 +396,7 @@ impl ArgTable {
 }
 
 /// One unique identifier: each of its fields is a required argument.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct UniqueKey {
     /// Argument name and field index, in the identifier's order.
     pub args: Vec<(Box<str>, usize)>,
@@ -227,7 +428,6 @@ pub(crate) struct AggregateField {
 #[derive(Debug)]
 pub(crate) struct CommandTool {
     pub target: Qualified<CommandName>,
-    pub data_connector: Qualified<DataConnectorName>,
     pub args: ArgTable,
     /// The visible fields of the object it returns; `None` for a scalar result.
     pub output_fields: Option<FieldTable>,
@@ -387,13 +587,14 @@ pub(crate) fn compile(ctx: &mut Ctx<'_>, view: &RoleView<'_>, cache: &mut ModelC
 
 /// The tables of `view.models[index]`, built on first use.
 fn tables_of(
+    metadata: &metadata_resolve::Metadata,
     view: &RoleView<'_>,
     tables: &mut [Option<Arc<ModelTables>>],
     index: usize,
     limits: &Limits,
 ) -> Arc<ModelTables> {
     tables[index]
-        .get_or_insert_with(|| Arc::new(model_tables(&view.models[index], limits)))
+        .get_or_insert_with(|| Arc::new(model_tables(metadata, &view.models[index], limits)))
         .clone()
 }
 
@@ -413,11 +614,19 @@ fn build_model(
         warnings: &mut warnings,
     };
     let model = &view.models[index];
-    let own = tables_of(view, tables, index, limits);
+    let own = tables_of(ctx.metadata, view, tables, index, limits);
     let targets: Vec<Arc<ModelTables>> = model
         .relationships
         .iter()
-        .map(|relationship| tables_of(view, tables, relationship.target_model, limits))
+        .map(|relationship| {
+            tables_of(
+                ctx.metadata,
+                view,
+                tables,
+                relationship.target_model,
+                limits,
+            )
+        })
         .collect();
     let snake = snake_case(model.model.model.name.name.as_str());
     let tool = Arc::new(model_tool(ctx, model, &own, &targets, &snake));
@@ -464,7 +673,12 @@ fn build_model(
     }
 }
 
-fn model_tables(model: &ModelView<'_>, limits: &Limits) -> ModelTables {
+fn model_tables(
+    metadata: &metadata_resolve::Metadata,
+    model: &ModelView<'_>,
+    limits: &Limits,
+) -> ModelTables {
+    let data_connector = &model.source.data_connector.name;
     let mut filters = FilterTable {
         fields: Vec::new(),
         logical_operators: model.logical_operators,
@@ -472,10 +686,22 @@ fn model_tables(model: &ModelView<'_>, limits: &Limits) -> ModelTables {
     let mut order_fields = FieldSet::default();
     for (index, field) in model.fields.iter().enumerate() {
         if let Some(comparison) = field.comparison {
+            let operators = comparison
+                .operators
+                .iter()
+                .map(|(name, argument_type)| FilterOperator {
+                    name: name.clone(),
+                    argument: ValueType::of(metadata, argument_type, data_connector),
+                    planned: if field.eq_operator == Some(name) {
+                        ComparisonOperator::Equals
+                    } else {
+                        ComparisonOperator::Custom(name.clone())
+                    },
+                })
+                .collect();
             filters.fields.push(FieldFilter {
                 field: index,
-                operators: comparison.operators.clone(),
-                equality: field.equality,
+                operators,
             });
         }
         if field.orderable {
@@ -484,8 +710,13 @@ fn model_tables(model: &ModelView<'_>, limits: &Limits) -> ModelTables {
     }
     ModelTables {
         target: model.model.model.name.clone(),
-        data_connector: model.source.data_connector.name.clone(),
+        data_connector: data_connector.clone(),
         fields: FieldTable::new(&model.fields),
+        field_types: model
+            .fields
+            .iter()
+            .map(|field| ValueType::of(metadata, &field.definition.field_type, data_connector))
+            .collect(),
         filters,
         order_fields,
         limits: limits.clone(),
@@ -597,23 +828,50 @@ fn model_tool(
         keys.push(UniqueKey { args });
     }
 
+    let shape = fields_shape(&own.fields);
     ModelTool {
         tables: own.clone(),
         relationship_filters,
         flat_args,
         includes,
-        args: arg_table(&model.arguments),
+        args: arg_table(ctx.metadata, &model.arguments, &own.data_connector),
         keys,
+        default_rows: Arc::new(RootShape::Rows {
+            shape: shape.clone(),
+            cardinality: Cardinality::Many,
+        }),
+        default_row: Arc::new(RootShape::Rows {
+            shape,
+            cardinality: Cardinality::One,
+        }),
     }
 }
 
-fn arg_table(arguments: &[ArgumentView<'_>]) -> ArgTable {
+/// The output object of every visible field, in declared order: the key is
+/// the field name, which is also its alias in the `QueryRequest`, so the
+/// column the planner reads it into.
+pub(crate) fn fields_shape(fields: &FieldTable) -> OutputShape {
+    OutputShape::object(
+        fields
+            .0
+            .keys()
+            .map(|name| (name.to_string(), FieldSource::Column(name.as_str().into())))
+            .collect(),
+    )
+}
+
+fn arg_table(
+    metadata: &metadata_resolve::Metadata,
+    arguments: &[ArgumentView<'_>],
+    data_connector: &Qualified<DataConnectorName>,
+) -> ArgTable {
     ArgTable(
         arguments
             .iter()
             .map(|argument| Arg {
                 name: argument.name.clone(),
                 argument_type: argument.argument_type.clone(),
+                value_type: ValueType::of(metadata, argument.argument_type, data_connector),
                 description: argument.description.map(ToOwned::to_owned),
             })
             .collect(),
@@ -674,15 +932,15 @@ fn command_tool(ctx: &mut Ctx<'_>, function: &FunctionView<'_>) -> CommandTool {
             argument: "fields".to_owned(),
         });
     }
+    let data_connector = command
+        .source
+        .as_ref()
+        .map(|source| source.data_connector.name.clone())
+        .expect("a function view has a source");
     CommandTool {
         fields_argument: function.output_fields.is_some() && !clash,
         target: command.name.clone(),
-        data_connector: command
-            .source
-            .as_ref()
-            .map(|source| source.data_connector.name.clone())
-            .expect("a function view has a source"),
-        args: arg_table(&function.arguments),
+        args: arg_table(ctx.metadata, &function.arguments, &data_connector),
         output_fields: function.output_fields.as_deref().map(FieldTable::new),
     }
 }

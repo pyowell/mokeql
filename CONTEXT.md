@@ -50,6 +50,14 @@ The tools, resources and prompts one role may see, built once per metadata versi
 Every role's per-role catalog (`mcp::Catalog`), built once per metadata version beside the JSON:API catalog; a role the metadata does not know gets an empty one.
 _Avoid_: tool registry
 
+**Compiled tool**:
+A tool as `Catalog::new` builds it for one role: the tables (fields, operators, relationships, limits) its input schema is written from and its arguments are decoded with, in one pass from the argument bytes straight into a `QueryRequest` and an output shape ([ADR 0016](docs/adr/0016-crates-mcp-shape.md)).
+_Avoid_: tool handler, tool validator
+
+**Flat argument**:
+A top-level argument of `query_<model>` that filters one field by equality (`artist_id: 1`), generated for the fields of the model's unique identifiers and the source fields of its relationships; every other field is filtered through `where`.
+_Avoid_: shortcut filter
+
 **Context resource**:
 A `mokeql://` resource (schema, model card, glossary, AgentContext) an agent browses instead of loading it up front.
 
