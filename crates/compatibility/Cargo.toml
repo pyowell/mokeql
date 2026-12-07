@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: depends on mokeql-brand for the JSON Schema $id base
 [package]
 name = "compatibility"
 version.workspace = true
@@ -9,6 +10,7 @@ bench = false
 
 [dependencies]
 jsonpath = { path = "../utils/jsonpath" }
+mokeql-brand = { path = "../mokeql-brand" }
 open-dds = { path = "../open-dds" }
 opendds-derive = { path = "../utils/opendds-derive" }
 

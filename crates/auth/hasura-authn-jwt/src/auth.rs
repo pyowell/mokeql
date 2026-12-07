@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests select the role with x-mokeql-role
+// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace
 use axum::http::HeaderMap;
 use hasura_authn_core::{self as auth_base, Identity, Role, SESSION_VARIABLE_ROLE};
 use std::collections::{HashMap, HashSet};
@@ -152,7 +152,7 @@ mod tests {
                 "name": "John Doe",
                 "iat": 1693439022,
                 "exp": 1916239022,
-                "claims.jwt.hasura.io": {}
+                (mokeql_brand::JWT_DEFAULT_NAMESPACE): {}
             }
         );
         *claims_json

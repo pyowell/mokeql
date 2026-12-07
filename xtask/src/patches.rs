@@ -21,6 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod domain_names;
 mod old_session_variables;
 mod role_names;
 
@@ -82,6 +83,7 @@ const NO_NOTICE: &[(&[&str], &str)] = &[
     ),
     (role_names::FILES, role_names::REASON),
     (old_session_variables::FILES, old_session_variables::REASON),
+    (domain_names::FILES, domain_names::REASON),
 ];
 
 /// What `cargo xtask patches` does.

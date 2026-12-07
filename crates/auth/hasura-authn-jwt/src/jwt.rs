@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, from mokeql-brand
+// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ use url::Url;
 
 /// Name of the key, which is by default used to lookup the Hasura claims
 /// in the claims obtained after decoding the JWT.
-pub(crate) const DEFAULT_HASURA_CLAIMS_NAMESPACE: &str = "claims.jwt.hasura.io";
+pub(crate) const DEFAULT_HASURA_CLAIMS_NAMESPACE: &str = mokeql_brand::JWT_DEFAULT_NAMESPACE;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -840,6 +840,79 @@ mod tests {
         Ok(())
     }
 
+    /// The namespace upstream's tokens keep their claims under.
+    const UPSTREAM_NAMESPACE: &str = "claims.jwt.hasura.io";
+
+    /// A token whose role claims are the object at `namespace`, signed for
+    /// `JWTConfig::example()` (HS256, key `token`).
+    fn token_with_role_claims_at(namespace: &str) -> anyhow::Result<String> {
+        let claims: Claims = serde_json::from_value(json!({
+            "sub": "1234567890",
+            "iat": 1693439022,
+            "exp": 1916239022,
+            (namespace): {
+                "x-mokeql-default-role": "user",
+                "x-mokeql-allowed-roles": ["user"],
+            },
+        }))?;
+        Ok(encode(
+            &jwt::Header::default(),
+            &claims,
+            &EncodingKey::from_secret("token".as_ref()),
+        )?)
+    }
+
+    /// The default role the token authenticates with under `config`.
+    async fn default_role_with(config: &JWTConfig, token: String) -> Result<Role, Error> {
+        let claims = decode_and_parse_hasura_claims(
+            &reqwest::Client::new(),
+            config,
+            token,
+            AudienceValidationMode::Required,
+        )
+        .await?;
+        Ok(claims.default_role)
+    }
+
+    // The example config, the one the auth config JSON Schema documents, reads
+    // the claims from the default namespace. A token keeping its claims there
+    // authenticates with it; a token under upstream's namespace does not until
+    // the config's `claimsConfig.namespace.location` points at that namespace.
+    // The namespaces are spelled out, so a change clients would notice fails.
+    #[tokio::test]
+    async fn the_default_claims_namespace_is_mokeqls() -> anyhow::Result<()> {
+        let default_config = JWTConfig::example();
+        let mokeql_token = token_with_role_claims_at("claims.jwt.mokeql.example")?; // PLACEHOLDER: domain not chosen, see #33
+        assert_eq!(
+            default_role_with(&default_config, mokeql_token).await?,
+            Role::new("user")
+        );
+
+        let upstream_token = token_with_role_claims_at(UPSTREAM_NAMESPACE)?;
+        let error = default_role_with(&default_config, upstream_token.clone())
+            .await
+            .expect_err("a token under upstream's namespace needs it configured");
+        assert!(matches!(error, Error::Internal(_)), "{error:?}");
+        assert!(
+            error.to_string().ends_with(&format!(
+                " claims not found in the JWT at /{}",
+                mokeql_brand::JWT_DEFAULT_NAMESPACE
+            )),
+            "{error}"
+        );
+
+        let mut upstream_config = JWTConfig::example();
+        upstream_config.claims_config = JWTClaimsConfig::Namespace(JWTClaimsNamespace {
+            claims_format: JWTClaimsFormat::Json,
+            location: PointerBuf::from_tokens([UPSTREAM_NAMESPACE]),
+        });
+        assert_eq!(
+            default_role_with(&upstream_config, upstream_token).await?,
+            Role::new("user")
+        );
+        Ok(())
+    }
+
     fn get_claims(
         hasura_claims: &serde_json::Value,
         insert_hasura_claims_at: &str,
@@ -850,7 +923,7 @@ mod tests {
                 "name": "John Doe",
                 "iat": 1693439022,
                 "exp": 1916239022,
-                "claims.jwt.hasura.io": {}
+                (mokeql_brand::JWT_DEFAULT_NAMESPACE): {}
             }
         );
         *claims_json

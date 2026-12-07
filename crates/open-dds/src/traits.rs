@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand
 use indexmap::{IndexMap, IndexSet};
 use schemars::schema::{
     ArrayValidation, ObjectValidation, Schema, SchemaObject, SubschemaValidation,
@@ -232,9 +233,7 @@ pub fn gen_root_schema_for<T: OpenDd>(
                 // Downstream tooling doesn't handle $id without a title well and if a schema doesn't have a title,
                 // then it likely isn't significant enough to warrant an $id.
                 if metadata.id.is_none() && metadata.title.is_some() {
-                    metadata.id = Some(format!(
-                        "https://hasura.io/jsonschemas/metadata/{schema_name}"
-                    ));
+                    metadata.id = Some(mokeql_brand::schema_id(schema_name));
                 }
             }
         }
@@ -695,7 +694,7 @@ mod tests {
         let exp = serde_json::json!(
             {
                 "$schema": "http://json-schema.org/draft-07/schema#",
-                "$id": "https://hasura.io/jsonschemas/metadata/MyStruct",
+                "$id": mokeql_brand::schema_id("MyStruct"),
                 "title": "MyStruct",
                 "description": "Some struct with a struct and an int",
                 "type": "object",
@@ -720,7 +719,7 @@ mod tests {
                 "additionalProperties": false,
                 "definitions": {
                     "MyString": {
-                        "$id": "https://hasura.io/jsonschemas/metadata/MyString",
+                        "$id": mokeql_brand::schema_id("MyString"),
                         "title": "MyString",
                         "description": "Some struct with a string",
                         "examples": [
@@ -787,12 +786,12 @@ mod tests {
         let exp = serde_json::json!(
             {
                 "$schema": "http://json-schema.org/draft-07/schema#",
-                "$id": "https://hasura.io/jsonschemas/metadata/Animal",
+                "$id": mokeql_brand::schema_id("Animal"),
                 "title": "Animal",
                 "description": "The name of some kind of animal.",
                 "oneOf": [
                     {
-                        "$id": "https://hasura.io/jsonschemas/metadata/Dog",
+                        "$id": mokeql_brand::schema_id("Dog"),
                         "title": "Dog",
                         "type": "object",
                         "required": [
@@ -813,7 +812,7 @@ mod tests {
                         "additionalProperties": false
                     },
                     {
-                        "$id": "https://hasura.io/jsonschemas/metadata/Cat",
+                        "$id": mokeql_brand::schema_id("Cat"),
                         "title": "Cat",
                         "type": "object",
                         "required": [
@@ -1009,7 +1008,7 @@ mod tests {
         let exp = serde_json::json!(
             {
                 "$schema": "http://json-schema.org/draft-07/schema#",
-                "$id": "https://hasura.io/jsonschemas/metadata/ExternallyTaggedEnum",
+                "$id": mokeql_brand::schema_id("ExternallyTaggedEnum"),
                 "title": "ExternallyTaggedEnum",
                 "description": "An externally tagged enum",
                 "oneOf": [
@@ -1044,7 +1043,7 @@ mod tests {
                 ],
                 "definitions": {
                     "VariantOneStruct": {
-                        "$id": "https://hasura.io/jsonschemas/metadata/VariantOneStruct",
+                        "$id": mokeql_brand::schema_id("VariantOneStruct"),
                         "title": "VariantOneStruct",
                         "type": "object",
                         "required": [
@@ -1063,7 +1062,7 @@ mod tests {
                         "additionalProperties": false
                     },
                     "VariantTwoStruct": {
-                        "$id": "https://hasura.io/jsonschemas/metadata/VariantTwoStruct",
+                        "$id": mokeql_brand::schema_id("VariantTwoStruct"),
                         "title": "VariantTwoStruct",
                         "type": "object",
                         "required": [
@@ -1195,12 +1194,12 @@ mod tests {
         let exp = serde_json::json!(
             {
                 "$schema": "http://json-schema.org/draft-07/schema#",
-                "$id": "https://hasura.io/jsonschemas/metadata/InternallyTaggedEnum",
+                "$id": mokeql_brand::schema_id("InternallyTaggedEnum"),
                 "title": "InternallyTaggedEnum",
                 "description": "An internally tagged enum",
                 "oneOf": [
                     {
-                        "$id": "https://hasura.io/jsonschemas/metadata/VariantOneStruct",
+                        "$id": mokeql_brand::schema_id("VariantOneStruct"),
                         "title": "VariantOneStruct",
                         "type": "object",
                         "required": [
@@ -1226,7 +1225,7 @@ mod tests {
                         "additionalProperties": false
                     },
                     {
-                        "$id": "https://hasura.io/jsonschemas/metadata/VariantTwoStruct",
+                        "$id": mokeql_brand::schema_id("VariantTwoStruct"),
                         "title": "VariantTwoStruct",
                         "type": "object",
                         "required": [

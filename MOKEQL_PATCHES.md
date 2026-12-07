@@ -20,9 +20,13 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
 | `crates/auth/hasura-authn-core/src/lib.rs` | tests expect the role under x-mokeql-role |
 | `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names |
-| `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role |
-| `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, from mokeql-brand |
+| `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace |
+| `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand |
 | `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role |
+| `crates/auth/hasura-authn/Cargo.toml` | depends on mokeql-brand for the default JWT claims namespace |
+| `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand |
+| `crates/compatibility/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
+| `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql |
 | `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
@@ -40,7 +44,13 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/metadata-resolve/src/stages/mod.rs` | warns when permissions read a session variable with the old upstream prefix (old_session_variables) |
 | `crates/metadata-resolve/src/types/warning.rs` | adds the warning for permissions that read a session variable with the old upstream prefix |
 | `crates/open-dds/Cargo.toml` | depends on mokeql-brand for the role session variable name |
+| `crates/open-dds/src/flags.rs` | JSON Schema $id URLs use the base from mokeql-brand |
+| `crates/open-dds/src/lib.rs` | JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other |
+| `crates/open-dds/src/permissions.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/open-dds/src/session_variables.rs` | the role session variable is x-mokeql-role, from mokeql-brand |
+| `crates/open-dds/src/traits.rs` | JSON Schema $id URLs use the base from mokeql-brand |
+| `crates/utils/opendds-derive/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
+| `crates/utils/opendds-derive/src/container.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard |
 | `crates/utils/tracing-util/src/tracer.rs` | skips attribute formatting on unsampled spans and adds SpanGuard for the response write |
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build; cooks the engine binary under its name, mokeql |
@@ -300,3 +310,5 @@ They may differ from upstream without a notice; the rule is `NO_NOTICE` in `xtas
 | `crates/metadata-resolve/tests/passing/model_permissions/predicate_args_can_be_preset/resolved.snap` | Session variables read by permissions renamed to x-mokeql-* (#15), which the new metadata build warning asks for: a JSON fixture or generated test output, which cannot hold a comment. |
 | `crates/metadata-resolve/tests/passing/type_permissions/v2/rules_based/metadata.json` | Session variables read by permissions renamed to x-mokeql-* (#15), which the new metadata build warning asks for: a JSON fixture or generated test output, which cannot hold a comment. |
 | `crates/metadata-resolve/tests/passing/type_permissions/v2/rules_based/resolved.snap` | Session variables read by permissions renamed to x-mokeql-* (#15), which the new metadata build warning asks for: a JSON fixture or generated test output, which cannot hold a comment. |
+| `crates/open-dds/metadata.jsonschema` | JSON Schema $id URLs moved to MokeQL's domain (#17): a generated test output, which cannot hold a comment. |
+| `crates/query-usage-analytics/query_usage_analytics.jsonschema` | JSON Schema $id URLs moved to MokeQL's domain (#17): a generated test output, which cannot hold a comment. |

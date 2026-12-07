@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other
 extern crate self as open_dds;
 
 use std::borrow::Cow;
@@ -59,7 +60,7 @@ impl traits::OpenDd for EnvironmentValue {
         if let SchemaObjectVariant(o) = &mut s
             && let Some(m) = &mut o.metadata
         {
-            m.id = Some("https://hasura.io/jsonschemas/EnvironmentValue".into());
+            m.id = Some(mokeql_brand::ENVIRONMENT_VALUE_SCHEMA_ID.into());
         }
         s
     }
@@ -355,6 +356,50 @@ pub mod tests {
             serde_json::to_string_pretty(&schema).unwrap()
         )
         .unwrap();
+    }
+
+    /// Every `$id` in the metadata JSON Schema is a MokeQL URL: under
+    /// `SCHEMA_ID_BASE`, or `EnvironmentValue`'s own (#17).
+    #[test]
+    fn metadata_schema_ids_are_mokeql_urls() {
+        fn collect_ids<'a>(value: &'a serde_json::Value, ids: &mut Vec<&'a str>) {
+            match value {
+                serde_json::Value::Object(object) => {
+                    for (key, value) in object {
+                        if let ("$id", serde_json::Value::String(id)) = (key.as_str(), value) {
+                            ids.push(id);
+                        } else {
+                            collect_ids(value, ids);
+                        }
+                    }
+                }
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        collect_ids(value, ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let schema = gen_root_schema_for::<super::Metadata>(
+            &mut schemars::r#gen::SchemaGenerator::default(),
+        );
+        let schema = serde_json::to_value(&schema).unwrap();
+        let mut ids = Vec::new();
+        collect_ids(&schema, &mut ids);
+
+        // The schema has 233 titled definitions, each with an `$id`; far fewer
+        // would mean the walk above missed them, and the loop proved nothing.
+        assert!(ids.len() > 200, "only {} $ids", ids.len());
+        assert!(ids.contains(&mokeql_brand::ENVIRONMENT_VALUE_SCHEMA_ID));
+        for id in ids {
+            assert!(
+                id.starts_with(mokeql_brand::SCHEMA_ID_BASE)
+                    || id == mokeql_brand::ENVIRONMENT_VALUE_SCHEMA_ID,
+                "{id}"
+            );
+        }
     }
 
     #[test]

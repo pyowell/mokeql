@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: depends on mokeql-brand for the JSON Schema $id base
 [package]
 name = "opendds-derive"
 version.workspace = true
@@ -8,6 +9,8 @@ proc-macro = true
 bench = false
 
 [dependencies]
+mokeql-brand = { path = "../../mokeql-brand" }
+
 convert_case = { workspace = true }
 darling = { workspace = true }
 proc-macro2 = { workspace = true }

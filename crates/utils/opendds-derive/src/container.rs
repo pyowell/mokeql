@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand
 #![allow(clippy::needless_continue)]
 /// There are a lot of `continue` statements in `darling` proc macros
 /// so suppress the warning for the whole file.
@@ -166,7 +167,7 @@ impl<'a> Container<'a> {
             .id
             .or_else(|| json_schema_opts.rename.clone())
             .unwrap_or_else(|| input.ident.to_string());
-        let schema_id = format!("https://hasura.io/jsonschemas/metadata/{id}");
+        let schema_id = mokeql_brand::schema_id(&id);
         let schema_name = json_schema_opts
             .rename
             .unwrap_or_else(|| invalid_name_character.replace_all(&id, "_").to_string());

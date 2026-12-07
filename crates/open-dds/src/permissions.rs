@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand
 use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::Error};
@@ -1100,7 +1101,7 @@ impl traits::OpenDd for ValueExpression {
         if let schemars::schema::Schema::Object(o) = &mut s
             && let Some(m) = &mut o.metadata
         {
-            m.id = Some("https://hasura.io/jsonschemas/metadata/ValueExpression".into());
+            m.id = Some(mokeql_brand::schema_id("ValueExpression"));
         }
         s
     }
@@ -1140,7 +1141,7 @@ impl traits::OpenDd for ValueExpressionOrPredicate {
         if let schemars::schema::Schema::Object(o) = &mut s
             && let Some(m) = &mut o.metadata
         {
-            m.id = Some("https://hasura.io/jsonschemas/metadata/ValueExpressionOrPredicate".into());
+            m.id = Some(mokeql_brand::schema_id("ValueExpressionOrPredicate"));
         }
         s
     }
