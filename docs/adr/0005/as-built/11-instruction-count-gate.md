@@ -11,7 +11,7 @@ Every pull request whose diff touches `crates/`, `xtask/`, `.cargo/`, the Cargo 
 3. Every `iai_*` bench target on the merge base, saved as the iai-callgrind baseline `merge_base`; then on the head with `--baseline=merge_base --callgrind-limits=ir=3%`.
 4. The gate fails when a benchmark's instruction count (callgrind's `Ir`) grows by more than 3%. iai-callgrind exits with 3 on a regression and cargo passes that code on (only without `--no-fail-fast`), so a regression and a crashed benchmark are reported apart.
 
-**Decision (technical, an agent's, Paul can overrule):** the spec says "Every PR"; the gate runs on every pull request whose diff could move an instruction count, and is skipped for the rest (docs only, say), which would pass anyway. This follows "PR checks judge the diff" and saves about four minutes of a boat runner per docs-only pull request. Dropping the `if:` from the step in `checks.yml` makes it run on every pull request.
+**Decision (Paul's, Dec 6, 2026, [#63](https://github.com/pyowell/mokeql/issues/63); first made here as an agent's technical decision):** the spec said "Every PR" and now says the same as this note; the gate runs on every pull request whose diff could move an instruction count, and is skipped for the rest (docs only, say), which would pass anyway. This follows "PR checks judge the diff" and saves about four minutes of a boat runner per docs-only pull request. Dropping the `if:` from the step in `checks.yml` makes it run on every pull request.
 
 It judges the diff only: both sides are measured in the same job on the same machine; no numbers are stored between runs. It needs the git history, so it runs in CI, not through `.github/boat/run`. The pre-push command stays `cargo xtask pr`.
 
