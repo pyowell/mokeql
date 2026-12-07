@@ -1,0 +1,119 @@
+---
+source: crates/mcp/tests/tool_catalog.rs
+expression: aggregate
+---
+{
+  "name": "aggregate_invoice",
+  "title": "Aggregate Invoice",
+  "description": "Aggregates of Invoice rows, optionally grouped.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "aggregates": {
+        "type": "array",
+        "items": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "function": {
+                  "const": "count"
+                }
+              },
+              "required": [
+                "function"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "function": {
+                  "enum": [
+                    "_min",
+                    "_max",
+                    "count_distinct"
+                  ]
+                },
+                "field": {
+                  "enum": [
+                    "BillingAddress",
+                    "BillingCity",
+                    "BillingCountry",
+                    "BillingPostalCode",
+                    "BillingState",
+                    "InvoiceDate"
+                  ]
+                }
+              },
+              "required": [
+                "function",
+                "field"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "function": {
+                  "enum": [
+                    "_sum",
+                    "_min",
+                    "_max",
+                    "_stddev",
+                    "count_distinct"
+                  ]
+                },
+                "field": {
+                  "enum": [
+                    "CustomerId",
+                    "InvoiceId",
+                    "Total"
+                  ]
+                }
+              },
+              "required": [
+                "function",
+                "field"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "description": "Aggregates to compute (default: count)."
+      },
+      "group_by": {
+        "type": "array",
+        "items": {
+          "enum": [
+            "BillingAddress",
+            "BillingCity",
+            "BillingCountry",
+            "BillingPostalCode",
+            "BillingState",
+            "CustomerId",
+            "InvoiceDate",
+            "InvoiceId",
+            "Total"
+          ]
+        },
+        "description": "Fields to group by."
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1000,
+        "default": 50
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+  }
+}

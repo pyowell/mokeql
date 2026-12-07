@@ -1,0 +1,5 @@
+---
+source: crates/mcp/tests/tool_catalog.rs
+expression: "built.warnings.iter().map(ToString::to_string).collect::<Vec<_>>()"
+---
+[]

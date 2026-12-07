@@ -1,0 +1,100 @@
+---
+source: crates/mcp/tests/tool_catalog.rs
+expression: sizes(&built).await
+---
+[
+  {
+    "role": "admin",
+    "tools": 41,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 53563,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 1306,
+    "names": [
+      "query_articles_remote",
+      "get_articles_remote_by_article_id",
+      "query_articles",
+      "get_articles_by_article_id",
+      "query_authors",
+      "get_authors_by_author_id",
+      "query_album",
+      "get_album_by_album_id",
+      "query_artist",
+      "get_artist_by_artist_id",
+      "query_customer",
+      "get_customer_by_customer_id",
+      "query_genre",
+      "get_genre_by_genre_id",
+      "query_invoice",
+      "get_invoice_by_invoice_id",
+      "query_invoice_line",
+      "get_invoice_line_by_invoice_line_id",
+      "query_media_type",
+      "get_media_type_by_media_type_id",
+      "query_playlist",
+      "get_playlist_by_playlist_id",
+      "query_playlist_track",
+      "get_playlist_track_by_playlist_id_and_track_id",
+      "query_track",
+      "get_track_by_track_id",
+      "query_spatial_ref_sys",
+      "get_spatial_ref_sys_by_srid",
+      "query_topology_layer",
+      "get_topology_layer_by_layer_id_and_topology_id",
+      "get_topology_layer_by_feature_column_and_schema_name_and_table_name",
+      "query_topology_topology",
+      "get_topology_topology_by_name",
+      "get_topology_topology_by_id",
+      "query_institutions",
+      "query_actors",
+      "get_article_by_id",
+      "get_author_by_id",
+      "get_latest_article",
+      "get_latest_article_id",
+      "get_movie_by_id"
+    ]
+  },
+  {
+    "role": "user_1",
+    "tools": 10,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 7942,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 794,
+    "names": [
+      "query_articles_remote",
+      "get_articles_remote_by_article_id",
+      "query_articles",
+      "get_articles_by_article_id",
+      "query_album",
+      "get_album_by_album_id",
+      "query_actors",
+      "get_article_by_id",
+      "get_author_by_id",
+      "get_movie_by_id"
+    ]
+  },
+  {
+    "role": "user_2",
+    "tools": 4,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 3751,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 937,
+    "names": [
+      "query_articles_remote",
+      "get_articles_remote_by_article_id",
+      "query_articles",
+      "get_articles_by_article_id"
+    ]
+  }
+]

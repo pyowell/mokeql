@@ -217,11 +217,12 @@ async fn the_request_id_is_copied_verbatim() {
 }
 
 #[tokio::test]
-async fn the_lists_are_empty_complete_and_private() {
-    for (method, items) in [
-        ("tools/list", "tools"),
-        ("resources/list", "resources"),
-        ("resources/templates/list", "resourceTemplates"),
+async fn the_lists_are_complete_and_private() {
+    // `admin` has per-model tools (#96); resources arrive with #101.
+    for (method, items, empty) in [
+        ("tools/list", "tools", false),
+        ("resources/list", "resources", true),
+        ("resources/templates/list", "resourceTemplates", true),
     ] {
         let reply = post_json(method, &request(method)).await;
         assert_eq!(reply.status, StatusCode::OK, "{method}");
@@ -229,14 +230,16 @@ async fn the_lists_are_empty_complete_and_private() {
         assert!(reply.headers.contains_key("etag"), "{method}");
         let result = &reply.json()["result"];
         assert_cacheable_result(result, 60_000);
-        assert_eq!(result[items], json!([]), "{method}: {result}");
+        let list = result[items].as_array().expect("a list");
+        assert_eq!(list.is_empty(), empty, "{method}: {result}");
     }
 }
 
 #[tokio::test]
 async fn every_role_of_the_metadata_gets_its_catalog() {
-    // The prebuilt bytes are per role; every role of the metadata gets the same
-    // empty lists today.
+    // The prebuilt bytes are per role: each role of the metadata lists the
+    // tools of what it sees, and no two of these roles see the same.
+    let mut lists = Vec::new();
     for role in ["admin", "user_1", "user_2"] {
         let reply = send(
             &fixture().catalog,
@@ -246,8 +249,11 @@ async fn every_role_of_the_metadata_gets_its_catalog() {
         )
         .await;
         assert_eq!(reply.status, StatusCode::OK, "{role}");
-        assert_eq!(reply.json()["result"]["tools"], json!([]), "{role}");
+        let tools = reply.json()["result"]["tools"].clone();
+        assert!(!tools.as_array().expect("a list").is_empty(), "{role}");
+        lists.push(tools);
     }
+    assert!(lists[0] != lists[1] && lists[1] != lists[2] && lists[0] != lists[2]);
 }
 
 #[tokio::test]

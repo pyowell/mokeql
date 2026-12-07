@@ -18,7 +18,7 @@ use crate::catalog::{Catalog, Prebuilt, RoleCatalog};
 use crate::jsonrpc::{
     Envelope, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
     PARSE_ERROR, PROTOCOL_VERSION, Params, RpcError, SUPPORTED_VERSIONS,
-    UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_object, is_valid_id, result_bytes,
+    UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_object, is_valid_id, result_head,
 };
 
 static MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
@@ -60,11 +60,7 @@ pub async fn handle(
         }
         Ok(Incoming::Request(request)) => {
             match dispatch(catalog.role(&session.role), engine, session, &request) {
-                Reply::Result(prebuilt) => json_response(
-                    StatusCode::OK,
-                    result_bytes(request.id, &prebuilt.body),
-                    Some(&prebuilt.etag),
-                ),
+                Reply::Result(prebuilt) => prebuilt_response(request.id, prebuilt),
                 Reply::Error(error) => {
                     // The one JSON-RPC error whose HTTP status 2026-07-28 pins; the
                     // others from dispatch (unknown tool or resource, a cursor) are
@@ -303,8 +299,14 @@ pub(crate) fn dispatch<'c>(
         "tools/list" => list(&catalog.tools_list),
         "resources/list" => list(&catalog.resources_list),
         "resources/templates/list" => list(&catalog.resource_templates),
-        // No tool and no resource is listed yet (#96 to #102).
-        "tools/call" => Reply::Error(RpcError::new(INVALID_PARAMS, "Unknown tool")),
+        // Listed tools are decoded and called from #97 and #98.
+        "tools/call" => Reply::Error(RpcError::new(
+            INVALID_PARAMS,
+            match request.params.name.as_deref() {
+                Some(name) if catalog.tools.contains_key(name) => "Tool calls are not served yet",
+                _ => "Unknown tool",
+            },
+        )),
         "resources/read" => Reply::Error(RpcError::new(INVALID_PARAMS, "Resource not found")),
         // `initialize`, `ping` and `subscriptions/listen` among them.
         _ => Reply::Error(
@@ -364,4 +366,70 @@ fn json_response(status: StatusCode, body: Vec<u8>, etag: Option<&HeaderValue>) 
         headers.insert(ETAG, etag.clone());
     }
     response
+}
+
+/// A prebuilt result in its reply: `200`, with the prebuilt body's `ETag`.
+fn prebuilt_response(id: &RawValue, prebuilt: &Prebuilt) -> Response {
+    let reply = PrebuiltReply::new(result_head(id), prebuilt.body.clone());
+    let length = reply.remaining;
+    let mut response = Response::new(Body::new(reply));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    headers.insert(ETAG, prebuilt.etag.clone());
+    response
+}
+
+/// A reply around a prebuilt result, sent as three chunks: the envelope up to
+/// `"result":`, the prebuilt body (a reference count, never a copy, so the cost
+/// of a reply does not grow with the list) and the closing `}`. Its size is
+/// exact, so `Content-Length` is known.
+struct PrebuiltReply {
+    chunks: [Option<Bytes>; 3],
+    next: usize,
+    remaining: u64,
+}
+
+impl PrebuiltReply {
+    fn new(head: Vec<u8>, body: Bytes) -> Self {
+        let remaining = (head.len() + body.len() + 1) as u64;
+        Self {
+            chunks: [
+                Some(Bytes::from(head)),
+                Some(body),
+                Some(Bytes::from_static(b"}")),
+            ],
+            next: 0,
+            remaining,
+        }
+    }
+}
+
+impl http_body::Body for PrebuiltReply {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        let this = &mut *self;
+        while this.next < this.chunks.len() {
+            let chunk = this.chunks[this.next].take();
+            this.next += 1;
+            if let Some(chunk) = chunk.filter(|chunk| !chunk.is_empty()) {
+                this.remaining -= chunk.len() as u64;
+                return std::task::Poll::Ready(Some(Ok(http_body::Frame::data(chunk))));
+            }
+        }
+        std::task::Poll::Ready(None)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.remaining == 0
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::SizeHint::with_exact(self.remaining)
+    }
 }

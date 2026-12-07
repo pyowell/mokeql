@@ -143,16 +143,14 @@ const RESULT_KEY: &[u8] = br#","result":"#;
 const ERROR_KEY: &[u8] = br#","error":"#;
 const NULL: &[u8] = b"null";
 
-/// `{"jsonrpc":"2.0","id":<id>,"result":<result>}` in one buffer of exactly its size.
-pub(crate) fn result_bytes(id: &RawValue, result: &[u8]) -> Vec<u8> {
+/// `{"jsonrpc":"2.0","id":<id>,"result":`, in one buffer of exactly its size: the
+/// head of a reply whose result and closing `}` follow as their own chunks.
+pub(crate) fn result_head(id: &RawValue) -> Vec<u8> {
     let id = id.get().as_bytes();
-    let mut out =
-        Vec::with_capacity(RESPONSE_PREFIX.len() + id.len() + RESULT_KEY.len() + result.len() + 1);
+    let mut out = Vec::with_capacity(RESPONSE_PREFIX.len() + id.len() + RESULT_KEY.len());
     out.extend_from_slice(RESPONSE_PREFIX);
     out.extend_from_slice(id);
     out.extend_from_slice(RESULT_KEY);
-    out.extend_from_slice(result);
-    out.push(b'}');
     out
 }
 
