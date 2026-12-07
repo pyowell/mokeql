@@ -32,6 +32,18 @@
 //! the history of both revisions, so it runs in CI, not through
 //! `.github/boat/run` (which sends no history).
 //!
+//! `cargo xtask bench [workload] [--repeat N]` runs the client-side latency
+//! harness (`crates/latency-harness`): it builds the engine, the custom
+//! connector and the harness in release mode, then `latency-harness bench`
+//! starts the workload's containers, connectors and engine, runs each profile
+//! N times back to back (2 unless given), and writes the JSON report to
+//! `target/bench/<workload>.json` and stdout. It needs Linux, Docker and
+//! `taskset`, so it runs on boat:
+//!
+//! ```text
+//! .github/boat/run cargo xtask bench
+//! ```
+//!
 //! With `CI` set (boat's `run` and every workflow set it), builds use no
 //! incremental state and line tables only for debuginfo, which a throwaway
 //! machine never reuses and which saves disk and time.
@@ -63,7 +75,14 @@ tasks:
                           the instruction-count gate: runs the iai_* benches on the
                           merge base of <base> and <head> (default HEAD), then on
                           <head>, and fails on a regression over 3% (Linux, valgrind,
-                          iai-callgrind-runner: .github/boat/setup --bench)";
+                          iai-callgrind-runner: .github/boat/setup --bench)
+  bench [workload] [--repeat N]
+                          the latency harness on a workload (default
+                          crates/latency-harness/workloads/smoke.json, N = 2): starts
+                          its stack, writes target/bench/<workload>.json
+                          (.github/boat/run cargo xtask bench)";
+
+const SMOKE_WORKLOAD: &str = "crates/latency-harness/workloads/smoke.json";
 
 /// The tests that need the Docker services `just start-docker-test-deps`
 /// starts (NDC connectors, Postgres, the auth webhook, plugins), as nextest
@@ -95,6 +114,7 @@ fn main() -> ExitCode {
         Some("patches") if rest.is_empty() => patches::run(patches::Mode::Write),
         Some("patches") if rest == ["--check"] => patches::run(patches::Mode::Check),
         Some("bench-gate") => bench_gate(&rest),
+        Some("bench") => bench(&rest),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -458,6 +478,64 @@ fn git(args: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
+}
+
+fn bench(args: &[String]) -> Result<(), String> {
+    let start = Instant::now();
+    let mut workload: Option<&str> = None;
+    let mut repeat = "2";
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--repeat" => {
+                repeat = args
+                    .next()
+                    .map(String::as_str)
+                    .ok_or_else(|| format!("--repeat needs a number\n{USAGE}"))?;
+            }
+            path if workload.is_none() && !path.starts_with('-') => workload = Some(path),
+            other => return Err(format!("bench: unexpected argument {other}\n{USAGE}")),
+        }
+    }
+    let workload = workload.unwrap_or(SMOKE_WORKLOAD);
+    let name = Path::new(workload)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("bench: {workload} is not a file name"))?;
+    let out = format!("target/bench/{name}.json");
+    run(
+        "cargo",
+        &[
+            "build",
+            "--release",
+            "--locked",
+            "--bin",
+            "engine",
+            "--bin",
+            "custom-connector",
+            "--bin",
+            "latency-harness",
+        ],
+    )?;
+    run(
+        "target/release/latency-harness",
+        &[
+            "bench",
+            "--workload",
+            workload,
+            "--bin-dir",
+            "target/release",
+            "--out",
+            &out,
+            "--repeat",
+            repeat,
+        ],
+    )?;
+    eprintln!(
+        "xtask: cargo xtask bench finished in {}; the report is {out}",
+        minutes(start.elapsed().as_secs())
+    );
+    Ok(())
 }
 
 /// Runs one command, printing it and how long it took.

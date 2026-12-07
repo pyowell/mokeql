@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the xtask crate to the workspace and pins iai-callgrind for the instruction-count gate
+# MokeQL modified this upstream file: adds the xtask and latency-harness crates to the workspace and pins iai-callgrind for the instruction-count gate
 [workspace]
 resolver = "2"
 
@@ -15,6 +15,7 @@ members = [
   "crates/execute",
   "crates/graphql/*",
   "crates/jsonapi",
+  "crates/latency-harness",
   "crates/metadata-resolve",
   "crates/metadata-schema-generator",
   "crates/open-dds",

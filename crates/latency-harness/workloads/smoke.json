@@ -1,0 +1,49 @@
+{
+  "name": "smoke",
+  "description": "A smoke test of the harness, not the baseline: GraphQL against ndc-postgres (on the database of docker-compose.yaml, which holds Chinook and the engine's test tables; these queries read the author test table) and the custom connector, with a remote join between them. Metadata from the engine's test fixture remote_relationships/remote_in_local/local_array_remote_object/custom_ndc_and_pg_ndc; noAuth, role admin.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "postgres_authors",
+      "query": "query PostgresAuthors { AuthorMany { author_id first_name last_name } }"
+    },
+    {
+      "name": "custom_movies",
+      "query": "query CustomMovies { MovieMany { title rating } }"
+    },
+    {
+      "name": "remote_join",
+      "query": "query RemoteJoin { MovieMany { title rating Actors { name favourite_author_id FavouriteAuthor { author_id first_name last_name } } } }"
+    }
+  ],
+  "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core", "concurrency": 8, "engine_cores": "one" },
+    { "name": "all-cores", "concurrency": 8, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "processes": [
+      {
+        "name": "custom-connector",
+        "program": "custom-connector",
+        "env": { "ENABLE_RELATIONSHIP_SUPPORT": "1", "RUST_LOG": "warn" },
+        "ready": "http://localhost:8102/healthz"
+      }
+    ],
+    "engine": {
+      "metadata": [
+        "crates/engine/tests/execute/remote_relationships/remote_in_local/local_array_remote_object/custom_ndc_and_pg_ndc/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json",
+        "crates/engine/tests/execute/common_metadata/custom_connector_v02_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000
+    }
+  }
+}

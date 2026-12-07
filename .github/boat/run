@@ -87,6 +87,18 @@ boat push "$id" "$root" --to /home/user/push >/dev/null
 # 5. On the sandbox: wait for a snapshot restore, check the disk, set up the
 #    tools, then run the command in a git repo (the engine's build script and
 #    some checks read it) with CI=true.
+#    The sandbox gets the files without their history, so the commits they
+#    are from go along as variables, for reports that record them (the
+#    latency harness, crates/latency-harness): HEAD, whether the worktree
+#    has changes on top, and the newest upstream commit (the newest with a
+#    `V3_GIT_ORIGIN_REV_ID:` trailer, as every commit of the upstream split
+#    has) with that trailer's value.
+commit="$(git rev-parse HEAD)"
+dirty=false
+[ -z "$(git status --porcelain)" ] || dirty=true
+upstream="$(git log -1 --format=%H --grep="^V3_GIT_ORIGIN_REV_ID:" HEAD)"
+origin_rev="$(git log -1 --format=%B --grep="^V3_GIT_ORIGIN_REV_ID:" HEAD | sed -n 's/^V3_GIT_ORIGIN_REV_ID: *//p' | tail -n 1)"
+stamp="$(printf "MOKEQL_GIT_COMMIT=%q MOKEQL_GIT_DIRTY=%q MOKEQL_UPSTREAM_COMMIT=%q MOKEQL_UPSTREAM_ORIGIN_REV_ID=%q MOKEQL_BOAT_TYPE=%q" "$commit" "$dirty" "$upstream" "$origin_rev" "${BOAT_TYPE:-large}")"
 quoted="$(printf '%q ' "$@")"
 wait_for_restore="$(sed '1d' "$script_dir/wait-for-restore")"
 setup="${BOAT_SETUP:-1}"
@@ -104,7 +116,7 @@ rsync -a --checksum --no-times --delete --exclude /.git/ --exclude /target/ /hom
 cd /home/user/work
 [ -d .git ] || git init -q
 git add -A >/dev/null && git -c user.name=boat -c user.email=boat@localhost commit -qm worktree --allow-empty --no-verify
-export CI=true CARGO_TERM_COLOR=always
+export CI=true CARGO_TERM_COLOR=always $stamp
 export PATH=\"\$HOME/.local/bin:\$HOME/.cargo/bin:\$PATH\"
 [ '$setup' = 0 ] || .github/boat/setup
 set +e
