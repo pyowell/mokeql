@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: names the normalize span after its stage of the latency budget
 use std::collections::BTreeMap;
 
 use super::types::{GraphQlParseError, GraphQlValidationError};
@@ -44,7 +45,7 @@ pub fn normalize_request<'s>(
     let tracer = tracing_util::global_tracer();
     let normalized_request = tracer
         .in_span(
-            "validate",
+            "normalize",
             "Normalize the parsed GraphQL query",
             SpanVisibility::Internal,
             || {

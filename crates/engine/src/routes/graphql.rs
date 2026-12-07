@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: serializes the GraphQL response in its own span of the latency budget
 use std::sync::Arc;
 
 use axum::{
@@ -10,7 +11,7 @@ use futures_util::FutureExt;
 use crate::EngineState;
 use hasura_authn_core::Session;
 use lang_graphql as gql;
-use tracing_util::{SpanVisibility, set_status_on_current_span};
+use tracing_util::{SpanVisibility, Successful, set_status_on_current_span};
 
 #[allow(clippy::print_stdout)]
 pub async fn handle_request(
@@ -18,7 +19,7 @@ pub async fn handle_request(
     State(state): State<EngineState>,
     Extension(session): Extension<Session>,
     Json(request): Json<gql::http::RawRequest>,
-) -> gql::http::Response {
+) -> axum::response::Response {
     let tracer = tracing_util::global_tracer();
     let response = tracer
         .in_span_async(
@@ -54,7 +55,15 @@ pub async fn handle_request(
     // The only way to determine the error is to inspect the status code from the `Response` struct.
     // In `/graphql` API, all responses are sent with `200` OK including errors, which leaves no way to deduce errors in the tracing middleware.
     set_status_on_current_span(&response);
-    response.inner()
+    let response = response.inner();
+    tracer
+        .in_span(
+            "serialize_response",
+            "Serialize the GraphQL response",
+            SpanVisibility::Internal,
+            || Successful::new(response.into_response()),
+        )
+        .into_inner()
 }
 
 pub async fn handle_explain_request(

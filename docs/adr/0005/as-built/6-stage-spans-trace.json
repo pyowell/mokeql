@@ -1,0 +1,1007 @@
+{
+  "data": [
+    {
+      "traceID": "d11972f2186c3463eb934432fd4907c9",
+      "spans": [
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "b3cf7b2ef26133a1",
+          "operationName": "generate_ir",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "10a4ec82a3df6f3e"
+            }
+          ],
+          "startTime": 1796603323137338,
+          "duration": 20,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Generate IR for the request"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "9e9a1d639fe8fd10",
+          "operationName": "build_ndc_request",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "3b3fb20c51b8a6e8"
+            }
+          ],
+          "startTime": 1796603323137520,
+          "duration": 20,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Build the NDC request"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "10b7c50b37f389bb",
+          "operationName": "construct_request",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "d2a9ee40a78c9720"
+            }
+          ],
+          "startTime": 1796603323137558,
+          "duration": 19,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Construct request"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "9b07ec02625cd238",
+          "operationName": "read_response_body",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "d2a9ee40a78c9720"
+            }
+          ],
+          "startTime": 1796603323138407,
+          "duration": 105,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Read the response body"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "d2a9ee40a78c9720",
+          "operationName": "query_post",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "18b1cfe60e5785cf"
+            }
+          ],
+          "startTime": 1796603323137552,
+          "duration": 993,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Post request for query"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "6f710d6dcae7fdc4",
+          "operationName": "collect_arguments",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "3b3fb20c51b8a6e8"
+            }
+          ],
+          "startTime": 1796603323138559,
+          "duration": 1,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Collect arguments for join"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "44916afa5381aee0",
+          "operationName": "process_response",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "3b3fb20c51b8a6e8"
+            }
+          ],
+          "startTime": 1796603323138566,
+          "duration": 35,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Process response"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "3b3fb20c51b8a6e8",
+          "operationName": "execute_query_field_plan",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "8bd56f4d213c5bdc"
+            }
+          ],
+          "startTime": 1796603323137498,
+          "duration": 1108,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "MovieMany field planning"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "10a4ec82a3df6f3e",
+          "operationName": "execute_query",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "9efa7869049b256d"
+            }
+          ],
+          "startTime": 1796603323137242,
+          "duration": 1388,
+          "tags": [
+            {
+              "key": "session.role",
+              "type": "string",
+              "value": "admin"
+            },
+            {
+              "key": "request.graphql_query",
+              "type": "string",
+              "value": "query StageSpans { MovieMany { title rating Actors { name } } }"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Execute query request"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "57183fad118ba2ac",
+          "operationName": "write_response",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "fff2e5b5cd49110e"
+            }
+          ],
+          "startTime": 1796603323138680,
+          "duration": 22,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Write the response body"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "4a8c5ae8fe38b48a",
+          "operationName": "authentication_middleware",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "fff2e5b5cd49110e"
+            }
+          ],
+          "startTime": 1796603323137162,
+          "duration": 12,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Authentication middleware"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "dc635c42f6696510",
+          "operationName": "assemble_response",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "8bd56f4d213c5bdc"
+            }
+          ],
+          "startTime": 1796603323138613,
+          "duration": 4,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Assemble the GraphQL response"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "9ff704dac57dec36",
+          "operationName": "plan",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "10a4ec82a3df6f3e"
+            }
+          ],
+          "startTime": 1796603323137360,
+          "duration": 100,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Construct a plan to execute the request"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "96df944259d6fcfa",
+          "operationName": "send_request",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "d2a9ee40a78c9720"
+            }
+          ],
+          "startTime": 1796603323137579,
+          "duration": 822,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Send request"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "d3496b614bf0ba61",
+          "operationName": "analyze_query_usage",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "8bd56f4d213c5bdc"
+            }
+          ],
+          "startTime": 1796603323137469,
+          "duration": 22,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Analyze query usage"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "e6882725da1e9526",
+          "operationName": "deserialize_response",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "d2a9ee40a78c9720"
+            }
+          ],
+          "startTime": 1796603323138514,
+          "duration": 28,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Deserialize response"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "9405fda52f3ca264",
+          "operationName": "execute_ndc_query",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "3b3fb20c51b8a6e8"
+            }
+          ],
+          "startTime": 1796603323137543,
+          "duration": 1008,
+          "tags": [
+            {
+              "key": "operation",
+              "type": "string",
+              "value": "execute_model_select_many"
+            },
+            {
+              "key": "field",
+              "type": "string",
+              "value": "MovieMany"
+            },
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Execute MovieMany query using data connector custom (in subgraph default)"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "18b1cfe60e5785cf",
+          "operationName": "fetch_from_data_connector",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "9405fda52f3ca264"
+            }
+          ],
+          "startTime": 1796603323137546,
+          "duration": 1002,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Fetch from data connector"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "8bd56f4d213c5bdc",
+          "operationName": "execute",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "10a4ec82a3df6f3e"
+            }
+          ],
+          "startTime": 1796603323137462,
+          "duration": 1157,
+          "tags": [
+            {
+              "key": "usage_counts",
+              "type": "string",
+              "value": "{\"models_used\":[{\"model\":{\"name\":\"Movies\"},\"count\":1},{\"model\":{\"name\":\"Actors\"},\"count\":1}],\"commands_used\":[]}"
+            },
+            {
+              "key": "internal.query_usage_analytics",
+              "type": "string",
+              "value": "{\"query\":{\"operation_name\":\"StageSpans\",\"fields\":[{\"name\":\"MovieMany\",\"alias\":\"MovieMany\",\"arguments\":[],\"fields\":[{\"name\":\"title\",\"alias\":\"title\",\"arguments\":[],\"fields\":[],\"used\":[{\"field\":{\"name\":\"title\",\"opendd_type\":{\"name\":\"movie\"},\"deprecated\":false,\"deprecated_reason\":null}}]},{\"name\":\"rating\",\"alias\":\"rating\",\"arguments\":[],\"fields\":[],\"used\":[{\"field\":{\"name\":\"rating\",\"opendd_type\":{\"name\":\"movie\"},\"deprecated\":false,\"deprecated_reason\":null}}]},{\"name\":\"Actors\",\"alias\":\"Actors\",\"arguments\":[],\"fields\":[{\"name\":\"name\",\"alias\":\"name\",\"arguments\":[],\"fields\":[],\"used\":[{\"field\":{\"name\":\"name\",\"opendd_type\":{\"name\":\"actor\"},\"deprecated\":false,\"deprecated_reason\":null}}]}],\"used\":[{\"relationship\":{\"name\":\"Actors\",\"source\":{\"name\":\"movie\"},\"target\":{\"model\":{\"model_name\":{\"name\":\"Actors\"},\"opendd_type\":{\"name\":\"actor\"},\"relationship_type\":\"Array\",\"mapping\":[{\"source_field\":\"movie_id\",\"target\":{\"field\":\"movie_id\"}}]}},\"deprecated\":false,\"deprecated_reason\":null}}]}],\"used\":[{\"model\":{\"name\":{\"name\":\"Movies\"}}}]}]}}"
+            },
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Execute StageSpans"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "87531d2516be9370",
+          "operationName": "parse",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "10a4ec82a3df6f3e"
+            }
+          ],
+          "startTime": 1796603323137249,
+          "duration": 17,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Parse the raw request into a GraphQL query"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "9efa7869049b256d",
+          "operationName": "handle_request",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "fff2e5b5cd49110e"
+            }
+          ],
+          "startTime": 1796603323137240,
+          "duration": 1397,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Handle request"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "73f145d3fd097dca",
+          "operationName": "serialize_response",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "fff2e5b5cd49110e"
+            }
+          ],
+          "startTime": 1796603323138639,
+          "duration": 15,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Serialize the GraphQL response"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "fff2e5b5cd49110e",
+          "operationName": "/graphql",
+          "references": [],
+          "startTime": 1796603323137142,
+          "duration": 1561,
+          "tags": [
+            {
+              "key": "internal.version",
+              "type": "string",
+              "value": "09cf49f-dirty"
+            },
+            {
+              "key": "request.type",
+              "type": "string",
+              "value": "http"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "/graphql"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "user"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        },
+        {
+          "traceID": "d11972f2186c3463eb934432fd4907c9",
+          "spanID": "10ce9362e87d39a9",
+          "operationName": "normalize",
+          "references": [
+            {
+              "refType": "CHILD_OF",
+              "traceID": "d11972f2186c3463eb934432fd4907c9",
+              "spanID": "10a4ec82a3df6f3e"
+            }
+          ],
+          "startTime": 1796603323137268,
+          "duration": 68,
+          "tags": [
+            {
+              "key": "display.name",
+              "type": "string",
+              "value": "Normalize the parsed GraphQL query"
+            },
+            {
+              "key": "internal.visibility",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "span.kind",
+              "type": "string",
+              "value": "internal"
+            },
+            {
+              "key": "internal.span.format",
+              "type": "string",
+              "value": "otlp"
+            }
+          ],
+          "logs": [],
+          "processID": "p1",
+          "warnings": null
+        }
+      ],
+      "processes": {
+        "p1": {
+          "serviceName": "mokeql-engine",
+          "tags": [
+            {
+              "key": "otel.library.name",
+              "type": "string",
+              "value": "engine-tracing-util"
+            },
+            {
+              "key": "service.version",
+              "type": "string",
+              "value": "09cf49f-dirty"
+            }
+          ]
+        }
+      },
+      "warnings": null
+    }
+  ]
+}

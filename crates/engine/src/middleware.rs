@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: keeps the root span open until the response body is written, with a write_response span
 use std::borrow::Cow;
 
 use crate::EngineState;
@@ -56,12 +57,43 @@ pub async fn graphql_request_tracing_middleware(
                             &mut HeaderInjector(response.headers_mut()),
                         );
                     });
-                    TraceableHttpResponse::new(response, path)
+                    TraceableHttpResponse::new(keep_open_until_written(response), path)
                 })
             },
         )
         .await
         .response
+}
+
+/// Keeps the current span (the request's root span) open until the server has written the
+/// response body, and times the write in a `write_response` span. The server drops the body
+/// once its last frame is written, or when the client goes away, and both spans end then.
+fn keep_open_until_written(response: axum::response::Response) -> axum::response::Response {
+    let guard = WriteGuard {
+        _write: tracing_util::global_tracer().start_span_guard(
+            "write_response",
+            "Write the response body",
+            SpanVisibility::Internal,
+        ),
+        _root: tracing_util::SpanGuard::current(),
+    };
+    response.map(|body| Body::new(body.map_frame(move |frame| guard.pass(frame))))
+}
+
+/// The spans a response body holds open. Fields drop in order: the write span ends before
+/// the root span.
+struct WriteGuard {
+    _write: tracing_util::SpanGuard,
+    _root: tracing_util::SpanGuard,
+}
+
+impl WriteGuard {
+    /// Passes a frame through; calling it from the body's frame closure makes the closure,
+    /// and so the body, own the guard.
+    #[allow(clippy::unused_self)] // taking `self` is what moves the guard into the closure
+    fn pass<T>(&self, frame: T) -> T {
+        frame
+    }
 }
 
 /// Middleware to start tracing of the `/v1/explain` request.

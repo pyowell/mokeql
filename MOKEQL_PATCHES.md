@@ -17,8 +17,16 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `Cargo.toml` | adds the xtask and latency-harness crates to the workspace and pins iai-callgrind for the instruction-count gate |
 | `Dockerfile` | copies the xtask workspace crate into the build |
 | `README.md` | rewritten as MokeQL's README |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate and the stage-span test's dev-dependencies |
+| `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span |
+| `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget |
+| `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
+| `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it |
+| `crates/graphql/frontend/src/steps.rs` | names the normalize span after its stage of the latency budget |
+| `crates/graphql/frontend/src/types.rs` | adds the assemble_response span of the latency budget |
 | `crates/metadata-resolve/Cargo.toml` | adds the iai_metadata_resolve instruction-count bench for the pull-request gate |
+| `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard |
+| `crates/utils/tracing-util/src/tracer.rs` | skips attribute formatting on unsampled spans and adds SpanGuard for the response write |
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build |
 | `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |
 | `docker-compose.yaml` | builds the NDC v0.1 custom connector from this repository instead of pulling an image |
