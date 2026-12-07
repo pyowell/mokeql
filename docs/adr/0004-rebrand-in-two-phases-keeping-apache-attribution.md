@@ -16,4 +16,4 @@ Decided Nov 9, 2026 (spec v0.5). Spec: [08 Rebranding](../spec/08-rebranding.md)
 
 ## Notes as built
 
-None yet.
+- [As built: `cargo xtask brand-check` and its allowlist](0004/as-built/13-brand-check.md)

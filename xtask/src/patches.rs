@@ -173,7 +173,7 @@ fn read_base(root: &Path) -> Result<String, String> {
 
 /// The files of the working tree git knows of: tracked ones still on disk and
 /// untracked ones that are not ignored.
-fn repository_files(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn repository_files(root: &Path) -> Result<Vec<String>, String> {
     let listed = git(
         root,
         &[
@@ -362,7 +362,7 @@ fn notice_hint(file: &str) -> String {
 }
 
 /// The top of the git working tree of the current directory.
-fn repository_root() -> Result<PathBuf, String> {
+pub(crate) fn repository_root() -> Result<PathBuf, String> {
     let top = git(Path::new("."), &["rev-parse", "--show-toplevel"])?;
     Ok(PathBuf::from(String::from_utf8_lossy(&top).trim_end()))
 }

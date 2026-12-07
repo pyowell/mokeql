@@ -12,6 +12,8 @@
 //!
 //! 0. `cargo xtask patches --check` (seconds): `MOKEQL_PATCHES.md` is current
 //!    and every upstream file MokeQL edits carries the notice ([`patches`]).
+//!    Then `cargo xtask brand-check` (seconds): no file has more matches of
+//!    the upstream brand name than `brand-allowlist.toml` allows ([`brand`]).
 //! 1. `cargo fmt --all -- --check`
 //! 2. `cargo check --workspace --all-targets --locked`
 //! 3. `cargo clippy --workspace --all-targets --locked`: warnings are reported
@@ -25,7 +27,8 @@
 //!
 //! `cargo xtask offline [nextest arguments]` runs step 4 alone, e.g.
 //! `cargo xtask offline -p open-dds`. `cargo xtask patches` writes
-//! `MOKEQL_PATCHES.md` from the notices; `--check` is step 0 alone.
+//! `MOKEQL_PATCHES.md` from the notices; `--check` is the first half of step 0,
+//! `cargo xtask brand-check` the second.
 //!
 //! `cargo xtask bench-gate <base> [<head>]` is the instruction-count gate the
 //! Checks workflow runs after `cargo xtask pr` (see [`bench_gate`]). It needs
@@ -61,6 +64,7 @@
     reason = "a command-line task reports its progress on stderr"
 )]
 
+mod brand;
 mod patches;
 
 use std::env;
@@ -72,13 +76,15 @@ use std::time::Instant;
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
-  pr                      the patch-list check, fmt check, cargo check, clippy (warnings
-                          reported), offline tests and doctests: what CI runs, and what to
-                          run before pushing (.github/boat/run cargo xtask pr)
+  pr                      the patch-list and brand checks, fmt check, cargo check, clippy
+                          (warnings reported), offline tests and doctests: what CI runs,
+                          and what to run before pushing (.github/boat/run cargo xtask pr)
   offline [nextest args]  the offline tests and doctests only
   patches [--check]       write MOKEQL_PATCHES.md from the MokeQL notices in upstream files;
                           --check writes nothing and fails when it is stale or a file that
                           differs from upstream lacks the notice
+  brand-check             fails when a file has the upstream brand name more often than
+                          brand-allowlist.toml allows (files outside it: never)
   bench-gate <base> [<head>]
                           the instruction-count gate: runs the iai_* benches on the
                           merge base of <base> and <head> (default HEAD), then on
@@ -125,6 +131,7 @@ fn main() -> ExitCode {
         Some("offline") => offline(&rest),
         Some("patches") if rest.is_empty() => patches::run(patches::Mode::Write),
         Some("patches") if rest == ["--check"] => patches::run(patches::Mode::Check),
+        Some("brand-check") if rest.is_empty() => brand::run(),
         Some("bench-gate") => bench_gate(&rest),
         Some("bench") => bench(&rest),
         Some("supergraphs") => supergraphs(&rest),
@@ -147,6 +154,9 @@ fn pr() -> Result<(), String> {
     eprintln!("\nxtask: $ cargo xtask patches --check");
     patches::run(patches::Mode::Check)?;
     eprintln!("xtask: ok: cargo xtask patches --check");
+    eprintln!("\nxtask: $ cargo xtask brand-check");
+    brand::run()?;
+    eprintln!("xtask: ok: cargo xtask brand-check");
     run("cargo", &["fmt", "--all", "--", "--check"])?;
     run(
         "cargo",
