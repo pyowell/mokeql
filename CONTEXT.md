@@ -42,6 +42,10 @@ _Avoid_: lazy mode
 **Per-role catalog**:
 The tools, resources and prompts one role may see, built once per metadata version and served as prebuilt bytes.
 
+**MCP catalog**:
+Every role's per-role catalog (`mcp::Catalog`), built once per metadata version beside the JSON:API catalog; a role the metadata does not know gets an empty one.
+_Avoid_: tool registry
+
 **Context resource**:
 A `mokeql://` resource (schema, model card, glossary, AgentContext) an agent browses instead of loading it up front.
 

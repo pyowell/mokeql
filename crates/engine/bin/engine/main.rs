@@ -1,7 +1,8 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
-    StartupError, VERSION, get_base_routes, get_cors_layer, get_jsonapi_route, get_metadata_routes,
+    StartupError, VERSION, get_base_routes, get_cors_layer, get_jsonapi_route, get_mcp_route,
+    get_metadata_routes,
     internal_flags::{UnstableFeature, resolve_unstable_features},
 };
 use engine_types::ExposeInternalErrors;
@@ -195,6 +196,11 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     let mut app = get_base_routes(state.clone(), server.request_body_limit);
 
     app = app.merge(get_jsonapi_route(state.clone()));
+    app = app.merge(get_mcp_route(
+        state.clone(),
+        &server.cors_allow_origin,
+        server.request_body_limit,
+    ));
 
     // If `--introspection-metadata` is specified we also serve the file indicated on `/metadata`
     // and its hash on `/metadata-hash`.

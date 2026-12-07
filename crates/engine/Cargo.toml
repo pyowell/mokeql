@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test
 [package]
 name = "engine"
 version.workspace = true
@@ -40,6 +40,7 @@ hasura-authn-noauth = { path = "../auth/hasura-authn-noauth" }
 jsonapi = { path = "../jsonapi" }
 jsonpath = { path = "../utils/jsonpath" }
 lang-graphql = { path = "../graphql/lang-graphql" }
+mcp = { path = "../mcp" }
 metadata-resolve = { path = "../metadata-resolve" }
 mokeql-brand = { path = "../mokeql-brand" }
 mokeql-migrate = { path = "../mokeql-migrate" }
@@ -86,6 +87,9 @@ ndc-models = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 pretty_assertions = { workspace = true }
+# The MCP conformance client, in tests only: 2026-07-28 over Streamable HTTP, with no
+# server side and no schemars (docs/research/0029-mcp-stateless-http-and-protected-resource-metadata.md).
+rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }
 schemars = { workspace = true }
 tokio-test = { workspace = true }
 

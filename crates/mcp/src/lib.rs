@@ -1,0 +1,45 @@
+//! MokeQL's MCP frontend at `/mcp`: one deep module behind four functions
+//! (`docs/adr/0016-crates-mcp-shape.md`).
+//!
+//! - [`Catalog::new`], built at startup beside the JSON:API catalog: per role, the
+//!   `server/discover`, `tools/list`, `resources/list` and
+//!   `resources/templates/list` results as prebuilt bytes.
+//! - [`check_origin`], run before authentication: a present, invalid `Origin` is `403`.
+//! - [`handle`], which answers one POST for an already resolved session: the MCP
+//!   2026-07-28 header and `_meta` checks, JSON-RPC, and the reply.
+//! - [`middleware_error_response`], which shapes the auth layers' errors.
+//!
+//! Behind them, `handle` checks HTTP things and calls the private `dispatch`, which
+//! knows only JSON-RPC; `mokeql mcp-stdio` (phase 4) is its second adapter.
+//!
+//! The request path, in order (ADR 0016; the engine's route file does 1 to 3):
+//!
+//! 1. `POST /mcp`; GET and DELETE get `405`. The body is capped at
+//!    `--request-body-limit`.
+//! 2. `Origin` (`403`).
+//! 3. Authentication and session resolution.
+//! 4. `MCP-Protocol-Version` and `Mcp-Method` present (`400`, `-32020`); the version
+//!    supported (`400`, `-32022`, with `data.supported` and `data.requested`).
+//! 5. The body: `-32700` on bad JSON, `-32600` on a batch, a `null` id or a missing
+//!    `jsonrpc` (`400` for both). `params._meta` carries
+//!    `io.modelcontextprotocol/protocolVersion` and
+//!    `io.modelcontextprotocol/clientCapabilities` (`400`, `-32602`), the version
+//!    equal to the header; the body's `method`, and `params.name` or `params.uri`,
+//!    equal to `Mcp-Method` and `Mcp-Name` (`400`, `-32020`).
+//! 6. A notification (no id): `202`, no body.
+//! 7. Dispatch: the prebuilt bytes; a `cursor` is `-32602`; an unknown method,
+//!    `initialize`, `ping` and `subscriptions/listen` included, is `404` with
+//!    `-32601`. `tools/call` and `resources/read` answer `-32602` until tools and
+//!    resources exist.
+//! 8. `200`, `application/json`, an exact `Content-Length`.
+
+mod catalog;
+mod handle;
+mod jsonrpc;
+mod origin;
+mod settings;
+
+pub use catalog::{Catalog, Warning};
+pub use handle::{EngineContext, handle, middleware_error_response};
+pub use origin::{OriginPolicy, check_origin};
+pub use settings::{McpSettings, ToolMode};

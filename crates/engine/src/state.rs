@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: builds the MCP catalog beside the JSON:API catalog
 use crate::{EngineState, StartupError};
 use engine_types::{ExposeInternalErrors, HttpContext};
 use std::fmt::Display;
@@ -70,12 +71,15 @@ pub fn build_state(
     .build_schema()?;
 
     let (jsonapi_catalog, _json_api_warnings) = jsonapi::Catalog::new(&resolved_metadata);
+    let (mcp_catalog, _mcp_warnings) =
+        mcp::Catalog::new(&resolved_metadata, &mcp::McpSettings::default());
 
     let state = EngineState {
         expose_internal_errors,
         http_context,
         graphql_state: Arc::new(schema),
         jsonapi_catalog: Arc::new(jsonapi_catalog),
+        mcp_catalog: Arc::new(mcp_catalog),
         resolved_metadata,
         auth_config: Arc::new(auth_config),
         graphql_websocket_server: Arc::new(graphql_ws::WebSocketServer::new()),

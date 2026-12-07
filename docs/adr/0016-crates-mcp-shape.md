@@ -285,4 +285,4 @@ Steps 2, 4 and 5 read only borrowed `&str` and `&RawValue` from the request; not
 
 ## Notes as built
 
-None yet.
+- [As built: crates/mcp, the /mcp route and the prebuilt catalog](0016/as-built/95-mcp-route-and-catalog.md)

@@ -1,0 +1,43 @@
+[package]
+name = "mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MokeQL's MCP frontend: the per-role catalog and the /mcp request handler (ADR 0016)"
+
+[lib]
+bench = false
+
+# Instruction counts of a `tools/list` request (validate, then write a prebuilt
+# body), for the pull-request gate (`cargo xtask bench-gate`). Every bench
+# target named `iai_*` is in the gate.
+[[bench]]
+name = "iai_mcp_tools_list"
+harness = false
+
+[dependencies]
+engine-types = { path = "../engine-types" }
+hasura-authn-core = { path = "../auth/hasura-authn-core" }
+metadata-resolve = { path = "../metadata-resolve" }
+mokeql-brand = { path = "../mokeql-brand" }
+open-dds = { path = "../open-dds" }
+
+axum = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+serde = { workspace = true }
+# `raw_value`: the request id is copied verbatim from the body, and `params`
+# is read without building a `Value`.
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+iai-callgrind = { workspace = true }
+mimalloc = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true
