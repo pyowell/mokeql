@@ -1,4 +1,4 @@
-<!-- MokeQL modified this upstream file: adds how to build, test and run CI on boat sandboxes -->
+<!-- MokeQL modified this upstream file: adds how to build, test and run CI on boat sandboxes; names the engine binary mokeql -->
 # MokeQL
 
 Before pushing: `.github/boat/run cargo xtask pr`
@@ -97,7 +97,7 @@ Give each stack its own `-p` name and ports (`ENGINE_HOST_PORT` 3000, 3001, ...;
 | JSON:API frontend | `crates/jsonapi` |
 | Authentication | `crates/auth/` |
 | Plugins | `crates/plugins/` |
-| Engine binary and HTTP routes | `crates/engine` (`bin/engine/main.rs`, `src/routes.rs`, `src/routes/`) |
+| Engine binary (`mokeql`; crate `engine`) and HTTP routes | `crates/engine` (`bin/engine/main.rs`, `src/routes.rs`, `src/routes/`) |
 
 ## Troubleshooting
 

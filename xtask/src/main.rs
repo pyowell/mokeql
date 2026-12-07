@@ -536,7 +536,7 @@ fn bench(args: &[String]) -> Result<(), String> {
             "--release",
             "--locked",
             "--bin",
-            "engine",
+            "mokeql",
             "--bin",
             "custom-connector",
             "--bin",

@@ -18,7 +18,7 @@ pub struct BenchArgs {
     pub workload: PathBuf,
     /// The repository root: workload paths are relative to it.
     pub root: PathBuf,
-    /// Where the release binaries are (`engine`, connectors, this harness).
+    /// Where the release binaries are (`mokeql`, connectors, this harness).
     pub bin_dir: PathBuf,
     pub out: PathBuf,
     pub repeat: usize,

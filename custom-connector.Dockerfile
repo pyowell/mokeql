@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: copies the xtask workspace crate into the build
+# MokeQL modified this upstream file: copies the xtask workspace crate into the build; cooks the engine binary under its name, mokeql
 # This should match the Rust version in rust-toolchain.yaml and the other Dockerfiles.
 FROM rust:1.94.1 AS chef
 
@@ -49,7 +49,7 @@ COPY --from=planner /app/recipe.json recipe.json
 COPY --from=planner /app/.cargo/config.toml /app/.cargo/config.toml
 
 # Build dependencies - this is the caching Docker layer!
-RUN cargo chef cook --bin engine --recipe-path recipe.json
+RUN cargo chef cook --bin mokeql --recipe-path recipe.json
 
 # Copy files
 COPY .cargo ./.cargo

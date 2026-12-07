@@ -118,7 +118,7 @@ impl Running {
         bin_dir: &Path,
         cpus: &str,
     ) -> anyhow::Result<()> {
-        let mut command = pinned(cpus, &bin_dir.join("engine"));
+        let mut command = pinned(cpus, &bin_dir.join("mokeql"));
         command
             .arg("--metadata-path")
             .arg(metadata)
