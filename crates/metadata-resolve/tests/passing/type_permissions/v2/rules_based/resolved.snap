@@ -110,7 +110,7 @@ input_file: crates/metadata-resolve/tests/passing/type_permissions/v2/rules_base
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -190,13 +190,13 @@ input_file: crates/metadata-resolve/tests/passing/type_permissions/v2/rules_base
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    14539879520726521060,
+                    11183627010320517584,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,

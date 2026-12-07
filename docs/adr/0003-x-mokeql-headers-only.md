@@ -17,3 +17,4 @@ Decided Nov 9, 2026 (spec v0.5). Spec: [08 Rebranding](../spec/08-rebranding.md)
 
 - [As built: `x-mokeql-role` and the `x-mokeql-*` JWT role claims, through `mokeql-brand`](0003/as-built/14-role-and-jwt-claim-names.md)
 - [As built: `X-MokeQL-Auth-Mode` and `x-mokeql-connector-name`, through `mokeql-brand`](0003/as-built/16-auth-mode-and-connector-name-headers.md)
+- [As built: the metadata build warns when permissions read an old-prefix session variable](0003/as-built/15-old-session-variable-warning.md)

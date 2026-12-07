@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: adds the warning for permissions that read a session variable with the old upstream prefix
 use derive_more::derive::Display;
 use open_dds::{flags, types::CustomTypeName};
 
@@ -6,8 +7,8 @@ use crate::{
     stages::{
         aggregate_boolean_expressions, aggregates, arguments, boolean_expressions,
         command_permissions, commands, data_connectors, model_permissions, models, models_graphql,
-        object_relationships, object_types, order_by_expressions, scalar_boolean_expressions,
-        scalar_types, type_permissions,
+        object_relationships, object_types, old_session_variables, order_by_expressions,
+        scalar_boolean_expressions, scalar_types, type_permissions,
     },
 };
 
@@ -55,6 +56,8 @@ pub enum Warning {
     ObjectRelationshipsIssue(#[from] object_relationships::ObjectRelationshipsIssue),
     #[error("{0}")]
     ArgumentIssue(#[from] arguments::ArgumentIssue),
+    #[error("{0}")]
+    OldSessionVariable(#[from] old_session_variables::OldSessionVariable),
 }
 
 impl ShouldBeAnError for Warning {

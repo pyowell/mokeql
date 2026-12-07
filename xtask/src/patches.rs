@@ -21,6 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod old_session_variables;
 mod role_names;
 
 /// The decision this module implements.
@@ -80,6 +81,7 @@ const NO_NOTICE: &[(&[&str], &str)] = &[
         "Cargo writes it and drops comments; adding a workspace crate or dependency edits it.",
     ),
     (role_names::FILES, role_names::REASON),
+    (old_session_variables::FILES, old_session_variables::REASON),
 ];
 
 /// What `cargo xtask patches` does.

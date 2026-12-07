@@ -209,7 +209,7 @@
                     {
                       "field": "artistId",
                       "value": {
-                        "sessionVariable": "x-hasura-artist-id"
+                        "sessionVariable": "x-mokeql-artist-id"
                       }
                     }
                   ]
@@ -469,7 +469,7 @@
                           "field": "artistId",
                           "operator": "_eq",
                           "value": {
-                            "sessionVariable": "x-hasura-artist-id"
+                            "sessionVariable": "x-mokeql-artist-id"
                           }
                         }
                       }

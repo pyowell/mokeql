@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_metadata_resolve instruction-count bench for the pull-request gate
+# MokeQL modified this upstream file: adds the iai_metadata_resolve instruction-count bench for the pull-request gate, and depends on mokeql-brand for the session variable prefixes
 [package]
 name = "metadata-resolve"
 version.workspace = true
@@ -23,6 +23,7 @@ error-context = { path = "../utils/error-context" }
 graphql-types = { path = "../graphql/graphql-types" }
 jsonpath = { path = "../utils/jsonpath" }
 json-annotation-parse = { path = "../utils/json-annotation-parse/" }
+mokeql-brand = { path = "../mokeql-brand" }
 open-dds = { path = "../open-dds" }
 serde-ext = { path = "../utils/serde-ext" }
 

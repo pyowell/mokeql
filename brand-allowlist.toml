@@ -735,6 +735,10 @@ reason = "MokeQL's own docs and tooling: plain statements of where MokeQL comes 
 # The test that the old role header and JWT role claims are refused sends them (#14).
 "crates/engine/tests/mokeql_names.rs" = 1
 "crates/latency-harness/src/report.rs" = 1
+# The test that permissions reading an old-prefix session variable warn spells one out (#15).
+"crates/metadata-resolve/tests/old_session_variables.rs" = 1
+# The old session variable prefix, which the metadata build warns about (#15).
+"crates/mokeql-brand/src/lib.rs" = 1
 "docs/adr/0001-standalone-v3-only-repo-from-a-subtree-split.md" = 7
 "docs/adr/0002-rust-only.md" = 1
 "docs/adr/0003-x-mokeql-headers-only.md" = 6
