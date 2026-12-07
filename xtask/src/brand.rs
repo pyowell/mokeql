@@ -94,7 +94,7 @@ pub fn run() -> Result<(), String> {
         if outcome.headroom > 0 {
             eprintln!(
                 "xtask: brand-check: {} entries of {ALLOWLIST} allow more than their files \
-                 have today (renames lowered them; the counts are frozen when phase A ends)",
+                 have today (renames lowered them: lower or drop those lines, the counts are frozen)",
                 outcome.headroom
             );
         }

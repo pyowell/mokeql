@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand
 [package]
 name = "engine"
 version.workspace = true
@@ -76,6 +76,7 @@ build-data = { workspace = true }
 [dev-dependencies]
 custom-connector = { path = "../custom-connector" }
 graphql-ir = { path = "../graphql/ir" }
+query-usage-analytics = { path = "../query-usage-analytics" }
 
 criterion = { workspace = true }
 goldenfile = { workspace = true }
@@ -85,6 +86,7 @@ ndc-models = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 pretty_assertions = { workspace = true }
+schemars = { workspace = true }
 tokio-test = { workspace = true }
 
 [package.metadata.cargo-machete]

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role
+// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -190,7 +190,7 @@ impl AuthHookConfigV3 {
                     "headers": {
                         "forward": ["Authorization"],
                         "additional": {
-                            "user-agent": "hasura-ddn"
+                            "user-agent": "mokeql"
                         }
                     }
                 }
@@ -233,7 +233,7 @@ impl AuthHookConfigV3GET {
                     "headers": {
                         "forward": ["Authorization"],
                         "additional": {
-                            "user-agent": "hasura-ddn"
+                            "user-agent": "mokeql"
                         }
                     }
                 }
@@ -263,7 +263,7 @@ impl AuthHookConfigV3GETHeaders {
                 "headers": {
                     "forward": ["Authorization"],
                     "additional": {
-                        "user-agent": "hasura-ddn"
+                        "user-agent": "mokeql"
                     }
                 }
             }
@@ -298,7 +298,7 @@ impl AuthHookConfigV3POST {
                 "customHeadersConfig": {
                     "headers": {
                         "additional": {
-                            "user-agent": "hasura-ddn"
+                            "user-agent": "mokeql"
                         }
                     },
                     "body": {
@@ -336,7 +336,7 @@ impl AuthHookConfigV3POSTHeaders {
             {
                 "headers": {
                     "additional": {
-                        "user-agent": "hasura-ddn"
+                        "user-agent": "mokeql"
                     }
                 },
                 "body": {
@@ -374,7 +374,7 @@ impl AuthHookConfigV3Headers {
             {
                 "forward": ["Authorization"],
                 "additional": {
-                    "user-agent": "hasura-ddn"
+                    "user-agent": "mokeql"
                 }
             }
         "#,

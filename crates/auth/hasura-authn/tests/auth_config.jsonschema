@@ -967,7 +967,7 @@
                 "Authorization"
               ],
               "additional": {
-                "user-agent": "hasura-ddn"
+                "user-agent": "mokeql"
               }
             }
           }
@@ -988,7 +988,7 @@
                     "Authorization"
                   ],
                   "additional": {
-                    "user-agent": "hasura-ddn"
+                    "user-agent": "mokeql"
                   }
                 }
               }
@@ -1041,7 +1041,7 @@
                 "headers": {
                   "forward": "*",
                   "additional": {
-                    "user-agent": "hasura-ddn"
+                    "user-agent": "mokeql"
                   }
                 },
                 "body": {
@@ -1103,7 +1103,7 @@
               "Authorization"
             ],
             "additional": {
-              "user-agent": "hasura-ddn"
+              "user-agent": "mokeql"
             }
           }
         }
@@ -1134,7 +1134,7 @@
             "Authorization"
           ],
           "additional": {
-            "user-agent": "hasura-ddn"
+            "user-agent": "mokeql"
           }
         }
       ],
@@ -1198,7 +1198,7 @@
           "headers": {
             "forward": "*",
             "additional": {
-              "user-agent": "hasura-ddn"
+              "user-agent": "mokeql"
             }
           },
           "body": {
