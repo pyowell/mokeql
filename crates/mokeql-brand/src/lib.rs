@@ -26,6 +26,17 @@ pub const JWT_DEFAULT_ROLE_CLAIM: &str = "x-mokeql-default-role";
 /// The JWT claim listing the roles a request may select.
 pub const JWT_ALLOWED_ROLES_CLAIM: &str = "x-mokeql-allowed-roles";
 
+/// The request header that picks one of the auth config's alternative modes
+/// by its identifier: the engine binary's default for `--auth-mode-header`.
+/// HTTP header names are case-insensitive; this is the spelling `--help`
+/// shows.
+pub const AUTH_MODE_HEADER: &str = "X-MokeQL-Auth-Mode";
+
+/// The header the engine adds to every request it sends a data connector,
+/// naming the connector as `<subgraph>:<name>`. Lower case, as
+/// `http::HeaderName::from_static` requires.
+pub const CONNECTOR_NAME_HEADER: &str = "x-mokeql-connector-name";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -38,9 +49,20 @@ mod tests {
             ROLE_SESSION_VARIABLE,
             JWT_DEFAULT_ROLE_CLAIM,
             JWT_ALLOWED_ROLES_CLAIM,
+            CONNECTOR_NAME_HEADER,
         ] {
             assert!(name.starts_with("x-mokeql-"), "{name}");
             assert_eq!(name, name.to_lowercase(), "{name}");
         }
+    }
+
+    /// The auth mode header is shown in mixed case, and is `x-mokeql-*` once
+    /// lowered, as HTTP compares header names.
+    #[test]
+    fn the_auth_mode_header_is_x_mokeql_in_any_case() {
+        assert!(
+            AUTH_MODE_HEADER.to_lowercase().starts_with("x-mokeql-"),
+            "{AUTH_MODE_HEADER}"
+        );
     }
 }
