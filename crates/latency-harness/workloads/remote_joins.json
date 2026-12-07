@@ -1,0 +1,52 @@
+{
+  "name": "remote_joins",
+  "description": "Remote joins (#80): GraphQL against ndc-postgres registered as two data connectors (the subgraphs connector_1 and connector_2 of the engine's fixture common_metadata/two_postgres_connector_schema.json, both on port 8080), on the Chinook data of docker-compose.yaml. Tracks and Artists live on connector_1; Albums, Genres and MediaTypes on connector_2, so every relationship between them is a remote join. Four queries over the same 50 tracks: one remote relationship (the control), two and three independent sibling remote relationships on the same parent, and one nested remote join (Track to Album on connector_2, then Album back to Artist on connector_1); noAuth, role admin. The engine traces nothing unless the harness asks (OTEL_TRACES_SAMPLER=parentbased_always_off): only runs with stages send sampled requests.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "one_remote",
+      "query": "query OneRemote { Track(limit: 50, order_by: {TrackId: Asc}) { TrackId Name Album { AlbumId Title } } }"
+    },
+    {
+      "name": "two_siblings",
+      "query": "query TwoSiblings { Track(limit: 50, order_by: {TrackId: Asc}) { TrackId Name Album { AlbumId Title } Genre { GenreId Name } } }"
+    },
+    {
+      "name": "three_siblings",
+      "query": "query ThreeSiblings { Track(limit: 50, order_by: {TrackId: Asc}) { TrackId Name Album { AlbumId Title } Genre { GenreId Name } MediaType { MediaTypeId Name } } }"
+    },
+    {
+      "name": "nested",
+      "query": "query Nested { Track(limit: 50, order_by: {TrackId: Asc}) { TrackId Name Album { AlbumId Title Artist { ArtistId Name } } } }"
+    }
+  ],
+  "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" },
+    { "name": "all-cores-c1", "concurrency": 1, "engine_cores": "all" },
+    { "name": "all-cores-c8", "concurrency": 8, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/latency-harness/workloads/remote_joins/metadata.json",
+        "crates/engine/tests/execute/common_metadata/two_postgres_connector_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}
