@@ -1,0 +1,1459 @@
+---
+source: crates/mcp/tests/tool_catalog.rs
+expression: "tools(&built, \"admin\").await"
+---
+[
+  {
+    "name": "query_artist",
+    "title": "Query Artist",
+    "description": "Rows of the Artist model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "ArtistId",
+              "Name"
+            ]
+          },
+          "description": "Fields to return; default all."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "order_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "enum": [
+                  "ArtistId",
+                  "Name"
+                ]
+              },
+              "direction": {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            "required": [
+              "field"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 50
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "include": {
+          "type": "object",
+          "properties": {
+            "Albums": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "AlbumId",
+                      "Title",
+                      "ArtistId"
+                    ]
+                  }
+                },
+                "where": {
+                  "$ref": "#/$defs/Albums_where"
+                },
+                "order_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "enum": [
+                          "AlbumId",
+                          "Title",
+                          "ArtistId"
+                        ]
+                      },
+                      "direction": {
+                        "enum": [
+                          "asc",
+                          "desc"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "field"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000,
+                  "default": 50
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "description": "Related rows to return."
+        },
+        "artist_id": {
+          "type": "integer",
+          "description": "Rows whose ArtistId equals this."
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "Int_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq_opendd": {
+              "type": "integer"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "String_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq": {
+              "type": "string"
+            },
+            "_ilike": {
+              "type": "string"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Albums_where": {
+          "type": "object",
+          "properties": {
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Title": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "ArtistId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Albums_where"
+            }
+          },
+          "additionalProperties": false
+        },
+        "where": {
+          "type": "object",
+          "properties": {
+            "ArtistId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Name": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "Albums": {
+              "$ref": "#/$defs/Albums_where"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/where"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_artist_by_artist_id",
+    "title": "Get Artist by ArtistId",
+    "description": "One row of Artist by ArtistId, or null.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "artist_id": {
+          "type": "integer",
+          "description": "The ArtistId of the row."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "ArtistId",
+              "Name"
+            ]
+          },
+          "description": "Fields to return; default all."
+        },
+        "include": {
+          "type": "object",
+          "properties": {
+            "Albums": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "AlbumId",
+                      "Title",
+                      "ArtistId"
+                    ]
+                  }
+                },
+                "where": {
+                  "$ref": "#/$defs/Albums_where"
+                },
+                "order_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "enum": [
+                          "AlbumId",
+                          "Title",
+                          "ArtistId"
+                        ]
+                      },
+                      "direction": {
+                        "enum": [
+                          "asc",
+                          "desc"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "field"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000,
+                  "default": 50
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "description": "Related rows to return."
+        }
+      },
+      "required": [
+        "artist_id"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "Int_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq_opendd": {
+              "type": "integer"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "String_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq": {
+              "type": "string"
+            },
+            "_ilike": {
+              "type": "string"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Albums_where": {
+          "type": "object",
+          "properties": {
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Title": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "ArtistId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Albums_where"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "query_albums",
+    "title": "Query Albums",
+    "description": "Rows of the Albums model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "AlbumId",
+              "Title",
+              "ArtistId"
+            ]
+          },
+          "description": "Fields to return; default all."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "order_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "enum": [
+                  "AlbumId",
+                  "Title",
+                  "ArtistId"
+                ]
+              },
+              "direction": {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            "required": [
+              "field"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 50
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "include": {
+          "type": "object",
+          "properties": {
+            "Artist": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "ArtistId",
+                      "Name"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "Tracks": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "TrackId_opendd",
+                      "Name",
+                      "AlbumId",
+                      "GenreId"
+                    ]
+                  }
+                },
+                "where": {
+                  "$ref": "#/$defs/Tracks_where"
+                },
+                "order_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "enum": [
+                          "TrackId_opendd",
+                          "Name",
+                          "AlbumId",
+                          "GenreId"
+                        ]
+                      },
+                      "direction": {
+                        "enum": [
+                          "asc",
+                          "desc"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "field"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000,
+                  "default": 50
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "description": "Related rows to return."
+        },
+        "album_id": {
+          "type": "integer",
+          "description": "Rows whose AlbumId equals this."
+        },
+        "artist_id": {
+          "type": "integer",
+          "description": "Rows whose ArtistId equals this."
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "Int_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq_opendd": {
+              "type": "integer"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "String_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq": {
+              "type": "string"
+            },
+            "_ilike": {
+              "type": "string"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Artist_where": {
+          "type": "object",
+          "properties": {
+            "ArtistId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Name": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Artist_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Artist_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Artist_where"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Tracks_where": {
+          "type": "object",
+          "properties": {
+            "TrackId_opendd": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Name": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "GenreId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Tracks_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Tracks_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Tracks_where"
+            }
+          },
+          "additionalProperties": false
+        },
+        "where": {
+          "type": "object",
+          "properties": {
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Title": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "ArtistId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Artist": {
+              "$ref": "#/$defs/Artist_where"
+            },
+            "Tracks": {
+              "$ref": "#/$defs/Tracks_where"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/where"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_albums_by_album_id",
+    "title": "Get Albums by AlbumId",
+    "description": "One row of Albums by AlbumId, or null.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "album_id": {
+          "type": "integer",
+          "description": "The AlbumId of the row."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "AlbumId",
+              "Title",
+              "ArtistId"
+            ]
+          },
+          "description": "Fields to return; default all."
+        },
+        "include": {
+          "type": "object",
+          "properties": {
+            "Artist": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "ArtistId",
+                      "Name"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "Tracks": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "TrackId_opendd",
+                      "Name",
+                      "AlbumId",
+                      "GenreId"
+                    ]
+                  }
+                },
+                "where": {
+                  "$ref": "#/$defs/Tracks_where"
+                },
+                "order_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "enum": [
+                          "TrackId_opendd",
+                          "Name",
+                          "AlbumId",
+                          "GenreId"
+                        ]
+                      },
+                      "direction": {
+                        "enum": [
+                          "asc",
+                          "desc"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "field"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000,
+                  "default": 50
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "description": "Related rows to return."
+        }
+      },
+      "required": [
+        "album_id"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "Int_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq_opendd": {
+              "type": "integer"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "String_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq": {
+              "type": "string"
+            },
+            "_ilike": {
+              "type": "string"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Tracks_where": {
+          "type": "object",
+          "properties": {
+            "TrackId_opendd": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Name": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "GenreId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Tracks_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Tracks_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Tracks_where"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "query_tracks",
+    "title": "Query Tracks",
+    "description": "Rows of the Tracks model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "TrackId_opendd",
+              "Name",
+              "AlbumId",
+              "GenreId"
+            ]
+          },
+          "description": "Fields to return; default all."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "order_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "enum": [
+                  "TrackId_opendd",
+                  "Name",
+                  "AlbumId",
+                  "GenreId"
+                ]
+              },
+              "direction": {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            "required": [
+              "field"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 50
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "include": {
+          "type": "object",
+          "properties": {
+            "Album": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "AlbumId",
+                      "Title",
+                      "ArtistId"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "Genre": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "GenreId",
+                      "Name"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "TrackAlbums": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "AlbumId",
+                      "Title",
+                      "ArtistId"
+                    ]
+                  }
+                },
+                "where": {
+                  "$ref": "#/$defs/Albums_where"
+                },
+                "order_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "enum": [
+                          "AlbumId",
+                          "Title",
+                          "ArtistId"
+                        ]
+                      },
+                      "direction": {
+                        "enum": [
+                          "asc",
+                          "desc"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "field"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000,
+                  "default": 50
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "description": "Related rows to return."
+        },
+        "track_id_opendd": {
+          "type": "integer",
+          "description": "Rows whose TrackId_opendd equals this."
+        },
+        "album_id": {
+          "type": "integer",
+          "description": "Rows whose AlbumId equals this."
+        },
+        "genre_id": {
+          "type": "integer",
+          "description": "Rows whose GenreId equals this."
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "Int_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq_opendd": {
+              "type": "integer"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "String_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq": {
+              "type": "string"
+            },
+            "_ilike": {
+              "type": "string"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Albums_where": {
+          "type": "object",
+          "properties": {
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Title": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "ArtistId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Albums_where"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Genres_where": {
+          "type": "object",
+          "properties": {
+            "GenreId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Name": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Genres_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Genres_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Genres_where"
+            }
+          },
+          "additionalProperties": false
+        },
+        "where": {
+          "type": "object",
+          "properties": {
+            "TrackId_opendd": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Name": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "GenreId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Album": {
+              "$ref": "#/$defs/Albums_where"
+            },
+            "Genre": {
+              "$ref": "#/$defs/Genres_where"
+            },
+            "TrackAlbums": {
+              "$ref": "#/$defs/Albums_where"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/where"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_tracks_by_track_id_opendd",
+    "title": "Get Tracks by TrackId_opendd",
+    "description": "One row of Tracks by TrackId_opendd, or null.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "track_id_opendd": {
+          "type": "integer",
+          "description": "The TrackId_opendd of the row."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "TrackId_opendd",
+              "Name",
+              "AlbumId",
+              "GenreId"
+            ]
+          },
+          "description": "Fields to return; default all."
+        },
+        "include": {
+          "type": "object",
+          "properties": {
+            "Album": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "AlbumId",
+                      "Title",
+                      "ArtistId"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "Genre": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "GenreId",
+                      "Name"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            "TrackAlbums": {
+              "type": "object",
+              "properties": {
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "AlbumId",
+                      "Title",
+                      "ArtistId"
+                    ]
+                  }
+                },
+                "where": {
+                  "$ref": "#/$defs/Albums_where"
+                },
+                "order_by": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "field": {
+                        "enum": [
+                          "AlbumId",
+                          "Title",
+                          "ArtistId"
+                        ]
+                      },
+                      "direction": {
+                        "enum": [
+                          "asc",
+                          "desc"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "field"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1000,
+                  "default": 50
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "description": "Related rows to return."
+        }
+      },
+      "required": [
+        "track_id_opendd"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "Int_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq_opendd": {
+              "type": "integer"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "String_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq": {
+              "type": "string"
+            },
+            "_ilike": {
+              "type": "string"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "Albums_where": {
+          "type": "object",
+          "properties": {
+            "AlbumId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Title": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "ArtistId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Albums_where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/Albums_where"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "query_genres",
+    "title": "Query Genres",
+    "description": "Rows of the Genres model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "GenreId",
+              "Name"
+            ]
+          },
+          "description": "Fields to return; default all."
+        },
+        "where": {
+          "$ref": "#/$defs/where"
+        },
+        "order_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "enum": [
+                  "GenreId",
+                  "Name"
+                ]
+              },
+              "direction": {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            },
+            "required": [
+              "field"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 50
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "genre_id": {
+          "type": "integer",
+          "description": "Rows whose GenreId equals this."
+        }
+      },
+      "additionalProperties": false,
+      "$defs": {
+        "Int_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq_opendd": {
+              "type": "integer"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "String_cmp": {
+          "type": "object",
+          "properties": {
+            "_eq": {
+              "type": "string"
+            },
+            "_ilike": {
+              "type": "string"
+            },
+            "_is_null": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "where": {
+          "type": "object",
+          "properties": {
+            "GenreId": {
+              "$ref": "#/$defs/Int_cmp"
+            },
+            "Name": {
+              "$ref": "#/$defs/String_cmp"
+            },
+            "_and": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_or": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/where"
+              }
+            },
+            "_not": {
+              "$ref": "#/$defs/where"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "get_genres_by_genre_id",
+    "title": "Get Genres by GenreId",
+    "description": "One row of Genres by GenreId, or null.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "genre_id": {
+          "type": "integer",
+          "description": "The GenreId of the row."
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "GenreId",
+              "Name"
+            ]
+          },
+          "description": "Fields to return; default all."
+        }
+      },
+      "required": [
+        "genre_id"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+]

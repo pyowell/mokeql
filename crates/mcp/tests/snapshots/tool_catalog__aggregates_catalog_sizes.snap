@@ -1,0 +1,54 @@
+---
+source: crates/mcp/tests/tool_catalog.rs
+expression: sizes(&built).await
+---
+[
+  {
+    "role": "admin",
+    "tools": 3,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2875,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 958,
+    "names": [
+      "query_invoice",
+      "get_invoice_by_invoice_id",
+      "aggregate_invoice"
+    ]
+  },
+  {
+    "role": "australianuser",
+    "tools": 3,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2875,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 958,
+    "names": [
+      "query_invoice",
+      "get_invoice_by_invoice_id",
+      "aggregate_invoice"
+    ]
+  },
+  {
+    "role": "user",
+    "tools": 3,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2635,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 878,
+    "names": [
+      "query_invoice",
+      "get_invoice_by_invoice_id",
+      "aggregate_invoice"
+    ]
+  }
+]

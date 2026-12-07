@@ -1,16 +1,21 @@
-//! The MCP catalog: per role, the `server/discover` and list results as prebuilt bytes.
+//! The MCP catalog: per role, the `server/discover` and list results as prebuilt
+//! bytes, and the compiled tools.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::Write as _;
 
 use bytes::Bytes;
 use http::HeaderValue;
+use indexmap::IndexMap;
 use open_dds::permissions::Role;
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::jsonrpc::PROTOCOL_VERSION;
-use crate::settings::McpSettings;
+use crate::settings::{McpSettings, ToolMode};
+use crate::tools::{self, CompiledTool, Ctx, ModelCache, RoleTools};
+use crate::visibility::{role_view, selectable_models};
 
 /// What a request reads: every role's catalog, built once per metadata version.
 ///
@@ -23,15 +28,76 @@ pub struct Catalog {
     unknown_role: RoleCatalog,
 }
 
-/// Something `Catalog::new` noticed while building: a model skipped for a role,
-/// a name collision, a description cut. None yet: tools arrive with #96.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::pedantic)] // its empty-enum lint, until #96 adds the first warning
-pub enum Warning {}
+/// Something `Catalog::new` noticed while building. The catalog is still
+/// built; what the warning names is left out of it (or cut).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Warning {
+    /// Two tools of a role got the same name (two models or commands whose
+    /// names are the same in snake_case): the later one is left out.
+    ToolNameClash { role: Role, tool: String },
+    /// A tool name longer than MCP's 128 characters: the tool is left out.
+    ToolNameTooLong { role: Role, tool: String },
+    /// A flat equality argument or a key argument whose name a fixed argument
+    /// or another field already has: the flat argument (the field stays
+    /// filterable through `where`) or the `get_<model>_by_<key>` tool is left
+    /// out. For a command with an argument named `fields`, the tool takes no
+    /// `fields` and returns every visible field.
+    ArgumentNameClash {
+        role: Role,
+        tool: String,
+        argument: String,
+    },
+    /// A description longer than `max_description_chars`, cut there.
+    DescriptionCut { tool: String, what: String },
+}
 
 impl fmt::Display for Warning {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {}
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Warning::ToolNameClash { role, tool } => {
+                write!(f, "role {role}: a second tool named {tool} is left out")
+            }
+            Warning::ToolNameTooLong { role, tool } => {
+                write!(
+                    f,
+                    "role {role}: tool {tool} is left out: its name is over 128 characters"
+                )
+            }
+            Warning::ArgumentNameClash {
+                role,
+                tool,
+                argument,
+            } => write!(
+                f,
+                "role {role}: tool {tool} has no argument {argument}: the name is taken"
+            ),
+            Warning::DescriptionCut { tool, what } => {
+                write!(f, "tool {tool}: the {what} is cut to the maximum length")
+            }
+        }
+    }
+}
+
+impl Warning {
+    /// The warning as `role` gets it: a role-specific warning built for one
+    /// role and reused by another names the other.
+    pub(crate) fn for_role(self, role: &Role) -> Warning {
+        match self {
+            Warning::ArgumentNameClash { tool, argument, .. } => Warning::ArgumentNameClash {
+                role: role.clone(),
+                tool,
+                argument,
+            },
+            Warning::ToolNameClash { tool, .. } => Warning::ToolNameClash {
+                role: role.clone(),
+                tool,
+            },
+            Warning::ToolNameTooLong { tool, .. } => Warning::ToolNameTooLong {
+                role: role.clone(),
+                tool,
+            },
+            Warning::DescriptionCut { .. } => self,
+        }
     }
 }
 
@@ -41,21 +107,47 @@ impl Catalog {
         metadata: &metadata_resolve::Metadata,
         settings: &McpSettings,
     ) -> (Catalog, Vec<Warning>) {
+        let mut warnings = BTreeSet::new();
+        let mut cache = ModelCache::new();
         let roles = metadata
             .roles
             .iter()
             .map(|role| {
+                let selectable = (settings.tool_mode != ToolMode::Compact)
+                    .then(|| selectable_models(metadata, role));
+                let per_model = match (settings.tool_mode, &selectable) {
+                    (ToolMode::PerModel, _) => true,
+                    (ToolMode::Auto, Some(selectable)) => {
+                        selectable.len() <= settings.compact_threshold
+                    }
+                    _ => false,
+                };
+                // Compact mode's four tools come with #102; until then a role
+                // in compact mode lists no tools.
+                let tools = selectable.filter(|_| per_model).map(|selectable| {
+                    let view = role_view(metadata, role, selectable);
+                    tools::compile(
+                        &mut Ctx {
+                            metadata,
+                            role,
+                            settings,
+                            warnings: &mut warnings,
+                        },
+                        &view,
+                        &mut cache,
+                    )
+                });
                 (
                     role.clone(),
-                    RoleCatalog::new(settings, MetadataRole::Known),
+                    RoleCatalog::new(settings, MetadataRole::Known, tools),
                 )
             })
             .collect();
         let catalog = Catalog {
             roles,
-            unknown_role: RoleCatalog::new(settings, MetadataRole::Unknown),
+            unknown_role: RoleCatalog::new(settings, MetadataRole::Unknown, None),
         };
-        (catalog, Vec::new())
+        (catalog, warnings.into_iter().collect())
     }
 
     /// The catalog of `role`, or the empty one when metadata does not know the role.
@@ -71,18 +163,19 @@ enum MetadataRole {
     Unknown,
 }
 
-/// One role's prebuilt results.
+/// One role's prebuilt results and compiled tools.
 #[derive(Debug)]
 pub(crate) struct RoleCatalog {
     pub discover: Prebuilt,
     pub tools_list: Prebuilt,
     pub resources_list: Prebuilt,
     pub resource_templates: Prebuilt,
+    /// The tools of `tools_list`, by name, in listing order.
+    pub tools: IndexMap<Box<str>, CompiledTool>,
 }
 
 impl RoleCatalog {
-    fn new(settings: &McpSettings, role: MetadataRole) -> Self {
-        // The lists are empty until tools (#96) and resources (#101) arrive.
+    fn new(settings: &McpSettings, role: MetadataRole, tools: Option<RoleTools>) -> Self {
         let capabilities = match role {
             MetadataRole::Known => json!({
                 "tools": { "listChanged": false },
@@ -90,16 +183,30 @@ impl RoleCatalog {
             }),
             MetadataRole::Unknown => json!({ "tools": {} }),
         };
-        let mut discover = serde_json::Map::new();
-        discover.insert("supportedVersions".into(), json!([PROTOCOL_VERSION]));
-        discover.insert("capabilities".into(), capabilities);
+        let discover = [
+            ("supportedVersions", to_vec(&json!([PROTOCOL_VERSION]))),
+            ("capabilities", to_vec(&capabilities)),
+        ];
+        let (tools, tools_array) = match tools {
+            Some(RoleTools { tools, list }) => (tools, list),
+            None => (IndexMap::new(), b"[]".to_vec()),
+        };
+        // Resources arrive with #101.
         RoleCatalog {
-            discover: Prebuilt::result(discover, settings),
-            tools_list: Prebuilt::list("tools", settings),
-            resources_list: Prebuilt::list("resources", settings),
-            resource_templates: Prebuilt::list("resourceTemplates", settings),
+            discover: Prebuilt::result(&discover, settings),
+            tools_list: Prebuilt::result(&[("tools", tools_array)], settings),
+            resources_list: Prebuilt::result(&[("resources", b"[]".to_vec())], settings),
+            resource_templates: Prebuilt::result(
+                &[("resourceTemplates", b"[]".to_vec())],
+                settings,
+            ),
+            tools,
         }
     }
+}
+
+fn to_vec(value: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(value).expect("a JSON value serializes")
 }
 
 /// A complete `result` object, as bytes, and the `ETag` of those bytes.
@@ -112,32 +219,38 @@ pub(crate) struct Prebuilt {
 }
 
 impl Prebuilt {
-    /// A list result with no items and no `nextCursor`: every list is one page.
-    fn list(items: &str, settings: &McpSettings) -> Self {
-        let mut fields = serde_json::Map::new();
-        fields.insert(items.into(), Value::Array(Vec::new()));
-        Self::result(fields, settings)
-    }
-
-    /// `fields` with what every 2026-07-28 result of a cacheable method carries
-    /// around them: `resultType` first, then `ttlMs`, `cacheScope` and the server's
-    /// identity. `cacheScope` is `private` because the catalog is per role.
-    fn result(fields: serde_json::Map<String, Value>, settings: &McpSettings) -> Self {
-        let mut result = serde_json::Map::new();
-        result.insert("resultType".into(), json!("complete"));
-        result.extend(fields);
-        result.insert("ttlMs".into(), json!(settings.ttl_ms));
-        result.insert("cacheScope".into(), json!("private"));
-        result.insert(
-            "_meta".into(),
-            json!({
+    /// `members` (each a key and its value's JSON) with what every 2026-07-28
+    /// result of a cacheable method carries around them: `resultType` first,
+    /// then `ttlMs`, `cacheScope` and the server's identity. `cacheScope` is
+    /// `private` because the catalog is per role. A list has no `nextCursor`:
+    /// every list is one page.
+    fn result(members: &[(&str, Vec<u8>)], settings: &McpSettings) -> Self {
+        let size: usize = members.iter().map(|(_, value)| value.len() + 32).sum();
+        let mut body = Vec::with_capacity(size + 192);
+        body.extend_from_slice(br#"{"resultType":"complete""#);
+        for (key, value) in members {
+            body.push(b',');
+            serde_json::to_writer(&mut body, key).expect("writing to a Vec");
+            body.push(b':');
+            body.extend_from_slice(value);
+        }
+        write!(
+            body,
+            r#","ttlMs":{},"cacheScope":"private","_meta":"#,
+            settings.ttl_ms
+        )
+        .expect("writing to a Vec");
+        serde_json::to_writer(
+            &mut body,
+            &json!({
                 "io.modelcontextprotocol/serverInfo": {
                     "name": mokeql_brand::PRODUCT_NAME,
                     "version": env!("CARGO_PKG_VERSION"),
                 }
             }),
-        );
-        let body = serde_json::to_vec(&Value::Object(result)).expect("a JSON value serializes");
+        )
+        .expect("writing to a Vec");
+        body.push(b'}');
         Self::new(Bytes::from(body))
     }
 

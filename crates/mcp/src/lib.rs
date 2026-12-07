@@ -3,7 +3,10 @@
 //!
 //! - [`Catalog::new`], built at startup beside the JSON:API catalog: per role, the
 //!   `server/discover`, `tools/list`, `resources/list` and
-//!   `resources/templates/list` results as prebuilt bytes.
+//!   `resources/templates/list` results as prebuilt bytes, and the compiled
+//!   per-model tools (which models, fields, relationships and functions a role
+//!   sees: `visibility.rs`; their tables: `tools.rs`; their JSON Schemas:
+//!   `schema.rs`).
 //! - [`check_origin`], run before authentication: a present, invalid `Origin` is `403`.
 //! - [`handle`], which answers one POST for an already resolved session: the MCP
 //!   2026-07-28 header and `_meta` checks, JSON-RPC, and the reply.
@@ -29,15 +32,19 @@
 //! 6. A notification (no id): `202`, no body.
 //! 7. Dispatch: the prebuilt bytes; a `cursor` is `-32602`; an unknown method,
 //!    `initialize`, `ping` and `subscriptions/listen` included, is `404` with
-//!    `-32601`. `tools/call` and `resources/read` answer `-32602` until tools and
-//!    resources exist.
+//!    `-32601`. `tools/call` and `resources/read` answer `-32602` until calls (#98)
+//!    and resources (#101) exist.
 //! 8. `200`, `application/json`, an exact `Content-Length`.
 
 mod catalog;
 mod handle;
 mod jsonrpc;
+mod names;
 mod origin;
+mod schema;
 mod settings;
+mod tools;
+mod visibility;
 
 pub use catalog::{Catalog, Warning};
 pub use handle::{EngineContext, handle, middleware_error_response};

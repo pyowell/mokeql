@@ -1,0 +1,138 @@
+---
+source: crates/mcp/tests/tool_catalog.rs
+expression: sizes
+---
+[
+  {
+    "role": "admin",
+    "tools": 8,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 16384,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 2048,
+    "names": [
+      "query_artist",
+      "get_artist_by_artist_id",
+      "query_albums",
+      "get_albums_by_album_id",
+      "query_tracks",
+      "get_tracks_by_track_id_opendd",
+      "query_genres",
+      "get_genres_by_genre_id"
+    ]
+  },
+  {
+    "role": "user",
+    "tools": 8,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 16384,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 2048,
+    "names": [
+      "query_artist",
+      "get_artist_by_artist_id",
+      "query_albums",
+      "get_albums_by_album_id",
+      "query_tracks",
+      "get_tracks_by_track_id_opendd",
+      "query_genres",
+      "get_genres_by_genre_id"
+    ]
+  },
+  {
+    "role": "user_nested_relationship",
+    "tools": 2,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2317,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 1158,
+    "names": [
+      "query_tracks",
+      "get_tracks_by_track_id_opendd"
+    ]
+  },
+  {
+    "role": "user_nested_relationship_and",
+    "tools": 2,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2317,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 1158,
+    "names": [
+      "query_tracks",
+      "get_tracks_by_track_id_opendd"
+    ]
+  },
+  {
+    "role": "user_nested_relationship_or",
+    "tools": 2,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2317,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 1158,
+    "names": [
+      "query_tracks",
+      "get_tracks_by_track_id_opendd"
+    ]
+  },
+  {
+    "role": "user_relationship",
+    "tools": 2,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2317,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 1158,
+    "names": [
+      "query_tracks",
+      "get_tracks_by_track_id_opendd"
+    ]
+  },
+  {
+    "role": "user_relationship_and",
+    "tools": 2,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2317,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 1158,
+    "names": [
+      "query_tracks",
+      "get_tracks_by_track_id_opendd"
+    ]
+  },
+  {
+    "role": "user_relationship_or",
+    "tools": 2,
+    "bytes": {
+      "server/discover": 261,
+      "tools/list": 2317,
+      "resources/list": 160,
+      "resources/templates/list": 168
+    },
+    "bytes_per_tool": 1158,
+    "names": [
+      "query_tracks",
+      "get_tracks_by_track_id_opendd"
+    ]
+  }
+]

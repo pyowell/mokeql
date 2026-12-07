@@ -7,7 +7,8 @@
 //!
 //! Offline: discover and the lists call no connector. The metadata is the JSON:API
 //! golden tests' (`crates/jsonapi/tests/static`), whose roles are `admin`, `user_1`
-//! and `user_2`.
+//! and `user_2`, except for rmcp's test, which lists the chinook workload's tools
+//! (`crates/latency-harness/workloads/chinook.json`).
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -26,7 +27,8 @@ use serde_json::{Value, json};
 const VERSION: &str = "2026-07-28";
 const JWT_KEY: &str = "mcp-route-test-secret";
 
-/// The engine's routes with `/mcp` merged as `main.rs` merges it.
+/// The engine's routes with `/mcp` merged as `main.rs` merges it, on the JSON:API
+/// golden tests' metadata.
 async fn start_engine(
     auth_config: &str,
     cors_allow_origin: &[String],
@@ -34,6 +36,43 @@ async fn start_engine(
 ) -> SocketAddr {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../jsonapi/tests/static/metadata.json");
     let metadata = std::fs::read_to_string(path).expect("read the metadata");
+    start_engine_on(
+        &metadata,
+        auth_config,
+        cors_allow_origin,
+        request_body_limit,
+    )
+    .await
+}
+
+/// The chinook workload's metadata, its files' subgraphs composed in order as the
+/// latency harness composes them.
+fn chinook_metadata() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read a file"))
+            .expect("a JSON file")
+    };
+    let workload = read(&root.join("crates/latency-harness/workloads/chinook.json"));
+    let mut version = Value::Null;
+    let mut subgraphs = Vec::new();
+    for file in workload["stack"]["engine"]["metadata"]
+        .as_array()
+        .expect("the workload's metadata files")
+    {
+        let document = read(&root.join(file.as_str().expect("a path")));
+        version = document["version"].clone();
+        subgraphs.extend(document["subgraphs"].as_array().expect("subgraphs").clone());
+    }
+    json!({ "version": version, "subgraphs": subgraphs }).to_string()
+}
+
+async fn start_engine_on(
+    metadata: &str,
+    auth_config: &str,
+    cors_allow_origin: &[String],
+    request_body_limit: usize,
+) -> SocketAddr {
     let (resolved_metadata, auth_config) = engine::resolve_metadata(
         &metadata,
         auth_config,
@@ -181,7 +220,7 @@ async fn the_route_sets_its_own_body_limit() {
     assert!(timing.contains("authentication_middleware"), "{timing}");
     assert!(timing.contains("total"), "{timing}");
     let body: Value = response.json().await.expect("a JSON body");
-    assert_eq!(body["result"]["tools"], json!([]), "{body}");
+    assert!(body["result"]["tools"].is_array(), "{body}");
 
     let oversized = json!({
         "jsonrpc": "2.0",
@@ -265,7 +304,8 @@ async fn a_listed_origin_replaces_loopback() {
 
 #[tokio::test]
 async fn rmcp_discovers_and_lists_through_the_route() {
-    let address = start_engine(&noauth_config(), &[], 10 * 1024 * 1024).await;
+    let address =
+        start_engine_on(&chinook_metadata(), &noauth_config(), &[], 10 * 1024 * 1024).await;
     let transport = StreamableHttpClientTransport::from_config(
         StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp")),
     );
@@ -288,7 +328,28 @@ async fn rmcp_discovers_and_lists_through_the_route() {
     assert_eq!(server.name, "MokeQL");
 
     let tools = client.list_tools(None).await.expect("tools/list");
-    assert!(tools.tools.is_empty(), "{tools:?}");
+    // The chinook workload's tools for `admin`, which rmcp parses.
+    let names: Vec<&str> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(
+        names,
+        [
+            "query_artist",
+            "get_artist_by_artist_id",
+            "query_albums",
+            "get_albums_by_album_id",
+            "query_tracks",
+            "get_tracks_by_track_id_opendd",
+            "query_genres",
+            "get_genres_by_genre_id",
+        ],
+        "{tools:?}"
+    );
+    for tool in &tools.tools {
+        let annotations = tool.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
+        assert_eq!(annotations.open_world_hint, Some(false), "{}", tool.name);
+        assert_eq!(tool.input_schema.get("type"), Some(&json!("object")));
+    }
     assert_eq!(tools.ttl_ms, Some(60_000), "{tools:?}");
     assert_eq!(tools.cache_scope, Some(CacheScope::Private), "{tools:?}");
     assert!(tools.next_cursor.is_none());

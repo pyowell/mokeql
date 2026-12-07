@@ -141,6 +141,7 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/mcp/benches/iai_mcp_tools_list.rs" = 1
 "crates/mcp/src/handle.rs" = 1
 "crates/mcp/tests/request_path.rs" = 1
+"crates/mcp/tests/tool_catalog.rs" = 1
 "crates/plan/Cargo.toml" = 2
 "crates/plan/src/column.rs" = 1
 "crates/plan/src/filter.rs" = 1

@@ -4,8 +4,9 @@
 //! `_meta` checks, dispatch, then the prebuilt body written around the request id.
 //! The catalog, the metadata, the session and the request are built in the setup,
 //! which is not counted; the response is returned, so freeing it is not counted
-//! either. The catalog of the JSON:API golden tests' metadata has no tools yet
-//! (#96 adds them), so the body is small; the count is the MCP layer's fixed cost.
+//! either. `admin` of the JSON:API golden tests' metadata lists its per-model
+//! tools; the prebuilt body is sent as its own chunk, never copied, so the count
+//! is the MCP layer's fixed cost whatever the list's size.
 //!
 //! `cargo xtask bench-gate` runs every `iai_*` bench target of the workspace on a
 //! pull request's head and on its merge base, and fails on an instruction-count
