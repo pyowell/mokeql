@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand
+// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand; the schema description names the MokeQL engine, from mokeql-brand
 use std::collections::BTreeSet;
 
 use chrono::NaiveDate;
@@ -83,7 +83,7 @@ impl schemars::JsonSchema for CompatibilityDate {
             metadata: Some(Box::new(schemars::schema::Metadata {
                 id: Some(mokeql_brand::schema_id(&Self::schema_name())),
                 title: Some(Self::schema_name()),
-                description: Some("Any backwards incompatible changes made to Hasura DDN after this date won't impact the metadata".to_owned()),
+                description: Some(format!("Any backwards incompatible changes made to the {} engine after this date won't impact the metadata", mokeql_brand::PRODUCT_NAME)),
                 ..Default::default()
             })),
             subschemas: Some(Box::new(schemars::schema::SubschemaValidation {

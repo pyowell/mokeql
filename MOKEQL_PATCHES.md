@@ -20,14 +20,15 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
 | `crates/auth/hasura-authn-core/src/lib.rs` | tests expect the role under x-mokeql-role |
 | `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names |
-| `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace |
-| `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand |
+| `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims |
+| `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims |
 | `crates/auth/hasura-authn-noauth/src/lib.rs` | the example noAuth config sets an x-mokeql-* session variable |
 | `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role |
 | `crates/auth/hasura-authn/Cargo.toml` | depends on mokeql-brand for the default JWT claims namespace |
 | `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-* |
 | `crates/compatibility/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
-| `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand |
+| `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand; the schema description names the MokeQL engine, from mokeql-brand |
+| `crates/compatibility/src/config.rs` | schema descriptions name the MokeQL engine |
 | `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand |
 | `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand |
 | `crates/engine/src/cors.rs` | exposes Server-Timing to cross-origin clients |
@@ -42,13 +43,16 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/graphql/frontend/src/types.rs` | adds the assemble_response span of the latency budget |
 | `crates/graphql/graphql-ws/tests/common.rs` | clients select the role with x-mokeql-role |
 | `crates/graphql/graphql-ws/tests/mod.rs` | clients select the role with x-mokeql-role |
+| `crates/jsonapi/Cargo.toml` | depends on mokeql-brand for the product name |
 | `crates/jsonapi/src/middleware.rs` | sends Server-Timing with the stage durations on every JSON:API response |
+| `crates/jsonapi/src/schema.rs` | the OpenAPI title is MokeQL JSON:API (alpha), from mokeql-brand |
 | `crates/metadata-resolve/Cargo.toml` | adds the iai_metadata_resolve instruction-count bench for the pull-request gate, and depends on mokeql-brand for the session variable prefixes |
 | `crates/metadata-resolve/src/stages/mod.rs` | warns when permissions read a session variable with the old upstream prefix (old_session_variables) |
 | `crates/metadata-resolve/src/types/warning.rs` | adds the warning for permissions that read a session variable with the old upstream prefix |
 | `crates/open-dds/Cargo.toml` | depends on mokeql-brand for the role session variable name |
 | `crates/open-dds/src/flags.rs` | JSON Schema $id URLs use the base from mokeql-brand |
-| `crates/open-dds/src/lib.rs` | JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other |
+| `crates/open-dds/src/graphql_config.rs` | schema descriptions name MokeQL |
+| `crates/open-dds/src/lib.rs` | JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other; schema descriptions name MokeQL, from mokeql-brand |
 | `crates/open-dds/src/permissions.rs` | JSON Schema $id URLs use the base from mokeql-brand, and the examples use x-mokeql-* session variables |
 | `crates/open-dds/src/plugins.rs` | the example plugin auth header is mokeql-brand's PLUGIN_AUTH_HEADER |
 | `crates/open-dds/src/session_variables.rs` | the role session variable is x-mokeql-role, from mokeql-brand |
@@ -324,6 +328,9 @@ They may differ from upstream without a notice; the rule is `NO_NOTICE` in `xtas
 | `static/auth/noauth_config_v3.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
 | `static/metadata.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
 | `crates/open-dds/metadata.jsonschema` | The plugin example's auth header renamed to mokeql-plugin-auth (#21): a generated test output, which cannot hold a comment. |
+| `crates/jsonapi/tests/openapi/generated_openapi_for_role_admin.snap` | Titles and descriptions name MokeQL (#18): generated test output, which cannot hold a comment. |
+| `crates/jsonapi/tests/openapi/generated_openapi_for_role_user_1.snap` | Titles and descriptions name MokeQL (#18): generated test output, which cannot hold a comment. |
+| `crates/jsonapi/tests/openapi/generated_openapi_for_role_user_2.snap` | Titles and descriptions name MokeQL (#18): generated test output, which cannot hold a comment. |
 
 ## Upstream files moved
 

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other
+// MokeQL modified this upstream file: JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other; schema descriptions name MokeQL, from mokeql-brand
 extern crate self as open_dds;
 
 use std::borrow::Cow;
@@ -80,7 +80,7 @@ impl_JsonSchema_with_OpenDd_for!(EnvironmentValue);
 #[derive(Serialize, Deserialize, Debug, Clone, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(title = "EnvironmentValue")]
-/// Either a literal string or a reference to a Hasura secret
+/// Either a literal string or a reference to an environment variable
 enum EnvironmentValueImpl {
     Value(String),
     ValueFromEnv(String),
@@ -188,8 +188,10 @@ impl traits::OpenDd for Metadata {
         };
         let metadata = schema_object.metadata();
         metadata.title = Some(Self::_schema_name());
-        metadata.description =
-            Some("All of the metadata required to run Hasura v3 engine.".to_owned());
+        metadata.description = Some(format!(
+            "All of the metadata required to run the {} engine.",
+            mokeql_brand::PRODUCT_NAME
+        ));
         schemars::schema::Schema::Object(schema_object)
     }
 

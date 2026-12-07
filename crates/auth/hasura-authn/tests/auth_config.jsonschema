@@ -325,7 +325,7 @@
     "JWTClaimsMap": {
       "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMap",
       "title": "JWTClaimsMap",
-      "description": "Can be used when Hasura claims are not all present in the single object, but individual claims are provided a JSON pointer within the decoded JWT and optionally a default value.",
+      "description": "Can be used when MokeQL claims are not all present in the single object, but individual claims are provided a JSON pointer within the decoded JWT and optionally a default value.",
       "type": "object",
       "required": [
         "x-mokeql-allowed-roles",
@@ -371,7 +371,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Look up the Hasura claims at the specified JSON Pointer and provide a default value if the lookup fails.",
+          "description": "Look up the MokeQL claims at the specified JSON Pointer and provide a default value if the lookup fails.",
           "type": "object",
           "required": [
             "path"
@@ -394,7 +394,7 @@
     "JWTClaimsMappingPathEntry_for_Role": {
       "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_Role",
       "title": "JWTClaimsMappingPathEntry",
-      "description": "Entry to lookup the Hasura claims at the specified JSON Pointer",
+      "description": "Entry to lookup the MokeQL claims at the specified JSON Pointer",
       "type": "object",
       "required": [
         "path"
@@ -440,7 +440,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Look up the Hasura claims at the specified JSON Pointer and provide a default value if the lookup fails.",
+          "description": "Look up the MokeQL claims at the specified JSON Pointer and provide a default value if the lookup fails.",
           "type": "object",
           "required": [
             "path"
@@ -457,7 +457,7 @@
     "JWTClaimsMappingPathEntry_for_Array_of_Role": {
       "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_Array_of_Role",
       "title": "JWTClaimsMappingPathEntry",
-      "description": "Entry to lookup the Hasura claims at the specified JSON Pointer",
+      "description": "Entry to lookup the MokeQL claims at the specified JSON Pointer",
       "type": "object",
       "required": [
         "path"
@@ -499,7 +499,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Look up the Hasura claims at the specified JSON Pointer and provide a default value if the lookup fails.",
+          "description": "Look up the MokeQL claims at the specified JSON Pointer and provide a default value if the lookup fails.",
           "type": "object",
           "required": [
             "path"
@@ -519,7 +519,7 @@
     "JWTClaimsMappingPathEntry_for_SessionVariableValue": {
       "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_SessionVariableValue",
       "title": "JWTClaimsMappingPathEntry",
-      "description": "Entry to lookup the Hasura claims at the specified JSON Pointer",
+      "description": "Entry to lookup the MokeQL claims at the specified JSON Pointer",
       "type": "object",
       "required": [
         "path"
@@ -547,7 +547,7 @@
     "JWTClaimsNamespace": {
       "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsNamespace",
       "title": "JWTClaimsNamespace",
-      "description": "Used when all of the Hasura claims are present in a single object within the decoded JWT.",
+      "description": "Used when all of the MokeQL claims are present in a single object within the decoded JWT.",
       "type": "object",
       "required": [
         "claimsFormat",
@@ -555,7 +555,7 @@
       ],
       "properties": {
         "claimsFormat": {
-          "description": "Format in which the Hasura claims will be present.",
+          "description": "Format in which the MokeQL claims will be present.",
           "allOf": [
             {
               "$ref": "#/definitions/JWTClaimsFormat"
@@ -563,7 +563,7 @@
           ]
         },
         "location": {
-          "description": "Pointer to lookup the Hasura claims within the decoded claims.",
+          "description": "Pointer to lookup the MokeQL claims within the decoded claims.",
           "type": "string",
           "format": "JSON pointer"
         }
@@ -813,7 +813,7 @@
     "EnvironmentValue": {
       "$id": "https://mokeql.example/jsonschemas/EnvironmentValue",
       "title": "EnvironmentValue",
-      "description": "Either a literal string or a reference to a Hasura secret",
+      "description": "Either a literal string or a reference to an environment variable",
       "oneOf": [
         {
           "type": "object",
