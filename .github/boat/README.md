@@ -19,7 +19,7 @@ Heavy work for MokeQL runs on throwaway [boat](https://docs.boat.dev/llms.txt) s
 
 It runs:
 
-0. `cargo xtask patches --check`, in seconds: `MOKEQL_PATCHES.md` is current, and every upstream file that differs from upstream carries the MokeQL notice. A sandbox gets no git history, so there it checks the notices and the list only; CI, with the whole history, runs all of it.
+0. `cargo xtask patches --check`, in seconds: `MOKEQL_PATCHES.md` is current, and every upstream file that differs from upstream carries the MokeQL notice. A sandbox gets no git history, so there it checks the notices and the list only; CI, with the whole history, runs all of it. Then `cargo xtask brand-check`, in about a second: no file has the upstream brand name more often than `brand-allowlist.toml` allows (`xtask/src/brand.rs`).
 1. `cargo fmt --all -- --check`
 2. `cargo check --workspace --all-targets --locked`
 3. `cargo clippy --workspace --all-targets --locked`. Warnings are printed and do not fail the run, as in the GitHub-hosted CI this replaces; making them fail is a separate ticket.
