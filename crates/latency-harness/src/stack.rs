@@ -122,7 +122,7 @@ impl Running {
         bin_dir: &Path,
         cpus: &str,
     ) -> anyhow::Result<()> {
-        let mut command = pinned(cpus, &bin_dir.join("mokeql"));
+        let mut command = pinned(cpus, &engine_binary(bin_dir));
         command
             .arg("--metadata-path")
             .arg(metadata)
@@ -192,6 +192,19 @@ impl Drop for Running {
                 .stderr(Stdio::null())
                 .status();
         }
+    }
+}
+
+/// The engine binary in `bin_dir`: `mokeql`, or `engine` in a build from
+/// before the rename (#73), such as the upstream base an `upstream` variant
+/// measures. Without either, `mokeql`, so the error names the current one.
+pub fn engine_binary(bin_dir: &Path) -> PathBuf {
+    let mokeql = bin_dir.join("mokeql");
+    let engine = bin_dir.join("engine");
+    if !mokeql.is_file() && engine.is_file() {
+        engine
+    } else {
+        mokeql
     }
 }
 
@@ -322,5 +335,18 @@ mod tests {
         let cpus = Cpus::new(2).unwrap();
         assert_eq!((cpus.all.as_str(), cpus.others.as_str()), ("0-1", "1"));
         assert!(Cpus::new(1).is_err());
+    }
+
+    #[test]
+    fn engine_binary_falls_back_to_the_name_before_the_rename() {
+        let name = format!("latency-harness-bin-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(engine_binary(&dir), dir.join("mokeql"));
+        std::fs::write(dir.join("engine"), "").unwrap();
+        assert_eq!(engine_binary(&dir), dir.join("engine"));
+        std::fs::write(dir.join("mokeql"), "").unwrap();
+        assert_eq!(engine_binary(&dir), dir.join("mokeql"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

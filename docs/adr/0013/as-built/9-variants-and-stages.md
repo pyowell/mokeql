@@ -12,7 +12,7 @@ Two additions to `crates/latency-harness`: `bench` measures several engine build
 | `report` | A profile's `variant` and `across_runs` (each figure's median across runs, its min, max and spread, per query and per stage); a run's `stages` |
 | `stats` | `median` |
 | `bench` | `--variant NAME=DIR` (repeatable): one engine per run, the variants' order rotating each round, so each round measures every variant in the same minute; `--stages NAME` and `--stages-one-in N` mark the variant whose client samples and receives spans. Run files are named after profile, variant and run |
-| `stack`, `workload` | Every engine `bench` starts gets `--otlp-endpoint http://127.0.0.1:4317`; a workload's engine takes `env` (here the sampler and batch exporter settings) |
+| `stack`, `workload` | Every engine `bench` starts gets `--otlp-endpoint http://127.0.0.1:4317`, and is `mokeql` in its directory or, failing that, `engine` (a build from before the rename of #73, such as the upstream base); a workload's engine takes `env` (here the sampler and batch exporter settings) |
 
 `latency-harness run --stages-one-in N [--otlp-listen ADDR]` measures stages against an engine that is already running and exports there with `OTEL_TRACES_SAMPLER=parentbased_always_off`. `cargo xtask bench <workload> -- <args>` passes the arguments after `--` to `latency-harness bench`.
 

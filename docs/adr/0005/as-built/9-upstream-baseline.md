@@ -44,6 +44,8 @@ cargo xtask bench crates/latency-harness/workloads/chinook.json --repeat 5 -- \
   --stages mokeql-stages --stages-one-in 10
 ```
 
+The engine binary has been `mokeql` since #73 (`cargo xtask bench` builds it under that name); the harness starts `engine` instead in a directory that has no `mokeql`, as in the upstream tree, so the command above still measures both.
+
 The report's `stamp.engine_commit`, `7f31178`, is this branch's harness commit before it was rebased onto `main` (the rebase, `3a397b72b`, has the same harness and engine files; the review fixes after it change no measurement). Its engine code is `726c7b8`'s. One hand-made sandbox ran the builds, the harness's checks and tests, a 3-second dry run and the bench (one boat start), and was deleted afterwards.
 
 ## How stages are measured
