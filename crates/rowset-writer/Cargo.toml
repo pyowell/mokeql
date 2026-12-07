@@ -1,0 +1,47 @@
+[package]
+name = "rowset-writer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Writes NDC RowSets straight to JSON response bytes against an output shape (ADR 0014)"
+
+[lib]
+bench = false
+
+# Time per response, writer against today's `Value` tree: criterion's median,
+# then p50 and p99 of single writes timed in a loop.
+[[bench]]
+name = "rowset_write"
+harness = false
+
+# Allocations per response (dhat), writer against today's `Value` tree.
+[[bench]]
+name = "rowset_write_allocs"
+harness = false
+
+# Instruction counts of the writer, for the pull-request gate
+# (`cargo xtask bench-gate`). Every bench target named `iai_*` is in the gate.
+[[bench]]
+name = "iai_rowset_write"
+harness = false
+
+[dependencies]
+base64 = { workspace = true }
+http = { workspace = true }
+# ndc-models' rows are indexmap's maps, and it does not re-export the crate.
+indexmap = { workspace = true }
+ndc-models = { workspace = true }
+# Not used here: the workspace's serde turns on the `rc` feature that
+# ndc-models' `arc-relation` feature needs but does not ask for itself, so the
+# crate builds on its own (`-p rowset-writer`).
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+dhat = "0.3"
+iai-callgrind = { workspace = true }
+mimalloc = { workspace = true }
+
+[lints]
+workspace = true

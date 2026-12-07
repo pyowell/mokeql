@@ -14,7 +14,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `.gitignore` | ignores secrets and real data, so they never reach a boat sandbox |
 | `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes; names the engine binary mokeql |
 | `CONTRIBUTING.md` | rewritten for MokeQL (DCO sign-off, upstream syncs) |
-| `Cargo.toml` | adds the xtask, latency-harness, mokeql-brand and mokeql-migrate crates to the workspace and pins iai-callgrind for the instruction-count gate |
+| `Cargo.toml` | adds the xtask, latency-harness, mokeql-brand, mokeql-migrate and rowset-writer crates to the workspace and pins iai-callgrind for the instruction-count gate |
 | `Dockerfile` | copies the xtask workspace crate into the build; builds and runs the engine binary as mokeql |
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |

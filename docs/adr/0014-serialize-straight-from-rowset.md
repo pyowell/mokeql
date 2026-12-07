@@ -164,4 +164,4 @@ There is also a tension with step 2. serde_json's `RawValue` works only with ser
 
 ## Notes as built
 
-None yet.
+- [As built: crates/rowset-writer, the writer and its micro bench](0014/as-built/77-rowset-writer.md)
