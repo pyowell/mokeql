@@ -751,5 +751,6 @@ reason = "MokeQL's own docs and tooling: plain statements of where MokeQL comes 
 "scripts/sync-upstream.sh" = 3
 "xtask/src/brand.rs" = 2
 "xtask/tests/brand_check.rs" = 1
-# New ADRs and As-built notes, which often name what they rename.
-"docs/adr/**/*.md" = 10
+# New As-built notes, which often name what their ticket renames. ADR bodies
+# keep their own lines: a new ADR that names it adds one.
+"docs/adr/*/as-built/*.md" = 10

@@ -170,6 +170,15 @@ struct Allowlist {
     entries: Vec<Entry>,
 }
 
+/// An `[[allow]]` group while it is parsed.
+struct Group {
+    reason: Option<String>,
+    /// The line its `[[allow]]` is on.
+    line: usize,
+    /// How many files it lists.
+    files: usize,
+}
+
 /// Where the parser is in the allowlist.
 enum Section {
     Top,
@@ -184,9 +193,7 @@ impl Allowlist {
         let mut entries: Vec<Entry> = Vec::new();
         let mut seen: HashMap<String, usize> = HashMap::new();
         let mut section = Section::Top;
-        // The current group: its reason, the line it starts on, and how many
-        // files it has.
-        let mut group: Option<(Option<String>, usize, usize)> = None;
+        let mut group: Option<Group> = None;
         let mut groups = Vec::new();
 
         for (index, raw) in text.lines().enumerate() {
@@ -200,7 +207,11 @@ impl Allowlist {
                 match without_comment(line) {
                     "[[allow]]" => {
                         groups.extend(group.take());
-                        group = Some((None, number, 0));
+                        group = Some(Group {
+                            reason: None,
+                            line: number,
+                            files: 0,
+                        });
                         section = Section::Group;
                     }
                     "[allow.files]" => match (&section, &group) {
@@ -222,7 +233,7 @@ impl Allowlist {
             }
             let (key, value) = parse_pair(line).map_err(at)?;
             match (&section, &mut group) {
-                (Section::Group, Some((reason, _, _))) => match (key.as_str(), value) {
+                (Section::Group, Some(Group { reason, .. })) => match (key.as_str(), value) {
                     ("reason", Value::Text(text)) if reason.is_none() => {
                         if text.trim().is_empty() {
                             return Err(at("the reason is empty".to_string()));
@@ -241,7 +252,7 @@ impl Allowlist {
                         )));
                     }
                 },
-                (Section::Files, Some((reason, _, files))) => {
+                (Section::Files, Some(Group { reason, files, .. })) => {
                     let Value::Count(max) = value else {
                         return Err(at(format!(
                             "`{key}` must be given a whole number, the most matches allowed"
@@ -271,7 +282,12 @@ impl Allowlist {
             }
         }
         groups.extend(group);
-        for (reason, line, files) in groups {
+        for Group {
+            reason,
+            line,
+            files,
+        } in groups
+        {
             if reason.is_none() {
                 return Err(format!(
                     "{ALLOWLIST}:{line}: the `[[allow]]` group gives no reason"
@@ -334,6 +350,9 @@ fn parse_pair(line: &str) -> Result<(String, Value), String> {
         let end = rest
             .find(|c: char| !c.is_ascii_digit())
             .unwrap_or(rest.len());
+        if end > 1 && rest.starts_with('0') {
+            return Err(format!("the value of `{key}` has a leading zero"));
+        }
         let number = rest[..end].parse::<usize>().map_err(|_| {
             format!("the value of `{key}` must be a quoted string or a whole number")
         })?;
@@ -412,19 +431,24 @@ fn segments_match(pattern: &[&str], path: &[&str]) -> bool {
         None => path.is_empty(),
         Some((&"**", rest)) => (0..=path.len()).any(|skip| segments_match(rest, &path[skip..])),
         Some((first, rest)) => path.split_first().is_some_and(|(segment, path)| {
-            segment_matches(first.as_bytes(), segment.as_bytes()) && segments_match(rest, path)
+            segment_matches(
+                &first.chars().collect::<Vec<_>>(),
+                &segment.chars().collect::<Vec<_>>(),
+            ) && segments_match(rest, path)
         }),
     }
 }
 
-fn segment_matches(pattern: &[u8], segment: &[u8]) -> bool {
+fn segment_matches(pattern: &[char], segment: &[char]) -> bool {
     match pattern.split_first() {
         None => segment.is_empty(),
-        Some((b'*', rest)) => {
+        Some(('*', rest)) => {
             (0..=segment.len()).any(|skip| segment_matches(rest, &segment[skip..]))
         }
-        Some((b'?', rest)) => !segment.is_empty() && segment_matches(rest, &segment[1..]),
-        Some((byte, rest)) => segment.first() == Some(byte) && segment_matches(rest, &segment[1..]),
+        Some(('?', rest)) => !segment.is_empty() && segment_matches(rest, &segment[1..]),
+        Some((wanted, rest)) => {
+            segment.first() == Some(wanted) && segment_matches(rest, &segment[1..])
+        }
     }
 }
 
@@ -450,7 +474,7 @@ impl Problem {
                 "`{file}`: {found} match(es) (lines {}), and no entry of {ALLOWLIST} applies to \
                  it. Rename them; or, only if the name must stay, add the file to the \
                  `[[allow]]` group whose reason fits:\n    \"{file}\" = {found}",
-                lines(root, file)
+                first_matching_lines(root, file)
             ),
             Problem::Over {
                 file,
@@ -462,14 +486,14 @@ impl Problem {
                 "`{file}`: {found} match(es) (lines {}), over the {max} its entry `{pattern}` \
                  allows ({reason}). Rename the new ones; or, only if they must stay, raise the \
                  entry in the same pull request and say why there.",
-                lines(root, file)
+                first_matching_lines(root, file)
             ),
         }
     }
 }
 
 /// The first matching lines of `file`, for a report.
-fn lines(root: &Path, file: &str) -> String {
+fn first_matching_lines(root: &Path, file: &str) -> String {
     let text = fs::read(root.join(file)).unwrap_or_default();
     let shown = matching_lines(&text, SHOWN_LINES + 1);
     let mut list = shown
@@ -658,6 +682,7 @@ reason = "Design docs"
         assert!(glob_matches("docs/**/*.md", "docs/a.md"));
         assert!(glob_matches("src/?.rs", "src/a.rs"));
         assert!(!glob_matches("src/?.rs", "src/ab.rs"));
+        assert!(glob_matches("src/?.rs", "src/\u{e9}.rs"));
         assert!(!glob_matches("src/*", "src/a/b.rs"));
     }
 
@@ -687,6 +712,7 @@ reason = "Design docs"
         assert!(error(&format!("{group}\"a\" = 1\n\"a\" = 2\n")).contains("listed twice"));
         assert!(error(&format!("{group}\"a\" = \"one\"\n")).contains("whole number"));
         assert!(error(&format!("{group}\"a\" = -1\n")).contains("whole number"));
+        assert!(error(&format!("{group}\"a\" = 01\n")).contains("leading zero"));
         assert!(error(&format!("{group}\"a\" = 1 2\n")).contains("unexpected"));
         assert!(error(&format!("{group}\"/a\" = 1\n")).contains("relative"));
         assert!(error(&format!("{group}\"a/../b\" = 1\n")).contains("segment"));
