@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand
+// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -31,7 +31,10 @@ pub enum Error {
     ErrorDecodingAuthorizationHeader(jwt::errors::Error),
     #[error("`kid` (Key ID) header claim not found in the header")]
     KidHeaderNotFound,
-    #[error("Expected the Hasura claims to be a String when `claimsFormat` is `stringifiedJson`")]
+    #[error(
+        "Expected the {product} claims to be a String when `claimsFormat` is `stringifiedJson`",
+        product = mokeql_brand::PRODUCT_NAME
+    )]
     ExpectedStringifiedJson,
     #[error("The default role is not present in the allowed roles")]
     DisallowedDefaultRole,
@@ -79,11 +82,11 @@ pub enum InternalError {
     JWTDecodingKeyError(jwt::errors::Error),
     #[error("Error while decoding the JWT: {0}")]
     JWTDecodingError(jwt::errors::Error),
-    #[error("Hasura claims not found in the JWT at {path:}")]
+    #[error("{product} claims not found in the JWT at {path:}", product = mokeql_brand::PRODUCT_NAME)]
     HasuraClaimsNotFound { path: String },
-    #[error("Hasura claims is expected to be a JSON object value.")]
+    #[error("{product} claims is expected to be a JSON object value.", product = mokeql_brand::PRODUCT_NAME)]
     HasuraClaimsShouldBeAnObject,
-    #[error("Error in parsing the Hasura claims map: {0}")]
+    #[error("Error in parsing the {product} claims map: {0}", product = mokeql_brand::PRODUCT_NAME)]
     JSONParseError(serde_json::Error),
     #[error("Duplicate allowed role found in the JWT claims")]
     DuplicateAllowedRoleFound,
@@ -248,7 +251,7 @@ fn json_pointer_schema(generator: &mut SchemaGenerator) -> Schema {
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "JWTClaimsMappingPathEntry")]
-/// Entry to lookup the Hasura claims at the specified JSON Pointer
+/// Entry to lookup the MokeQL claims at the specified JSON Pointer
 pub struct JWTClaimsMappingPathEntry<T> {
     /// JSON pointer to find the particular claim in the decoded
     /// JWT token.
@@ -265,7 +268,7 @@ pub struct JWTClaimsMappingPathEntry<T> {
 pub enum JWTClaimsMappingEntry<T> {
     /// Literal value of the claims mapping
     Literal(T),
-    /// Look up the Hasura claims at the specified JSON Pointer
+    /// Look up the MokeQL claims at the specified JSON Pointer
     /// and provide a default value if the lookup fails.
     Path(JWTClaimsMappingPathEntry<T>),
 }
@@ -275,7 +278,7 @@ pub enum JWTClaimsMappingEntry<T> {
 // This causes the flattened custom_claims to be included in the JSON schema (see https://github.com/GREsau/schemars/issues/259)
 // It is only required in v0.8 and is apparently fixed in v1.0 (which is in alpha at time of writing)
 #[schemars(deny_unknown_fields)]
-/// Can be used when Hasura claims are not all present in the single object, but individual
+/// Can be used when MokeQL claims are not all present in the single object, but individual
 /// claims are provided a JSON pointer within the decoded JWT and optionally a default value.
 pub struct JWTClaimsMap {
     #[serde(rename = "x-mokeql-default-role")]
@@ -295,11 +298,11 @@ pub struct JWTClaimsMap {
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "JWTClaimsNamespace")]
-/// Used when all of the Hasura claims are present in a single object within the decoded JWT.
+/// Used when all of the MokeQL claims are present in a single object within the decoded JWT.
 pub struct JWTClaimsNamespace {
-    /// Format in which the Hasura claims will be present.
+    /// Format in which the MokeQL claims will be present.
     pub claims_format: JWTClaimsFormat,
-    /// Pointer to lookup the Hasura claims within the decoded claims.
+    /// Pointer to lookup the MokeQL claims within the decoded claims.
     #[schemars(schema_with = "json_pointer_schema")]
     pub location: PointerBuf,
 }

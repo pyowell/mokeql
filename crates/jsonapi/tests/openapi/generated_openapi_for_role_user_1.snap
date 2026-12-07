@@ -6,7 +6,7 @@ expression: generated_openapi
   "Ok": {
     "openapi": "3.1.0",
     "info": {
-      "title": "Hasura JSONAPI (alpha)",
+      "title": "MokeQL JSON:API (alpha)",
       "description": "REST API generated to match the JSON:API spec: https://jsonapi.org",
       "version": "0.1"
     },

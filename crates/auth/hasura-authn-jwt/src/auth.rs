@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace
+// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims
 use axum::http::HeaderMap;
 use hasura_authn_core::{self as auth_base, Identity, Role, SESSION_VARIABLE_ROLE};
 use std::collections::{HashMap, HashSet};
@@ -59,8 +59,8 @@ pub async fn authenticate_request(
                             get_authorization_token(&jwt_config.token_location, headers)?;
                         let hasura_claims = tracer
                             .in_span_async(
-                                "decode_and_parse_hasura_claims",
-                                "Decode and parse Hasura claims",
+                                "decode_and_parse_jwt_claims",
+                                "Decode and parse JWT claims",
                                 SpanVisibility::Internal,
                                 || {
                                     Box::pin(decode_and_parse_hasura_claims(

@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "OpenDdMetadata",
-  "description": "All of the metadata required to run Hasura v3 engine.",
+  "description": "All of the metadata required to run the MokeQL engine.",
   "anyOf": [
     {
       "type": "array",
@@ -1944,7 +1944,7 @@
     "EnvironmentValue": {
       "$id": "https://mokeql.example/jsonschemas/EnvironmentValue",
       "title": "EnvironmentValue",
-      "description": "Either a literal string or a reference to a Hasura secret",
+      "description": "Either a literal string or a reference to an environment variable",
       "oneOf": [
         {
           "type": "object",
@@ -2348,7 +2348,7 @@
     "GraphqlApolloFederationConfig": {
       "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlApolloFederationConfig",
       "title": "GraphqlApolloFederationConfig",
-      "description": "Configuration for the GraphQL schema of Hasura features for Apollo Federation.",
+      "description": "Configuration for the GraphQL schema of MokeQL features for Apollo Federation.",
       "type": "object",
       "required": [
         "enableRootFields"
@@ -2364,7 +2364,7 @@
     "GraphqlConfigV1": {
       "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlConfigV1",
       "title": "GraphqlConfigV1",
-      "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) Hasura provides 2. What features should be enabled/disabled across the subgraphs",
+      "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) MokeQL provides 2. What features should be enabled/disabled across the subgraphs",
       "type": "object",
       "required": [
         "mutation",
@@ -4278,7 +4278,7 @@
     "MutationGraphqlConfig": {
       "$id": "https://mokeql.example/jsonschemas/metadata/MutationGraphqlConfig",
       "title": "MutationGraphqlConfig",
-      "description": "Configuration for the GraphQL schema of Hasura features for mutations.",
+      "description": "Configuration for the GraphQL schema of MokeQL features for mutations.",
       "type": "object",
       "required": [
         "rootOperationTypeName"
@@ -5044,7 +5044,7 @@
         {
           "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlConfig",
           "title": "GraphqlConfig",
-          "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) Hasura provides 2. What features should be enabled/disabled across the subgraphs",
+          "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) MokeQL provides 2. What features should be enabled/disabled across the subgraphs",
           "oneOf": [
             {
               "type": "object",
@@ -6486,7 +6486,7 @@
         {
           "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlConfig",
           "title": "GraphqlConfig",
-          "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) Hasura provides 2. What features should be enabled/disabled across the subgraphs",
+          "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) MokeQL provides 2. What features should be enabled/disabled across the subgraphs",
           "oneOf": [
             {
               "type": "object",
@@ -7019,7 +7019,7 @@
     "QueryGraphqlConfig": {
       "$id": "https://mokeql.example/jsonschemas/metadata/QueryGraphqlConfig",
       "title": "QueryGraphqlConfig",
-      "description": "Configuration for the GraphQL schema of Hasura features for queries. `None` means disable the feature.",
+      "description": "Configuration for the GraphQL schema of MokeQL features for queries. `None` means disable the feature.",
       "type": "object",
       "required": [
         "rootOperationTypeName"
@@ -7867,7 +7867,7 @@
     "SubscriptionGraphqlConfig": {
       "$id": "https://mokeql.example/jsonschemas/metadata/SubscriptionGraphqlConfig",
       "title": "SubscriptionGraphqlConfig",
-      "description": "Configuration for the GraphQL schema of Hasura features for subscriptions.",
+      "description": "Configuration for the GraphQL schema of MokeQL features for subscriptions.",
       "type": "object",
       "required": [
         "rootOperationTypeName"

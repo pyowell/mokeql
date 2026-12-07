@@ -26,6 +26,7 @@ mod domain_names;
 mod old_session_variables;
 mod plugin_auth_header;
 mod role_names;
+mod titles;
 
 /// The decision this module implements.
 const ADR: &str = "docs/adr/0012-patch-list-generated-from-notices-in-files.md";
@@ -88,6 +89,7 @@ const NO_NOTICE: &[(&[&str], &str)] = &[
     (domain_names::FILES, domain_names::REASON),
     (docs_and_examples::FILES, docs_and_examples::REASON),
     (plugin_auth_header::FILES, plugin_auth_header::REASON),
+    (titles::FILES, titles::REASON),
 ];
 
 /// An upstream file MokeQL moves to another path.

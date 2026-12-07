@@ -3505,6 +3505,7 @@ dependencies = [
  "jsonapi 0.7.0",
  "jsonpath",
  "metadata-resolve",
+ "mokeql-brand",
  "ndc-models 0.2.12",
  "oas3",
  "open-dds",

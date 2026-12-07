@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the OpenAPI title is MokeQL JSON:API (alpha), from mokeql-brand
 use crate::catalog::{Model, ObjectType, State};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -132,7 +133,7 @@ pub fn empty_schema() -> oas3::Spec {
 
 pub fn openapi_schema(state: &State) -> Result<oas3::Spec, SchemaError> {
     let info = oas3::spec::Info {
-        title: "Hasura JSONAPI (alpha)".into(),
+        title: format!("{} JSON:API (alpha)", mokeql_brand::PRODUCT_NAME),
         summary: None,
         description: Some(
             "REST API generated to match the JSON:API spec: https://jsonapi.org".into(),
