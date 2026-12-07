@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: sends the connector name header as x-mokeql-connector-name, from mokeql-brand
 pub mod client;
 pub mod migration;
 pub mod plugins;
@@ -25,7 +26,7 @@ use tracing_util::{AttributeVisibility, SpanVisibility, set_attribute_on_active_
 use crate::error;
 use engine_types::{HttpContext, ProjectId};
 
-const CONNECTOR_NAME_HEADER: &str = "x-hasura-connector-name";
+use mokeql_brand::CONNECTOR_NAME_HEADER;
 
 /// Executes a NDC operation
 pub async fn execute_ndc_query(

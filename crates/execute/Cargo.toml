@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: depends on mokeql-brand for the connector name header
 [package]
 name = "execute"
 version.workspace = true
@@ -12,6 +13,7 @@ engine-types = { path = "../engine-types" }
 graphql-schema = { path = "../graphql/schema" }
 lang-graphql = { path = "../graphql/lang-graphql" }
 metadata-resolve = { path = "../metadata-resolve" }
+mokeql-brand = { path = "../mokeql-brand" }
 hasura-authn-core = { path = "../auth/hasura-authn-core" }
 pre-ndc-request-plugin = { path = "../plugins/pre-ndc-request-plugin" }
 pre-ndc-response-plugin = { path = "../plugins/pre-ndc-response-plugin" }

@@ -23,11 +23,14 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role |
 | `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, from mokeql-brand |
 | `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, and jsonwebtoken for the x-mokeql role-name test |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default |
+| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
 | `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span |
 | `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget |
+| `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
+| `crates/execute/src/ndc.rs` | sends the connector name header as x-mokeql-connector-name, from mokeql-brand |
 | `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it |
 | `crates/graphql/frontend/src/steps.rs` | names the normalize span after its stage of the latency budget |
 | `crates/graphql/frontend/src/types.rs` | adds the assemble_response span of the latency budget |

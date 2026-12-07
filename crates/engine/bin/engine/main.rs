@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand
 use clap::Parser;
 use engine::{
     StartupError, VERSION, get_base_routes, get_cors_layer, get_jsonapi_route, get_metadata_routes,
@@ -77,8 +78,8 @@ struct ServerOptions {
     otel_service_name: Option<String>,
 
     /// The name of the header used to specify the auth mode when using alternative Auth Modes.
-    /// Defaults to "X-Hasura-Auth-Mode" if not specified.
-    #[arg(long, env = "AUTH_MODE_HEADER", default_value = "X-Hasura-Auth-Mode")]
+    /// Defaults to "X-MokeQL-Auth-Mode" if not specified.
+    #[arg(long, env = "AUTH_MODE_HEADER", default_value = mokeql_brand::AUTH_MODE_HEADER)]
     auth_mode_header: String,
 
     /// Maximum size of response for NDC responses in bytes
