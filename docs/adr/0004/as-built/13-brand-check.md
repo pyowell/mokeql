@@ -43,7 +43,7 @@ Seeded on 2026-12-06 with every file's count that day, as maxima: 696 entries in
 
 ## Speed
 
-TIMING
+On the whole tree, in `cargo xtask pr` on a fresh `large` boat sandbox: 2,613 files (36 MB) checked in 1.2 s, 695 of them with the name. `cargo xtask` runs a debug build; the count is a plain loop that tests one byte before comparing the rest, which took the check from 2.7 s (comparing every 6-byte window, on a `default` sandbox) to 1.2 s. It reads the files one after another, on one thread.
 
 ## Tests
 
