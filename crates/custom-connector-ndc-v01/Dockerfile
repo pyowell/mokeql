@@ -1,9 +1,8 @@
-# The custom connector that speaks NDC v0.1 (this directory), for the
-# docker-compose service `custom_connector_ndc_v01` on port 8101. The build
-# context is this directory, so only its few files go to the builder.
+# The NDC v0.1 custom connector (README.md). The build context is this
+# directory, so only its few files go to the builder.
 
-# The Rust version the copy was built with when it was taken (July 2024): its
-# locked dependencies predate newer compilers' lints and breaking changes.
+# The toolchain of the commit the copy was taken from: its locked
+# dependencies predate newer compilers.
 FROM rust:1.79.0-bookworm AS builder
 
 WORKDIR /app

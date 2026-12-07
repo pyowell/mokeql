@@ -26,7 +26,7 @@ The image tag (`bef8a750…`) is a commit of a repository that is not public, so
 - `every_custom_connector_service_is_built_here`: the three `custom_connector*` services of `docker-compose.yaml` each have `build`, and any `image` next to it is a local `build.internal/` tag.
 - `services_reads_names_and_direct_keys`: the small indentation reader the second test uses.
 
-On a fresh `large` boat sandbox (Dec 7, 2026):
+On a fresh `large` boat sandbox (Dec 6, 2026):
 
 - `docker compose -f docker-compose.yaml build custom_connector_ndc_v01`: 27 s from nothing (dependencies included); the binary answers `/capabilities` with NDC version `0.1.3`.
 - `just test` (every service of `just start-docker-test-deps` built or pulled, then `cargo nextest run` and the doctests over the workspace): exit 0 in 518 s, 557 tests run, 557 passed, none skipped. That includes the engine's `execution` (98) and `relationship` (49) binaries, whose NDC v0.1 cases call port 8101; every custom connector service was healthy at the end.
@@ -34,3 +34,5 @@ On a fresh `large` boat sandbox (Dec 7, 2026):
 ## Open
 
 - The copy is frozen at July 2024 and builds with Rust 1.79. If the NDC v0.1 code path is ever removed from the engine, this crate and the service go with it.
+- `cargo-audit` (the Checks step and the nightly) reads the root `Cargo.lock` only, so this crate's lockfile (axum 0.6, hyper 0.14) is never audited. It is a test connector that never ships; auditing it is a ticket of its own if that changes.
+- Spec [08](../../../spec/08-rebranding.md) (the phase A row, "built from `crates/custom-connector`") and [07](../../../spec/07-rust-only.md) (test connectors) name only `crates/custom-connector`; the NDC v0.1 service is built from `crates/custom-connector-ndc-v01`. The spec is Paul's to update.

@@ -43,42 +43,51 @@ struct Service {
     body: Vec<String>,
 }
 
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
 impl Service {
-    /// The value of a key directly under the service, if it has one.
-    fn key(&self, key: &str) -> Option<&str> {
+    /// The value of a key directly under the service (at the indentation of
+    /// the service's first key), if it has one.
+    fn direct_value(&self, key: &str) -> Option<&str> {
+        let key_indent = self.body.iter().map(String::as_str).map(indent).min()?;
         let prefix = format!("{key}:");
-        self.body.iter().find_map(|line| {
-            let trimmed = line.trim_start();
-            if line.len() - trimmed.len() != 4 {
-                return None;
-            }
-            trimmed.strip_prefix(&prefix).map(str::trim)
-        })
+        self.body
+            .iter()
+            .filter(|line| indent(line) == key_indent)
+            .find_map(|line| line.trim_start().strip_prefix(&prefix).map(str::trim))
     }
 }
 
-/// The services under the top-level `services:` key, read by indentation
-/// (two spaces per level, as the repository's compose files are written).
+/// The services under the top-level `services:` key, read by indentation:
+/// a service is a line at the indentation of the first one under
+/// `services:`, its body the deeper lines after it.
 fn services(yaml: &str) -> Vec<Service> {
     let mut services: Vec<Service> = Vec::new();
     let mut in_services = false;
+    let mut service_indent: Option<usize> = None;
     for line in yaml.lines() {
         let trimmed = line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = line.len() - trimmed.len();
-        if indent == 0 {
+        let depth = indent(line);
+        if depth == 0 {
             in_services = trimmed == "services:";
-        } else if in_services && indent == 2 {
-            let name = trimmed
-                .strip_suffix(':')
-                .expect("a service name ends with a colon");
+            continue;
+        }
+        if !in_services {
+            continue;
+        }
+        let service_depth = *service_indent.get_or_insert(depth);
+        if depth == service_depth {
+            let name = trimmed.split(':').next().unwrap_or(trimmed).trim();
             services.push(Service {
                 name: name.to_string(),
                 body: Vec::new(),
             });
-        } else if in_services && let Some(service) = services.last_mut() {
+        } else if let Some(service) = services.last_mut() {
             service.body.push(line.to_string());
         }
     }
@@ -123,11 +132,11 @@ fn every_custom_connector_service_is_built_here() {
     }
     for service in &connectors {
         assert!(
-            service.key("build").is_some(),
+            service.direct_value("build").is_some(),
             "service {} has no `build`, so compose would pull its image",
             service.name
         );
-        if let Some(image) = service.key("image") {
+        if let Some(image) = service.direct_value("image") {
             assert!(
                 image.starts_with(LOCAL_TAG_PREFIX),
                 "service {} names image {image}; only a local {LOCAL_TAG_PREFIX} tag may sit next to `build`",
@@ -158,8 +167,31 @@ volumes:
     let parsed = services(yaml);
     let names: Vec<&str> = parsed.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["one", "two"]);
-    assert_eq!(parsed[0].key("build"), Some(""));
-    assert_eq!(parsed[0].key("image"), Some("build.internal/one:ci"));
-    assert_eq!(parsed[1].key("build"), None);
-    assert_eq!(parsed[1].key("image"), Some("example/two:1"));
+    assert_eq!(parsed[0].direct_value("build"), Some(""));
+    assert_eq!(
+        parsed[0].direct_value("image"),
+        Some("build.internal/one:ci")
+    );
+    assert_eq!(parsed[1].direct_value("build"), None);
+    assert_eq!(parsed[1].direct_value("image"), Some("example/two:1"));
+}
+
+#[test]
+fn services_follows_the_file_s_own_indentation() {
+    let yaml = "\
+services:
+    one: &base
+        image: example/one:1
+        environment:
+            image: not-a-direct-key
+    two:
+        <<: *base
+        build: .
+";
+    let parsed = services(yaml);
+    let names: Vec<&str> = parsed.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["one", "two"]);
+    assert_eq!(parsed[0].direct_value("image"), Some("example/one:1"));
+    assert_eq!(parsed[1].direct_value("build"), Some("."));
+    assert_eq!(parsed[1].direct_value("image"), None);
 }

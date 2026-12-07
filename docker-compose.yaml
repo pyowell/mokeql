@@ -219,9 +219,8 @@ services:
       retries: 20
 
   custom_connector_ndc_v01:
-    # The custom connector as it was before it moved to NDC v0.2, built from
-    # its frozen copy in crates/custom-connector-ndc-v01. No `image`: compose
-    # builds it and never pulls it from a registry.
+    # The NDC v0.1 custom connector (crates/custom-connector-ndc-v01/README.md).
+    # No `image`: compose builds it and never pulls it from a registry.
     build:
       context: crates/custom-connector-ndc-v01
     ports:

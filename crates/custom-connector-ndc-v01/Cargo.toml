@@ -1,8 +1,5 @@
-# The custom connector as it was before it moved to NDC v0.2: the engine's
-# tests run each custom connector case against it as well (port 8101). A
-# frozen copy built only by the Dockerfile next to this file; README.md
-# says where it comes from. Its own workspace, so the main workspace's
-# builds, lints and Cargo.lock never see it.
+# The NDC v0.1 custom connector, a frozen copy: README.md. Its own workspace,
+# so the main workspace's builds, lints and Cargo.lock never see it.
 [workspace]
 
 [package]
