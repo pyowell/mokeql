@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Reports the outcome of the nightly bench (.github/workflows/bench-nightly.yml)
+# as GitHub issues, from the results of its jobs. Two issues, never mixed up:
+#
+#   "Nightly bench: p50 or p99 regression on main"
+#       the bench succeeded with verdict `regression`. The body is the run's
+#       summary.md (numbers and commit hashes) and the run link
+#   "Nightly bench could not measure"
+#       no verdict, or the plan or bench job
+#       failed, timed out, was cancelled or never started (sandbox, quota,
+#       a build, the stack, the harness, failed requests, artifact upload)
+#
+# Each is opened once and then commented on while open. A run that passes
+# comments on any that is open, and closes none. Exits 1 after reporting a
+# regression or a failure, so the run shows red; 0 otherwise.
+#
+# Environment (the workflow sets it): GH_TOKEN, GH_REPO, RUN_ID, RUN_URL,
+# PLAN_RESULT, BENCH_WANTED, BENCH_RESULT, VERDICT, REFERENCE, HEAD_SHA.
+# SUMMARY_FILE: the summary to use instead of downloading the run's artifact.
+# NIGHTLY_DRY_RUN=1: print the gh commands that would write, run none.
+set -euo pipefail
+
+REGRESSION_TITLE="Nightly bench: p50 or p99 regression on main"
+FAILURE_TITLE="Nightly bench could not measure"
+dry="${NIGHTLY_DRY_RUN:-0}"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+PLAN_RESULT="${PLAN_RESULT:-}"
+BENCH_WANTED="${BENCH_WANTED:-}"
+BENCH_RESULT="${BENCH_RESULT:-}"
+VERDICT="${VERDICT:-}"
+REFERENCE="${REFERENCE:-unknown}"
+HEAD_SHA="${HEAD_SHA:-unknown}"
+RUN_URL="${RUN_URL:-}"
+
+# A write to GitHub whose last two arguments are `--body-file <file>`, or
+# with NIGHTLY_DRY_RUN=1 the command it would run and the body.
+write() {
+  if [ "$dry" = 1 ]; then
+    printf 'dry run: gh'
+    printf ' %q' "${@:1:$#-1}"
+    printf ' <body>\n--- body\n'
+    cat "${!#}"
+    printf -- '---\n'
+  else
+    gh "$1" "$2" -R "$GH_REPO" "${@:3}"
+  fi
+}
+
+# The number of the open issue with exactly this title, or nothing.
+open_issue() {
+  gh issue list -R "$GH_REPO" --state open --search "in:title \"$1\"" --json number,title \
+    | jq -r --arg title "$1" 'map(select(.title == $title)) | .[0].number // empty'
+}
+
+# Opens the issue, or comments on it when one is open. $1 title, $2 the body
+# of a new issue, $3 the comment.
+file() {
+  local n
+  n="$(open_issue "$1")"
+  if [ -n "$n" ]; then
+    printf '%s\n' "$3" > "$tmp/comment.md"
+    write issue comment "$n" --body-file "$tmp/comment.md"
+    echo "Commented on #$n: $1"
+  else
+    printf '%s\n' "$2" > "$tmp/body.md"
+    write issue create --title "$1" --body-file "$tmp/body.md"
+    echo "Opened: $1"
+  fi
+}
+
+# A note on the issue when one is open; nothing otherwise.
+note() {
+  local n
+  n="$(open_issue "$1")"
+  if [ -n "$n" ]; then
+    printf '%s\n' "$2" > "$tmp/note.md"
+    write issue comment "$n" --body-file "$tmp/note.md"
+    echo "Noted on #$n: $1"
+  fi
+}
+
+if [ "$PLAN_RESULT" = success ] && [ "$BENCH_WANTED" = false ]; then
+  echo "No commits since the last good run ($REFERENCE): nothing measured, nothing to report."
+  exit 0
+fi
+
+# GitHub exposes a nonzero step exit (including infrastructure exit 75)
+# as a failed job. A step output can outlive a failed runner or upload.
+if [ "$PLAN_RESULT" = success ] && [ "$BENCH_WANTED" = true ] && [ "$BENCH_RESULT" = success ]; then
+  case "$VERDICT" in
+    pass)
+      echo "No regression: head $HEAD_SHA against the last good commit $REFERENCE."
+      passed="A nightly bench passed: head $HEAD_SHA is within the threshold of the last good commit $REFERENCE, which it now replaces. Run: $RUN_URL"
+      note "$REGRESSION_TITLE" "$passed"
+      note "$FAILURE_TITLE" "$passed"
+      exit 0
+      ;;
+    regression)
+      summary="${SUMMARY_FILE:-}"
+      if [ -z "$summary" ]; then
+        summary="$tmp/artifact/summary.md"
+        gh run download -R "$GH_REPO" "$RUN_ID" --name nightly-bench-regression --dir "$tmp/artifact" \
+          || echo "Could not download the summary; filing the regression without it." >&2
+      fi
+      if [ -f "$summary" ]; then
+        text="$(cat "$summary")"
+      else
+        text="Head $HEAD_SHA against the last good commit $REFERENCE. The numbers are in the run's step summary (its artifact could not be read)."
+      fi
+      file "$REGRESSION_TITLE" \
+        "First regressing run: $RUN_URL
+
+$text
+
+Each night measures main's head against the last good commit again, side by side, until a run passes; the JSON of every run is in its \`nightly-bench-*\` artifact. Workflow: \`.github/workflows/bench-nightly.yml\`." \
+        "Still regressing: $RUN_URL
+
+$text"
+      exit 1
+      ;;
+  esac
+fi
+
+file "$FAILURE_TITLE" \
+  "First failing run: $RUN_URL
+
+The nightly bench could not complete and store a valid measurement. Check the run log for a runner or sandbox failure, a build or harness error, failed requests, or an artifact upload failure.
+
+- Jobs: plan $PLAN_RESULT, bench ${BENCH_RESULT:-none}
+- Head: $HEAD_SHA
+- Last good: $REFERENCE" \
+  "Still failing: $RUN_URL (jobs: plan $PLAN_RESULT, bench ${BENCH_RESULT:-none}; head $HEAD_SHA, last good $REFERENCE)"
+exit 1

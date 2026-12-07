@@ -1,4 +1,4 @@
-//! `latency-harness run` and `latency-harness bench`; see the crate docs.
+//! `latency-harness run`, `bench` and `compare`; see the crate docs.
 
 #![allow(
     clippy::print_stderr,
@@ -22,7 +22,7 @@ use latency_harness::otlp::{Keep, Receiver};
 use latency_harness::report::{Machine, ProfileReport, Report, RunReport, Stamp, WorkloadInfo};
 use latency_harness::stack::OTLP_RECEIVER;
 use latency_harness::workload::Workload;
-use latency_harness::{HARNESS, draw, load, now, overload_table, stages};
+use latency_harness::{HARNESS, compare, draw, load, now, overload_table, stages};
 
 #[derive(Parser)]
 #[command(version, about = "Client-side end-to-end latency harness")]
@@ -159,11 +159,73 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Compare two variants of a `bench --variant` report round by round:
+    /// exits 0 with no regression, 1 on a p50 or p99 regression over the
+    /// threshold, 2 when it cannot judge (failed requests, missing runs).
+    Compare {
+        /// The `bench` report; repeat it to add the rounds of more reports
+        /// of the same profiles and variants (a confirmation run).
+        #[arg(long = "report", required = true)]
+        reports: Vec<PathBuf>,
+        /// The variant measured as the reference (the last good commit).
+        #[arg(long, default_value = "reference")]
+        reference: String,
+        /// The variant judged against it.
+        #[arg(long, default_value = "head")]
+        candidate: String,
+        /// A profile regresses when the median of its rounds' ratios is more
+        /// than this many percent above 100 %.
+        #[arg(long, default_value_t = compare::DEFAULT_THRESHOLD_PCT)]
+        threshold_pct: f64,
+        /// The reference's commit, for the summary.
+        #[arg(long)]
+        reference_commit: Option<String>,
+        /// The candidate's commit, for the summary.
+        #[arg(long)]
+        candidate_commit: Option<String>,
+        /// A commit after the reference, oldest first; repeatable.
+        #[arg(long = "commit", value_name = "SHA")]
+        commits: Vec<String>,
+        /// Where to write the comparison (JSON).
+        #[arg(long)]
+        out: PathBuf,
+        /// Where to write the comparison as Markdown.
+        #[arg(long)]
+        summary: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let (report, out, print, quiet) = match cli.command {
+        Commands::Compare {
+            reports,
+            reference,
+            candidate,
+            threshold_pct,
+            reference_commit,
+            candidate_commit,
+            commits,
+            out,
+            summary,
+        } => {
+            let args = compare::CompareArgs {
+                reference: &reference,
+                candidate: &candidate,
+                threshold_pct,
+                reference_commit,
+                candidate_commit,
+                commits_since_reference: commits,
+            };
+            return match run_compare(&reports, &args, &out, &summary) {
+                Ok(compare::Verdict::Pass) => ExitCode::SUCCESS,
+                Ok(compare::Verdict::Regression) => ExitCode::FAILURE,
+                Err(error) => {
+                    eprintln!("latency-harness: {error:#}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Commands::Run {
             workload,
             url,
@@ -306,6 +368,43 @@ fn hit_rates(workload_file: &Path, sendings: &[u64]) -> anyhow::Result<String> {
         .map(|&n| draw::hit_rates(&workload, n))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(serde_json::to_string_pretty(&all)?)
+}
+
+/// Reads the `bench` reports, joins their rounds, compares, writes the comparison as JSON and as
+/// Markdown, and prints the Markdown.
+fn run_compare(
+    reports: &[PathBuf],
+    args: &compare::CompareArgs<'_>,
+    out: &Path,
+    summary: &Path,
+) -> anyhow::Result<compare::Verdict> {
+    let mut read = Vec::new();
+    for path in reports {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        let report: Report = serde_json::from_str(&text)
+            .with_context(|| format!("{} is not a harness report", path.display()))?;
+        read.push(report);
+    }
+    anyhow::ensure!(!read.is_empty(), "no --report given");
+    let first = read.remove(0);
+    let report = compare::merge_rounds(first, read)?;
+    let comparison = compare::compare(&report, args)?;
+    let markdown = compare::summary(&comparison);
+    write(
+        out,
+        &format!("{}\n", serde_json::to_string_pretty(&comparison)?),
+    )?;
+    write(summary, &markdown)?;
+    eprintln!("{markdown}");
+    Ok(comparison.verdict)
+}
+
+fn write(path: &Path, contents: &str) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, contents).with_context(|| format!("could not write {}", path.display()))
 }
 
 /// `with_stages`: one request in this many traced, and where the
