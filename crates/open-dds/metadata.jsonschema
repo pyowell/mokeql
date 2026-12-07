@@ -6340,7 +6340,7 @@
                   "request": {
                     "headers": {
                       "additional": {
-                        "hasura-m-auth": {
+                        "mokeql-plugin-auth": {
                           "value": "zZkhKqFjqXR4g5MZCsJUZCnhCcoPyZ"
                         }
                       }

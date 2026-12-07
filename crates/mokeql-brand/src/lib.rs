@@ -90,8 +90,9 @@ pub const ENVIRONMENT_VALUE_SCHEMA_ID: &str =
 /// secret. Not `x-mokeql-*`: spec 08 names it so, and it is a convention of
 /// the examples, not a header the engine reads or sends of its own accord
 /// (it sends whatever header a hook's config names). The metadata
-/// converter writes it in place of upstream's (#46). Lower case, as header
-/// names in metadata are written.
+/// converter writes it in place of upstream's (#46), and open-dds's
+/// lifecycle plugin hook example, which the metadata JSON Schema carries,
+/// uses it (#21). Lower case, as header names in metadata are written.
 pub const PLUGIN_AUTH_HEADER: &str = "mokeql-plugin-auth";
 
 #[cfg(test)]
@@ -122,6 +123,13 @@ mod tests {
             AUTH_MODE_HEADER.to_lowercase().starts_with("x-mokeql-"),
             "{AUTH_MODE_HEADER}"
         );
+    }
+
+    /// The plugin example's header is spelled as spec 08 gives it, lower
+    /// case, as `http::HeaderName::from_static` requires.
+    #[test]
+    fn the_plugin_auth_header_is_mokeql_plugin_auth() {
+        assert_eq!(PLUGIN_AUTH_HEADER, "mokeql-plugin-auth");
     }
 
     /// Both prefixes are lower case and end in a dash, so swapping one for

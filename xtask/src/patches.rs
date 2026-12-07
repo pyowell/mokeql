@@ -24,6 +24,7 @@ use std::process::Command;
 mod docs_and_examples;
 mod domain_names;
 mod old_session_variables;
+mod plugin_auth_header;
 mod role_names;
 
 /// The decision this module implements.
@@ -86,6 +87,7 @@ const NO_NOTICE: &[(&[&str], &str)] = &[
     (old_session_variables::FILES, old_session_variables::REASON),
     (domain_names::FILES, domain_names::REASON),
     (docs_and_examples::FILES, docs_and_examples::REASON),
+    (plugin_auth_header::FILES, plugin_auth_header::REASON),
 ];
 
 /// An upstream file MokeQL moves to another path.
