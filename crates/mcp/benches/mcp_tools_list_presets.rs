@@ -69,6 +69,7 @@ fn setup(models: usize) -> Input {
     let http_context = engine_types::HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: None,
     };
     // `role01`, with no session variables, read with the session's serde derive.
     let session = serde_json::from_value(serde_json::json!({ "role": "role01", "variables": {} }))

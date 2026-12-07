@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: serves the node's counters at /metrics (#166) and a full node's 503 at /health (#175)
+// MokeQL modified this upstream file: serves the node's counters, including NDC flights, at /metrics (#166, #84) and a full node's 503 at /health (#175)
 mod graphql;
 pub use graphql::{handle_explain_request, handle_request, handle_websocket_request};
 mod jsonapi;
@@ -85,7 +85,9 @@ pub fn get_base_routes(state: EngineState, request_body_limit: usize) -> Router 
     let health_route = Router::new().route("/health", get(health::handle_health));
 
     // MokeQL: the node's counters (#166).
-    let metrics_route = Router::new().route("/metrics", get(metrics::handle_metrics));
+    let metrics_route = Router::new()
+        .route("/metrics", get(metrics::handle_metrics))
+        .with_state(state.http_context.ndc_flights.clone());
 
     let pre_route_router = Router::new()
         .route("/*path", axum::routing::any(pre_route_handler))

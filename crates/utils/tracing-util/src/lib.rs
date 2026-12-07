@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: exports SpanGuard and the Server-Timing header
+// MokeQL modified this upstream file: exports SpanGuard and the Server-Timing header; exports the engine's propagator set
 mod http;
 mod request;
 mod server_timing;
@@ -10,7 +10,9 @@ mod tracer;
 pub use crate::http::TraceableHttpResponse;
 pub use request::{extract_baggage_from_headers, get_trace_headers};
 pub use server_timing::{SERVER_TIMING, STAGES, TOTAL, with_server_timing};
-pub use setup::{ExportTracesStdout, PropagateBaggage, initialize_tracing, shutdown_tracer};
+pub use setup::{
+    ExportTracesStdout, PropagateBaggage, initialize_tracing, shutdown_tracer, text_map_propagator,
+};
 pub use traceable::{ErrorVisibility, Successful, Traceable, TraceableError};
 pub use tracer::{
     AttributeValue, AttributeVisibility, SpanGuard, SpanLink, SpanVisibility,

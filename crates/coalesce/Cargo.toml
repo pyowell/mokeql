@@ -1,0 +1,27 @@
+[package]
+name = "coalesce"
+description = "Request coalescing: identical connector requests in flight share one call"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+bench = false
+
+[features]
+# Lets the end-to-end leak test (`crates/engine/tests/coalesce_leak.rs`) leave one part out
+# of the NDC key, to prove that its corpus would catch a key that is too narrow. Off in every
+# build but that test's; with it on, nothing changes until a test calls `ndc::weaken`.
+leak-test = []
+
+[dependencies]
+bytes = { workspace = true }
+foldhash = { workspace = true }
+futures = { workspace = true }
+http = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true

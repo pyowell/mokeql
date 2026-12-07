@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: sets the new HttpContext field ndc_flights
 use axum::http::HeaderMap;
 use core::time::Duration;
 use criterion::{BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
@@ -79,6 +80,7 @@ pub fn bench_execute(
     let http_context = HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: None,
     };
     let runtime = Runtime::new().unwrap();
 

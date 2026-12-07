@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2)
+# MokeQL modified this upstream file: depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2), and on coalesce for request coalescing
 [package]
 name = "execute"
 version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 bench = false
 
 [dependencies]
+coalesce = { path = "../coalesce" }
 engine-types = { path = "../engine-types" }
 graphql-schema = { path = "../graphql/schema" }
 lang-graphql = { path = "../graphql/lang-graphql" }

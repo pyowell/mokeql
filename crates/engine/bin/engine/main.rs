@@ -1,4 +1,5 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4)
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018)
+use clap::builder::{OsStringValueParser, TypedValueParser as _};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
     StartupError, VERSION, admission_layer_with, get_base_routes, get_cors_layer,
@@ -87,6 +88,17 @@ struct ServerOptions {
     /// Maximum size of response for NDC responses in bytes
     #[arg(long, value_name = "NDC_RESPONSE_SIZE_LIMIT in bytes", env = "NDC_RESPONSE_SIZE_LIMIT", default_value_t = 30 * MB)]
     ndc_response_size_limit: usize,
+
+    /// Share identical connector queries while they are in flight.
+    /// Only the exact value "off" disables request coalescing.
+    #[arg(
+        long,
+        env = "MOKEQL_COALESCE",
+        default_value = "on",
+        action = clap::ArgAction::Set,
+        value_parser = OsStringValueParser::new().map(|value| value != "off")
+    )]
+    coalesce: bool,
 
     /// Maximum size of request body in bytes
     #[arg(long, value_name = "REQUEST_BODY_LIMIT in bytes", env = "REQUEST_BODY_LIMIT", default_value_t = 10 * MB)]
@@ -183,8 +195,7 @@ async fn main() {
     tracing_util::shutdown_tracer();
 }
 
-#[allow(clippy::print_stdout)]
-async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
+fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupError> {
     let metadata_resolve_configuration = metadata_resolve::configuration::Configuration {
         unstable_features: resolve_unstable_features(&server.unstable_features),
     };
@@ -207,7 +218,7 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     )
     .map_err(StartupError::ReadSchema)?;
 
-    let state = engine::build_state(
+    let mut state = engine::build_state(
         expose_internal_errors,
         auth_config,
         resolved_metadata,
@@ -216,6 +227,15 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     )
     .map_err(StartupError::ReadSchema)?;
 
+    if !server.coalesce {
+        state.http_context.ndc_flights = None;
+    }
+    Ok(state)
+}
+
+#[allow(clippy::print_stdout)]
+async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
+    let state = load_state(server)?;
     let mut app = get_base_routes(state.clone(), server.request_body_limit);
 
     app = app.merge(get_jsonapi_route(state.clone()));
@@ -277,4 +297,60 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     .unwrap();
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has_flights(extra: &[&str]) -> bool {
+        // Exercise the default even on a node with MOKEQL_COALESCE set.
+        let matches = ServerOptions::command()
+            .mut_arg("coalesce", |arg| arg.env(None::<&str>))
+            .try_get_matches_from(
+                [
+                    "mokeql",
+                    "--metadata-path",
+                    "tests/mokeql_names/metadata.json",
+                    "--authn-config-path",
+                    "tests/mokeql_names/auth_config.json",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+            .unwrap();
+        let options = ServerOptions::from_arg_matches(&matches).unwrap();
+        load_state(&options)
+            .unwrap()
+            .http_context
+            .ndc_flights
+            .is_some()
+    }
+
+    #[test]
+    fn coalescing_has_its_own_environment_variable() {
+        let command = ServerOptions::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "coalesce")
+            .unwrap();
+        assert_eq!(arg.get_env(), Some(std::ffi::OsStr::new("MOKEQL_COALESCE")));
+    }
+
+    #[test]
+    fn coalescing_is_on_by_default() {
+        assert!(has_flights(&[]));
+    }
+
+    #[test]
+    fn only_lowercase_off_disables_coalescing() {
+        for value in ["on", "OFF", "false", "0", ""] {
+            assert!(has_flights(&["--coalesce", value]), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn coalesce_off_leaves_no_flights() {
+        assert!(!has_flights(&["--coalesce", "off"]));
+    }
 }

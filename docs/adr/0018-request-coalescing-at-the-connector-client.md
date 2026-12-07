@@ -230,4 +230,4 @@ As the baseline did ([ADR 0013](0013-latency-harness-is-our-own-rust-load-genera
 
 ## Notes as built
 
-None yet.
+- [As built: request coalescing at the connector client (#84)](0018/as-built/84-request-coalescing.md)

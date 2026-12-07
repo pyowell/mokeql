@@ -15,7 +15,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `.gitignore` | ignores secrets and real data, so they never reach a boat sandbox |
 | `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes; names the engine binary mokeql |
 | `CONTRIBUTING.md` | rewritten for MokeQL (DCO sign-off, upstream syncs) |
-| `Cargo.toml` | adds the admission, xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer |
+| `Cargo.toml` | adds the admission, coalesce, xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, adds foldhash for coalescing, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer |
 | `Dockerfile` | copies the xtask workspace crate into the build; builds and runs the engine binary as mokeql |
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
@@ -32,18 +32,21 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand; the schema description names the MokeQL engine, from mokeql-brand |
 | `crates/compatibility/src/config.rs` | schema descriptions name the MokeQL engine |
 | `crates/custom-connector/src/query.rs` | groups rows with equal dimensions even when they are not adjacent, as NDC groups are distinct (#99) |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020); adds hyper and hyper-util to serve connections with a connection bound per node (ADR 0020, section 4); adds synthetic-supergraph for the mcpfs compatibility test (#107) |
-| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4) |
+| `crates/engine-types/Cargo.toml` | depends on coalesce for the NDC flights of HttpContext |
+| `crates/engine-types/src/lib.rs` | HttpContext carries the NDC request coalescing flights |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020); adds hyper and hyper-util to serve connections with a connection bound per node (ADR 0020, section 4); adds synthetic-supergraph for the mcpfs compatibility test (#107); adds coalesce for request coalescing, its leak test and the iai_coalesce bench |
+| `crates/engine/benches/execute.rs` | sets the new HttpContext field ndc_flights |
+| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) |
 | `crates/engine/src/cors.rs` | exposes Server-Timing, and the Retry-After and reason header of an overload 503, to cross-origin clients |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
 | `crates/engine/src/lib.rs` | adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4) |
 | `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019) |
-| `crates/engine/src/routes.rs` | serves the node's counters at /metrics (#166) and a full node's 503 at /health (#175) |
+| `crates/engine/src/routes.rs` | serves the node's counters, including NDC flights, at /metrics (#166, #84) and a full node's 503 at /health (#175) |
 | `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015); takes persisted queries by id (ADR 0019) |
-| `crates/engine/src/state.rs` | builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015) |
+| `crates/engine/src/state.rs` | builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext |
 | `crates/engine/src/types.rs` | adds the MCP catalog to the engine state, and the tier1 field, the tier 1 caches of this metadata version (ADR 0015) |
-| `crates/engine/tests/common.rs` | compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1) |
-| `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2) |
+| `crates/engine/tests/common.rs` | compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1); engine tests run with NDC request coalescing on |
+| `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2), and on coalesce for request coalescing |
 | `crates/execute/src/execute.rs` | query results are raw rows (rowset_writer::RawResponse) with the connector body kept, not typed RowSets (ADR 0014 step 2) |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
 | `crates/execute/src/execute/ndc_request/v02.rs` | sends the groups' limit and offset to the connector (#99) |
@@ -51,8 +54,8 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/execute/src/execute/remote_joins/collect.rs` | collects join arguments from raw rows, parsing the join columns on demand, and notes null rows on the way to a join (ADR 0014 step 2) |
 | `crates/execute/src/execute/remote_joins/join.rs` | records the right-hand rows in the left-hand response's side table for the writer instead of writing them into the left-hand rows; only a command's value still gets them written in (ADR 0014 step 2) |
 | `crates/execute/src/execute/remote_predicates.rs` | builds the column comparisons from raw rows, parsing only the columns it reads (ADR 0014 step 2) |
-| `crates/execute/src/ndc.rs` | sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2) |
-| `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2) |
+| `crates/execute/src/ndc.rs` | sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2); /query requests join identical ones in flight, and writes bump the coalescing write epoch |
+| `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2); joins identical /query requests in flight (request coalescing) |
 | `crates/execute/src/ndc/types.rs` | converts a typed query response into raw rows of parsed leaves (ADR 0014 step 2) |
 | `crates/graphql/frontend/Cargo.toml` | adds rowset-writer, which writes GraphQL responses (ADR 0014 step 1), and the process-response-differential feature the tests use to check it against the old code; depends on tier1-cache for the tier 1 caches on the GraphQL path (ADR 0015) |
 | `crates/graphql/frontend/src/execute.rs` | root fields carry raw JSON from rowset-writer; _entities joins its raw values into one array and introspection converts its Value once (ADR 0014 step 1) |
@@ -63,13 +66,14 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/graphql/frontend/src/steps.rs` | names the normalize span after its stage of the latency budget |
 | `crates/graphql/frontend/src/types.rs` | adds the assemble_response span of the latency budget |
 | `crates/graphql/graphql-ws/src/protocol/subscribe.rs` | hands the connector's raw rows to process_response (ADR 0014 step 2) |
-| `crates/graphql/graphql-ws/tests/common.rs` | clients select the role with x-mokeql-role |
+| `crates/graphql/graphql-ws/tests/common.rs` | clients select the role with x-mokeql-role; sets the new HttpContext field ndc_flights |
 | `crates/graphql/graphql-ws/tests/mod.rs` | clients select the role with x-mokeql-role |
 | `crates/graphql/lang-graphql/src/http.rs` | response data holds raw JSON per root field and is written into a buffer sized from it, not through axum::Json (ADR 0014 step 1) |
 | `crates/jsonapi/Cargo.toml` | depends on mokeql-brand for the product name |
 | `crates/jsonapi/src/handler.rs` | converts the raw rows of a query result into typed RowSets (ADR 0014 step 2) |
 | `crates/jsonapi/src/middleware.rs` | sends Server-Timing with the stage durations on every JSON:API response |
 | `crates/jsonapi/src/schema.rs` | the OpenAPI title is MokeQL JSON:API (alpha), from mokeql-brand |
+| `crates/jsonapi/tests/jsonapi_golden_tests.rs` | sets the new HttpContext field ndc_flights |
 | `crates/metadata-resolve/Cargo.toml` | adds the iai_metadata_resolve instruction-count bench for the pull-request gate, and depends on mokeql-brand for the session variable prefixes |
 | `crates/metadata-resolve/src/stages/mod.rs` | warns when permissions read a session variable with the old upstream prefix (old_session_variables) |
 | `crates/metadata-resolve/src/types/warning.rs` | adds the warning for permissions that read a session variable with the old upstream prefix |
@@ -83,7 +87,8 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/open-dds/src/traits.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/utils/opendds-derive/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/utils/opendds-derive/src/container.rs` | JSON Schema $id URLs use the base from mokeql-brand |
-| `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard and the Server-Timing header |
+| `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard and the Server-Timing header; exports the engine's propagator set |
+| `crates/utils/tracing-util/src/setup.rs` | the propagator set is a function of its own, so tests can install the one the engine uses |
 | `crates/utils/tracing-util/src/tracer.rs` | skips attribute formatting on unsampled spans, adds SpanGuard for the response write, and times stage spans for Server-Timing |
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build; cooks the engine binary under its name, mokeql |
 | `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |

@@ -174,6 +174,7 @@ async fn run_joins(
     let http_context = HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: None,
     };
     let plugins = LifecyclePluginConfigs {
         pre_parse_plugins: Vec::new(),

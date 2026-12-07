@@ -37,7 +37,7 @@ pub const SERVER_TIMING: HeaderName = HeaderName::from_static("server-timing");
 /// The stage spans the header reports, in pipeline order, each under its span's name. None is
 /// nested in another of the list. `decode` and `write` are `/mcp`'s: a tool call's body read
 /// into a `QueryRequest`, and its rows written into the reply.
-pub const STAGES: [&str; 15] = [
+pub const STAGES: [&str; 16] = [
     "authentication_middleware",
     "create_query_ir",
     "decode",
@@ -46,6 +46,10 @@ pub const STAGES: [&str; 15] = [
     "generate_ir",
     "plan",
     "build_ndc_request",
+    // Only on a request that joined an identical connector request in flight: its wait, in
+    // place of its own `send_request` and `read_response_body`
+    // (docs/adr/0018-request-coalescing-at-the-connector-client.md).
+    "join_ndc_flight",
     "send_request",
     "read_response_body",
     "deserialize_response",
@@ -70,13 +74,14 @@ pub(crate) fn stage_index(name: &str) -> Option<usize> {
         "generate_ir" => Some(5),
         "plan" => Some(6),
         "build_ndc_request" => Some(7),
-        "send_request" => Some(8),
-        "read_response_body" => Some(9),
-        "deserialize_response" => Some(10),
-        "process_response" => Some(11),
-        "write" => Some(12),
-        "assemble_response" => Some(13),
-        "serialize_response" => Some(14),
+        "join_ndc_flight" => Some(8),
+        "send_request" => Some(9),
+        "read_response_body" => Some(10),
+        "deserialize_response" => Some(11),
+        "process_response" => Some(12),
+        "write" => Some(13),
+        "assemble_response" => Some(14),
+        "serialize_response" => Some(15),
         _ => None,
     }
 }

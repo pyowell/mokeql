@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: clients select the role with x-mokeql-role
+// MokeQL modified this upstream file: clients select the role with x-mokeql-role; sets the new HttpContext field ndc_flights
 use axum::http::HeaderMap;
 use axum::{extract::State, response::IntoResponse, routing::get};
 use engine_types::{ExposeInternalErrors, HttpContext};
@@ -97,6 +97,7 @@ async fn start_websocket_server_inner(
     let http_context = HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: None,
     };
     let context = Context {
         connection_expiry: expiry,

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015)
+// MokeQL modified this upstream file: builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext
 use crate::{EngineState, StartupError};
 use engine_types::{ExposeInternalErrors, HttpContext};
 use std::fmt::Display;
@@ -63,6 +63,8 @@ pub fn build_state(
     let http_context = HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: Some(ndc_response_size_limit),
+        // Request coalescing is on (docs/adr/0018-request-coalescing-at-the-connector-client.md).
+        ndc_flights: Some(Arc::new(coalesce::ndc::NdcFlights::default())),
     };
 
     let schema = graphql_schema::GDS {
