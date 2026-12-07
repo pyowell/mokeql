@@ -76,7 +76,7 @@ An AgentContext limit (max rows, required filters) that only narrows what a role
 ## Caching
 
 **Tier 1 cache**:
-A cache of a pure function of metadata and query text (parsed query, normalized query, plan template, per-role schema); always on, never stale.
+A cache of a pure function of the request's inputs: metadata, role, query text, operation name and variable values, and for the plan cache also session variables and forwarded headers (normalized query, plan cache, per-role schema; ADR 0015). It holds no data and cannot go stale, so it is always on, and a cache instance lives per metadata version.
 
 **Result cache**:
 A cache of query results, keyed by role and session variables; off unless a model's CachePolicy turns it on.

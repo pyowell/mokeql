@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: serializes the GraphQL response in its own span of the latency budget
+// MokeQL modified this upstream file: serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015)
 use std::sync::Arc;
 
 use axum::{
@@ -29,17 +29,19 @@ pub async fn handle_request(
             || {
                 {
                     Box::pin(async move {
-                        let (_operation_type, graphql_response) = graphql_frontend::execute_query(
-                            state.expose_internal_errors,
-                            &state.http_context,
-                            &state.graphql_state,
-                            &state.resolved_metadata,
-                            &session,
-                            &headers,
-                            request,
-                            None,
-                        )
-                        .await;
+                        let (_operation_type, graphql_response) =
+                            graphql_frontend::execute_query_with_caches(
+                                state.tier1.as_deref(),
+                                state.expose_internal_errors,
+                                &state.http_context,
+                                &state.graphql_state,
+                                &state.resolved_metadata,
+                                &session,
+                                &headers,
+                                request,
+                                None,
+                            )
+                            .await;
 
                         graphql_response
                     })
