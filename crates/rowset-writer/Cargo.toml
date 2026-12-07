@@ -25,19 +25,38 @@ harness = false
 name = "iai_rowset_write"
 harness = false
 
+[features]
+# Step 2 prototypes of ADR 0014 (#83): rows with raw leaves and their writer
+# (`raw`), and a simd-json tape writer (`tape`). Measured by the benches only;
+# nothing on the request path uses them. The tests and benches turn the
+# feature on through the dev-dependency on this crate below.
+prototype = ["dep:simd-json"]
+
 [dependencies]
 base64 = { workspace = true }
 http = { workspace = true }
 # ndc-models' rows are indexmap's maps, and it does not re-export the crate.
 indexmap = { workspace = true }
 ndc-models = { workspace = true }
-# Not used here: the workspace's serde turns on the `rc` feature that
-# ndc-models' `arc-relation` feature needs but does not ask for itself, so the
-# crate builds on its own (`-p rowset-writer`).
+# The raw rows of the `prototype` feature decode through serde. Also: the
+# workspace's serde turns on the `rc` feature that ndc-models' `arc-relation`
+# feature needs but does not ask for itself, so the crate builds on its own
+# (`-p rowset-writer`).
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Exact version, minimal features (`prototype` only): the tape (`to_tape`) and
+# its runtime CPU detection and SWAR number parsing (two of its three default
+# features; the third, `serde_impl`, is not needed for the tape).
+simd-json = { version = "=0.19.0", default-features = false, features = ["runtime-detection", "swar-number-parsing"], optional = true }
 
 [dev-dependencies]
+# This crate with its step 2 prototypes, for the tests and benches.
+rowset-writer = { path = ".", features = ["prototype"] }
+# `RawValue`, for the raw-leaf decoders of the benches (serde_json is already
+# in the build; the feature adds the type and nothing else).
+serde_json = { workspace = true, features = ["raw_value"] }
+# Exact version, no default features: `LazyValue` passthrough.
+sonic-rs = { version = "=0.5.12", default-features = false }
 criterion = { workspace = true }
 dhat = "0.3"
 iai-callgrind = { workspace = true }
