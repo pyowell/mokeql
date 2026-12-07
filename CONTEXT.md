@@ -27,6 +27,10 @@ The agreed connector, database, metadata size, roles and hardware every benchmar
 **GraphQL twin**:
 A hand-written GraphQL query returning the same rows as a benchmarked tool call, so the two are compared fairly.
 
+**Output shape**:
+What a frontend compiles once per query from its selection (GraphQL: the normalized selection set, its output annotations and how the root reads its RowSet) and `rowset-writer` walks for every row: each output key in order, where its value comes from (a column, a constant such as `__typename`, a global ID, a nested object, a relationship's rows or aggregates, a command's value), so connector RowSets are written straight to response bytes ([ADR 0014](docs/adr/0014-serialize-straight-from-rowset.md)).
+_Avoid_: response template, serializer plan
+
 ## MCP
 
 **Tool**:

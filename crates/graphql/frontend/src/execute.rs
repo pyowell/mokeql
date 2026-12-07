@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: root fields carry raw JSON from rowset-writer; _entities joins its raw values into one array and introspection converts its Value once (ADR 0014 step 1)
 mod types;
 
 use crate::process_response::{ProcessedResponse, process_mutation_response, process_response};
@@ -16,6 +17,7 @@ use lang_graphql as gql;
 use lang_graphql::ast::common as ast;
 use metadata_resolve::LifecyclePluginConfigs;
 use plan_types::{NDCMutationExecution, NDCQueryExecution};
+use serde_json::value::RawValue;
 use tracing_util::{AttributeVisibility, set_attribute_on_active_span};
 pub use types::{ExecuteQueryResult, RootFieldResult};
 
@@ -188,7 +190,11 @@ async fn execute_query_field_plan(
                                 }
                             }
 
-                            RootFieldResult::new(true, Ok(serde_json::Value::Array(entities_result)))
+                            RootFieldResult::new(
+                                true,
+                                to_raw(&entities_result)
+                                    .map_err(FieldError::from),
+                            )
                         }
                         NodeQueryPlan::ApolloFederationSelect(
                             ApolloFederationSelect::ServiceField { sdl, selection_set },
@@ -206,7 +212,7 @@ async fn execute_query_field_plan(
                                     }
                                 }
 
-                            }).and_then(|v| serde_json::to_value(v).map_err(FieldError::from));
+                            }).and_then(|v| Ok(to_raw(&v)?));
                             match result {
                                 Ok(value) => RootFieldResult::new(true, Ok(value)),
                                 Err(e) => RootFieldResult::new(true, Err(e))
@@ -219,8 +225,14 @@ async fn execute_query_field_plan(
         .await
 }
 
-fn resolve_type_name(type_name: ast::TypeName) -> Result<serde_json::Value, FieldError> {
-    Ok(serde_json::to_value(type_name)?)
+fn resolve_type_name(type_name: ast::TypeName) -> Result<Box<RawValue>, FieldError> {
+    Ok(to_raw(&type_name)?)
+}
+
+/// A value built off the hot path (introspection, `_service`, `__typename`) as raw JSON: serialized
+/// once, straight to the bytes its `Value` gave before, with no parse.
+fn to_raw<T: serde::Serialize + ?Sized>(value: &T) -> Result<Box<RawValue>, serde_json::Error> {
+    serde_json::value::to_raw_value(value)
 }
 
 /// Execute a single root field's mutation plan to produce a result.
@@ -325,15 +337,15 @@ fn resolve_type_field<NSGet: NamespacedGetter<GDS>>(
     schema: &gql::schema::Schema<GDS>,
     type_name: &ast::TypeName,
     namespaced_getter: &NSGet,
-) -> Result<serde_json::Value, FieldError> {
+) -> Result<Box<RawValue>, FieldError> {
     match schema.get_type(type_name) {
-        Some(type_info) => Ok(serde_json::to_value(gql::introspection::named_type(
+        Some(type_info) => Ok(to_raw(&gql::introspection::named_type(
             schema,
             namespaced_getter,
             type_info,
             selection_set,
         )?)?),
-        None => Ok(serde_json::Value::Null),
+        None => Ok(RawValue::NULL.to_owned()),
     }
 }
 
@@ -341,8 +353,8 @@ fn resolve_schema_field<NSGet: NamespacedGetter<GDS>>(
     selection_set: &normalized_ast::SelectionSet<'_, GDS>,
     schema: &gql::schema::Schema<GDS>,
     namespaced_getter: &NSGet,
-) -> Result<serde_json::Value, FieldError> {
-    Ok(serde_json::to_value(gql::introspection::schema_type(
+) -> Result<Box<RawValue>, FieldError> {
+    Ok(to_raw(&gql::introspection::schema_type(
         schema,
         namespaced_getter,
         selection_set,
@@ -358,10 +370,7 @@ async fn resolve_optional_ndc_select(
     project_id: Option<&ProjectId>,
 ) -> Result<ProcessedResponse, FieldError> {
     match optional_query {
-        None => Ok(ProcessedResponse {
-            response_headers: None,
-            response: serde_json::Value::Null,
-        }),
+        None => Ok(ProcessedResponse::null()),
         Some((ndc_query, selection_set)) => {
             let process_response_as = &ndc_query.process_response_as.clone();
             resolve_ndc_query_execution(

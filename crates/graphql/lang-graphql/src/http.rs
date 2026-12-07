@@ -1,8 +1,10 @@
+// MokeQL modified this upstream file: response data holds raw JSON per root field and is written into a buffer sized from it, not through axum::Json (ADR 0014 step 1)
 use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 use nonempty::{NonEmpty, nonempty};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::ast::common as ast;
 use crate::ast::executable;
@@ -82,7 +84,8 @@ pub struct Response {
     pub status_code: http::status::StatusCode,
     #[serde(skip_serializing)]
     pub headers: http::HeaderMap,
-    pub data: Option<IndexMap<ast::Alias, serde_json::Value>>,
+    /// Each root field's value as the JSON bytes it was written to, serialized verbatim.
+    pub data: Option<IndexMap<ast::Alias, Box<RawValue>>>,
     /// Errors entry shouldn't be present if no errors raised
     /// <https://spec.graphql.org/October2021/#sel-FAPHFCBUBpEm7G>
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,7 +93,7 @@ pub struct Response {
 }
 
 impl Response {
-    pub fn ok(data: IndexMap<ast::Alias, serde_json::Value>) -> Self {
+    pub fn ok(data: IndexMap<ast::Alias, Box<RawValue>>) -> Self {
         Self {
             status_code: http::status::StatusCode::OK,
             headers: http::HeaderMap::default(),
@@ -99,7 +102,7 @@ impl Response {
         }
     }
     pub fn partial(
-        data: IndexMap<ast::Alias, serde_json::Value>,
+        data: IndexMap<ast::Alias, Box<RawValue>>,
         errors: Vec<GraphQLError>,
         headers: http::HeaderMap,
     ) -> Self {
@@ -190,20 +193,52 @@ impl Response {
     pub fn does_contains_error(&self) -> bool {
         self.errors.is_some()
     }
+
+    /// About the size of the JSON body: the root fields' bytes and keys, and a
+    /// guess for each error. Enough that a body with no errors is written with
+    /// no growth of its buffer.
+    fn body_capacity(&self) -> usize {
+        let data: usize = self.data.as_ref().map_or(0, |data| {
+            data.iter()
+                .map(|(alias, value)| alias.0.as_str().len() + value.get().len() + 4)
+                .sum()
+        });
+        let errors = self.errors.as_ref().map_or(0, |errors| 256 * errors.len());
+        32 + data + errors
+    }
 }
 
 impl axum::response::IntoResponse for Response {
     fn into_response(self) -> axum::response::Response {
-        (
-            self.status_code,
-            // we clone here because -
-            // 1. we can't move out `self.headers`, as we serialize `self` into JSON response in next step.
-            // 2. size of response headers shouldn't be a lot, so this should be inexpensive to clone.
-            // 3. if this becomes expensive, we could introduce a local struct with only data and errors and serialize that.
-            self.headers.clone(),
-            axum::Json(self),
-        )
-            .into_response()
+        use axum::http::{HeaderValue, header::CONTENT_TYPE};
+
+        // Written as `axum::Json` writes it (the same serializer, so the same
+        // bytes, and the same content type), into a buffer sized from the
+        // root fields rather than one that starts at 128 bytes and grows.
+        let mut body = Vec::with_capacity(self.body_capacity());
+        let content = match serde_json::to_writer(&mut body, &self) {
+            Ok(()) => (
+                [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+                body,
+            ),
+            // `axum::Json`'s answer to a value that does not serialize.
+            Err(error) => {
+                return (
+                    self.status_code,
+                    self.headers,
+                    (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        [(
+                            CONTENT_TYPE,
+                            HeaderValue::from_static("text/plain; charset=utf-8"),
+                        )],
+                        error.to_string(),
+                    ),
+                )
+                    .into_response();
+            }
+        };
+        (self.status_code, self.headers, content).into_response()
     }
 }
 

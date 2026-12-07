@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1)
 use anyhow::anyhow;
 use goldenfile::{Mint, differs::text_diff};
 use graphql_frontend::execute_query;
@@ -160,7 +161,7 @@ pub(crate) fn test_introspection_expectation(
                 }
             }),
         )?;
-        write!(expected, "{}", serde_json::to_string_pretty(&responses)?)?;
+        write!(expected, "{}", pretty(&responses)?)?;
         Ok(())
     })
 }
@@ -524,7 +525,7 @@ pub fn test_execution_expectation_for_multiple_ndc_versions(
                     }
                 }),
             )?;
-            write!(expected, "{}", serde_json::to_string_pretty(&responses)?)?;
+            write!(expected, "{}", pretty(&responses)?)?;
 
             // Run JSONAPI test
             test_jsonapi(
@@ -685,7 +686,8 @@ fn compare_graphql_responses(
     );
 
     assert_eq!(
-        http_response.data, other_response.data,
+        serde_json::to_string(&http_response.data).unwrap(),
+        serde_json::to_string(&other_response.data).unwrap(),
         "Data for {description} does not match regular queries"
     );
 }
@@ -800,4 +802,32 @@ async fn run_query_graphql_ws(
         }
     }
     response
+}
+
+/// GraphQL responses as pretty JSON. Their data is raw JSON, which serde_json writes verbatim
+/// (compact) even when pretty-printing, so it goes through a `Value` first: golden files keep
+/// their layout.
+#[allow(dead_code)] // used by some of the test binaries that share this module
+fn pretty(responses: &[lang_graphql::http::Response]) -> anyhow::Result<String> {
+    Ok(serde_json::to_string_pretty(&serde_json::to_value(
+        responses,
+    )?)?)
+}
+
+/// The sessions of a test's `session_variables.json`, read as the execution tests read them.
+#[allow(dead_code)] // used by some of the test binaries that share this module
+pub(crate) fn read_sessions(path: &Path) -> anyhow::Result<Vec<Session>> {
+    let sessions: Vec<HashMap<SessionVariableName, JsonSessionVariableValue>> =
+        json::from_str(read_to_string(path)?.as_ref())?;
+    sessions
+        .into_iter()
+        .map(|session_vars| {
+            Ok(resolve_session(
+                session_vars
+                    .into_iter()
+                    .map(|(k, v)| (k, v.into()))
+                    .collect(),
+            )?)
+        })
+        .collect()
 }

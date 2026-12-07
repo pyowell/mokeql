@@ -2752,6 +2752,7 @@ dependencies = [
  "plan-types",
  "query-usage-analytics",
  "reqwest 0.12.28",
+ "rowset-writer",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

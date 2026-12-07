@@ -1,0 +1,140 @@
+{
+  "version": "v2",
+  "subgraphs": [
+    {
+      "name": "default",
+      "objects": [
+        {
+          "kind": "ObjectType",
+          "version": "v1",
+          "definition": {
+            "name": "TrackWide",
+            "description": "Every column of Chinook's Track, for the serialize workload (ADR 0014): the chinook workload's Track type has four.",
+            "fields": [
+              { "name": "TrackId", "type": "Int" },
+              { "name": "Name", "type": "String" },
+              { "name": "AlbumId", "type": "Int" },
+              { "name": "MediaTypeId", "type": "Int" },
+              { "name": "GenreId", "type": "Int" },
+              { "name": "Composer", "type": "String" },
+              { "name": "Milliseconds", "type": "Int" },
+              { "name": "Bytes", "type": "Int" },
+              { "name": "UnitPrice", "type": "Float" }
+            ],
+            "graphql": {
+              "typeName": "TrackWide"
+            },
+            "dataConnectorTypeMapping": [
+              {
+                "dataConnectorName": "db",
+                "dataConnectorObjectType": "Track",
+                "fieldMapping": {
+                  "TrackId": { "column": { "name": "TrackId" } },
+                  "Name": { "column": { "name": "Name" } },
+                  "AlbumId": { "column": { "name": "AlbumId" } },
+                  "MediaTypeId": { "column": { "name": "MediaTypeId" } },
+                  "GenreId": { "column": { "name": "GenreId" } },
+                  "Composer": { "column": { "name": "Composer" } },
+                  "Milliseconds": { "column": { "name": "Milliseconds" } },
+                  "Bytes": { "column": { "name": "Bytes" } },
+                  "UnitPrice": { "column": { "name": "UnitPrice" } }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "TypePermissions",
+          "version": "v1",
+          "definition": {
+            "typeName": "TrackWide",
+            "permissions": [
+              {
+                "role": "admin",
+                "output": {
+                  "allowedFields": [
+                    "TrackId",
+                    "Name",
+                    "AlbumId",
+                    "MediaTypeId",
+                    "GenreId",
+                    "Composer",
+                    "Milliseconds",
+                    "Bytes",
+                    "UnitPrice"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "Model",
+          "version": "v1",
+          "definition": {
+            "name": "TracksWide",
+            "objectType": "TrackWide",
+            "source": {
+              "dataConnectorName": "db",
+              "collection": "Track"
+            },
+            "graphql": {
+              "selectUniques": [],
+              "selectMany": {
+                "queryRootField": "TrackWide"
+              },
+              "orderByExpressionType": "TrackWide_Order_By"
+            },
+            "orderableFields": [
+              {
+                "fieldName": "TrackId",
+                "orderByDirections": {
+                  "enableAll": true
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "ModelPermissions",
+          "version": "v1",
+          "definition": {
+            "modelName": "TracksWide",
+            "permissions": [
+              {
+                "role": "admin",
+                "select": {
+                  "filter": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "Relationship",
+          "version": "v1",
+          "definition": {
+            "sourceType": "Album",
+            "name": "TracksWide",
+            "target": {
+              "model": {
+                "name": "TracksWide",
+                "relationshipType": "Array"
+              }
+            },
+            "mapping": [
+              {
+                "source": {
+                  "fieldPath": [{ "fieldName": "AlbumId" }]
+                },
+                "target": {
+                  "modelField": [{ "fieldName": "AlbumId" }]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

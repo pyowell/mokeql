@@ -1,7 +1,8 @@
+// MokeQL modified this upstream file: root field values are the raw JSON bytes rowset-writer wrote (ADR 0014 step 1)
 use indexmap::IndexMap;
 use lang_graphql as gql;
 use lang_graphql::ast::common as ast;
-use serde_json as json;
+use serde_json::value::RawValue;
 use tracing_util::Traceable;
 
 use crate::process_response::ProcessedResponse;
@@ -11,12 +12,12 @@ use execute::FieldError;
 #[derive(Debug)]
 pub struct RootFieldResult {
     pub is_nullable: bool,
-    pub result: Result<json::Value, FieldError>,
+    pub result: Result<Box<RawValue>, FieldError>,
     pub headers: Option<http::HeaderMap>,
 }
 
 impl Traceable for RootFieldResult {
-    type ErrorType<'a> = <Result<json::Value, FieldError> as Traceable>::ErrorType<'a>;
+    type ErrorType<'a> = <Result<Box<RawValue>, FieldError> as Traceable>::ErrorType<'a>;
 
     fn get_error(&self) -> Option<Self::ErrorType<'_>> {
         Traceable::get_error(&self.result)
@@ -24,7 +25,7 @@ impl Traceable for RootFieldResult {
 }
 
 impl RootFieldResult {
-    pub fn new(is_nullable: bool, result: Result<json::Value, FieldError>) -> Self {
+    pub fn new(is_nullable: bool, result: Result<Box<RawValue>, FieldError>) -> Self {
         Self {
             is_nullable,
             result,
@@ -76,7 +77,7 @@ impl ExecuteQueryResult {
                     if field_result.is_nullable {
                         // If field is nullable, collect error and mark the field as null
                         errors.push(e.to_graphql_error(expose_internal_errors, Some(path)));
-                        json::Value::Null
+                        RawValue::NULL.to_owned()
                     } else {
                         // If the field is not nullable, return `null` data response with the error.
                         // We return whatever headers we have collected until this point.

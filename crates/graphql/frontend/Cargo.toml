@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: adds rowset-writer, which writes GraphQL responses (ADR 0014 step 1), and the process-response-differential feature the tests use to check it against the old code
 [package]
 name = "graphql-frontend"
 version.workspace = true
@@ -6,6 +7,13 @@ license.workspace = true
 
 [lib]
 bench = false
+
+[features]
+# Test-only: every response written by rowset-writer is also made by the code
+# it replaced (`src/process_response/value_tree.rs`), which must agree byte
+# for byte. The engine's tests turn it on, and it runs only in debug builds, so
+# the engine's benches (release) never pay for it.
+process-response-differential = []
 
 [[bench]]
 name = "generate_ir"
@@ -23,6 +31,7 @@ lang-graphql = { path = "../lang-graphql" }
 open-dds = { path = "../../open-dds" }
 plan-types = { path = "../../plan-types" }
 query-usage-analytics = { path = "../../query-usage-analytics" }
+rowset-writer = { path = "../../rowset-writer" }
 tracing-util = { path = "../../utils/tracing-util" }
 metadata-resolve = {path = "../../metadata-resolve" }
 

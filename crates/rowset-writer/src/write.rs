@@ -9,6 +9,7 @@ use base64::write::EncoderWriter;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 use ndc_models::{FieldName, RowFieldValue, RowSet};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use crate::COMMAND_VALUE_COLUMN;
@@ -59,6 +60,53 @@ pub fn write(
             response_config.as_ref(),
         ),
     }
+}
+
+/// [`write`] into a buffer of its own, handed back as a `Box<RawValue>`: how
+/// a frontend writes each root field, so that a field that fails leaves
+/// nothing behind.
+pub fn write_raw(
+    rowsets: &[RowSet],
+    root: &RootShape,
+) -> Result<(Box<RawValue>, Written), WriteError> {
+    let rows = rowsets
+        .first()
+        .and_then(|rowset| rowset.rows.as_ref())
+        .map_or(0, Vec::len);
+    let mut out = Vec::with_capacity(INITIAL_CAPACITY + ROW_CAPACITY * rows);
+    let written = write(&mut out, rowsets, root)?;
+    Ok((crate::raw_value::into_raw_value(out), written))
+}
+
+/// A first guess at a response's size, so that small responses are written
+/// with no growth of the buffer and large ones with few: about the size of a
+/// short row, per top-level row.
+const INITIAL_CAPACITY: usize = 256;
+const ROW_CAPACITY: usize = 128;
+
+/// Writes a mutation's procedure result (`MutationOperationResults::Procedure`,
+/// which has no `RowSet`): its forwarded headers taken out as for a root
+/// command, then its value through `command`.
+pub fn write_procedure_result(
+    out: &mut Vec<u8>,
+    result: &Value,
+    command: &CommandShape,
+    response_config: Option<&ResponseConfig>,
+) -> Result<Written, WriteError> {
+    let (response_headers, value) = split_response_headers(result, response_config)?;
+    write_command_value(out, value, command, response_config)?;
+    Ok(Written { response_headers })
+}
+
+/// [`write_procedure_result`] into a buffer of its own, as [`write_raw`].
+pub fn write_procedure_result_raw(
+    result: &Value,
+    command: &CommandShape,
+    response_config: Option<&ResponseConfig>,
+) -> Result<(Box<RawValue>, Written), WriteError> {
+    let mut out = Vec::with_capacity(INITIAL_CAPACITY);
+    let written = write_procedure_result(&mut out, result, command, response_config)?;
+    Ok((crate::raw_value::into_raw_value(out), written))
 }
 
 /// Rows as an array (`Many`) or as their first row or null (`One`); no rows

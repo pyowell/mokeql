@@ -1,0 +1,49 @@
+{
+  "name": "serialize",
+  "description": "Response writing (ADR 0014, docs/adr/0014-serialize-straight-from-rowset.md): the chinook workload's stack, with a full-width Track (serialize/track_wide.json: all nine columns as TrackWide, and Album's TracksWide relationship), on ndc-postgres and the Chinook data of docker-compose.yaml; noAuth, role admin. Three queries of growing response size: reference_50 (the reference query, 50 albums with their artist, about 4.7 kB), track_1000 (1,000 Track rows with every column, about 170 kB) and wide_10000 (10,012 full-width Track rows, the tracks of the albums of the first 662 tracks, nested two levels down, about 1.8 MB: Track has 3,503 rows, so 10,000 rows come only through a relationship fan-out without changing the seed). Profiles as chinook.json.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "reference_50",
+      "query": "query Reference50 { Album(limit: 50, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }"
+    },
+    {
+      "name": "track_1000",
+      "query": "query Track1000 { TrackWide(limit: 1000, order_by: {TrackId: Asc}) { TrackId Name AlbumId MediaTypeId GenreId Composer Milliseconds Bytes UnitPrice } }"
+    },
+    {
+      "name": "wide_10000",
+      "query": "query Wide10000 { Track(limit: 662, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Album { TracksWide { TrackId Name AlbumId MediaTypeId GenreId Composer Milliseconds Bytes UnitPrice } } } }"
+    }
+  ],
+  "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" },
+    { "name": "all-cores-c1", "concurrency": 1, "engine_cores": "all" },
+    { "name": "all-cores-c8", "concurrency": 8, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json",
+        "crates/latency-harness/workloads/serialize/track_wide.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}
