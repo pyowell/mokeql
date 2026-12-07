@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: builds, packages and runs the engine binary as mokeql (crate engine)
 {
   description = "DDN Engine";
 
@@ -39,7 +40,7 @@
         });
 
         binaries = [
-          "engine"
+          "mokeql"
           "custom-connector"
           "dev-auth-webhook"
           "pre-ndc-request-plugin-example"
@@ -48,9 +49,11 @@
         ];
 
         binaryPackages = {
+          # The binary is called mokeql; its crate is still engine until phase B.
+          "mokeql" = "engine";
         };
 
-        defaultBinary = "engine";
+        defaultBinary = "mokeql";
 
         # Nix's pkgs.cacert places CA certificates at /etc/ssl/certs/ca-bundle.crt,
         # but openssl-probe 0.2.x only searches for /etc/ssl/certs/ca-certificates.crt
@@ -60,7 +63,7 @@
         sslCertFileEnv = [ "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt" ];
 
         dockerConfig = {
-          "engine" = {
+          "mokeql" = {
             ExposedPorts = { "3000/tcp" = { }; };
             Env = sslCertFileEnv;
           };
@@ -81,7 +84,7 @@
 
         # for adding extra packages inside the Docker container
         dockerExtraContents = {
-          "engine" = [ pkgs.cacert ]; # so local dev can use SSH
+          "mokeql" = [ pkgs.cacert ]; # so local dev can use SSH
           "ddn-engine-local-dev" = [ pkgs.cacert ]; # so local dev can use SSH
           "multitenant-engine" = [ pkgs.cacert pkgs.bash pkgs.coreutils ]; # to run sleep in a healthcheck, we should remove this soon
           "artifact-server" = [ pkgs.curl pkgs.bash ]; # to run healthcheck, we should remove this soon
@@ -96,10 +99,10 @@
         #
         #   local system -> binary name -> target system -> output
         #
-        # For example, to cross-compile the engine to aarch64-linux on a
+        # For example, to cross-compile the engine (mokeql) to aarch64-linux on a
         # x86_64-linux machine, you will want to access:
         #
-        #   targets.x86_64-linux.engine.aarch64-linux.binary
+        #   targets.x86_64-linux.mokeql.aarch64-linux.binary
         #
         # Docker images are named "docker", and live next to the binaries. An
         # "docker-env-loader" sibling provides the same image wrapped with the
@@ -113,7 +116,7 @@
         #
         #   targets
         #     - x86_64-linux
-        #        - engine
+        #        - mokeql
         #          - x86_64-linux
         #            - binary
         #            - docker

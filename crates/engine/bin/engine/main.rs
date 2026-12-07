@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version
 use clap::Parser;
 use engine::{
     StartupError, VERSION, get_base_routes, get_cors_layer, get_jsonapi_route, get_metadata_routes,
@@ -21,7 +21,7 @@ const DEFAULT_PORT: u16 = 3000;
 
 #[allow(clippy::struct_excessive_bools)] // booleans are pretty useful here
 #[derive(Parser, Serialize)]
-#[command(version = VERSION)]
+#[command(name = env!("CARGO_BIN_NAME"), version = VERSION)]
 struct ServerOptions {
     /// The path to the OpenDD metadata file, used to construct the schema.
     #[arg(long, value_name = "PATH", env = "METADATA_PATH")]

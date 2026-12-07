@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql
 [package]
 name = "engine"
 version.workspace = true
@@ -7,13 +7,13 @@ license.workspace = true
 
 build = "build.rs"
 
-default-run = "engine"
+default-run = "mokeql"
 
 [lib]
 bench = false
 
 [[bin]]
-name = "engine"
+name = "mokeql"
 path = "bin/engine/main.rs"
 bench = false
 

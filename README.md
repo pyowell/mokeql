@@ -21,8 +21,9 @@ north star is speed: end-to-end latency, from request to response.
 
 Early. This is a standalone repository made by a `git subtree split` of the
 Hasura v3 engine (`v3/` of hasura/graphql-engine), with its git history kept.
-No MCP code has landed yet, and crate and binary names are still the upstream
-ones. The specification is in [docs/spec/](docs/spec/README.md).
+No MCP code has landed yet. The engine binary is `mokeql`; crate names are
+still the upstream ones. The specification is in
+[docs/spec/](docs/spec/README.md).
 
 The engine reads an OpenDD metadata file and serves a GraphQL endpoint; queries
 are executed by NDC data connectors running alongside it. See

@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: drops services and compose files this repository lacks, so just test runs on boat, and builds every custom connector image here
+# MokeQL modified this upstream file: drops services and compose files this repository lacks, so just test runs on boat, and builds every custom connector image here; runs the engine binary as mokeql
 set positional-arguments := true
 set shell := ["bash", "-c"]
 
@@ -35,11 +35,11 @@ run-local-with-shell:
     cargo run --bin custom-connector | ts "custom-connector:" &
     OTLP_ENDPOINT=http://localhost:4317 \
       cargo run --bin dev-auth-webhook | ts "dev-auth-webhook:" &
-    RUST_LOG=DEBUG cargo run --bin engine -- \
+    RUST_LOG=DEBUG cargo run --bin mokeql -- \
     --otlp-endpoint http://localhost:4317 \
     --authn-config-path static/auth/auth_config_v3.json \
     --metadata-path static/metadata.json \
-    --expose-internal-errors | ts "engine:          " &
+    --expose-internal-errors | ts "mokeql:          " &
     wait
 
 # start all the docker deps for running tests (not engine)
@@ -97,7 +97,7 @@ watch: start-docker-test-deps
     cargo watch -i "**/*.snap.new" \
      -x 'nextest run --no-fail-fast' \
      -x 'clippy --no-deps' \
-     -x 'run --bin engine -- \
+     -x 'run --bin mokeql -- \
       --otlp-endpoint http://localhost:4317 \
       --authn-config-path static/auth/auth_config_v3.json \
       --metadata-path static/metadata.json \
@@ -197,7 +197,7 @@ reorder-json-in-test-metadata: && fix-format
 
 # run the engine using schema from tests
 run METADATA_PATH="static/metadata.json": start-docker-test-deps
-    RUST_LOG=DEBUG cargo run --bin engine -- \
+    RUST_LOG=DEBUG cargo run --bin mokeql -- \
     --otlp-endpoint http://localhost:4317 \
     --authn-config-path static/auth/auth_config_v3.json \
     --metadata-path {{ METADATA_PATH }} \

@@ -201,7 +201,7 @@ fn auth_config_with_guest_mode() -> String {
 
 /// The binary's `--help`, with `AUTH_MODE_HEADER` unset so the default shows.
 fn engine_help() -> String {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_mokeql"))
         .arg("--help")
         .env_remove("AUTH_MODE_HEADER")
         .output()

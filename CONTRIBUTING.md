@@ -103,7 +103,8 @@ run
 cargo build
 ```
 
-To run the engine you need an OpenDD metadata file and an NDC data connector;
+The engine binary is `mokeql` (`cargo run --bin mokeql -- --help` lists its
+options). To run it you need an OpenDD metadata file and an NDC data connector;
 `docker compose up` starts the engine with a Postgres connector, and the
 [justfile](justfile) has recipes for local runs and tests.
 

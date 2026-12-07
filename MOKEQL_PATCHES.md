@@ -12,10 +12,10 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 |---|---|
 | `.cargo/config.toml` | adds the cargo xtask alias for MokeQL's repository tasks |
 | `.gitignore` | ignores secrets and real data, so they never reach a boat sandbox |
-| `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes |
+| `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes; names the engine binary mokeql |
 | `CONTRIBUTING.md` | rewritten for MokeQL (DCO sign-off, upstream syncs) |
 | `Cargo.toml` | adds the xtask, latency-harness and mokeql-brand crates to the workspace and pins iai-callgrind for the instruction-count gate |
-| `Dockerfile` | copies the xtask workspace crate into the build |
+| `Dockerfile` | copies the xtask workspace crate into the build; builds and runs the engine binary as mokeql |
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
 | `crates/auth/hasura-authn-core/src/lib.rs` | tests expect the role under x-mokeql-role |
@@ -23,8 +23,8 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role |
 | `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, from mokeql-brand |
 | `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default |
-| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql |
+| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
 | `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span |
 | `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget |
@@ -43,10 +43,11 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/open-dds/src/session_variables.rs` | the role session variable is x-mokeql-role, from mokeql-brand |
 | `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard |
 | `crates/utils/tracing-util/src/tracer.rs` | skips attribute formatting on unsampled spans and adds SpanGuard for the response write |
-| `custom-connector.Dockerfile` | copies the xtask workspace crate into the build |
+| `custom-connector.Dockerfile` | copies the xtask workspace crate into the build; cooks the engine binary under its name, mokeql |
 | `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |
-| `docker-compose.yaml` | builds the NDC v0.1 custom connector from this repository instead of pulling an image |
-| `justfile` | drops services and compose files this repository lacks, so just test runs on boat, and builds every custom connector image here |
+| `docker-compose.yaml` | builds the NDC v0.1 custom connector from this repository instead of pulling an image; says the engine service runs the mokeql binary |
+| `flake.nix` | builds, packages and runs the engine binary as mokeql (crate engine) |
+| `justfile` | drops services and compose files this repository lacks, so just test runs on boat, and builds every custom connector image here; runs the engine binary as mokeql |
 | `pre-ndc-request-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
 | `pre-ndc-response-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
 | `pre-parse-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |

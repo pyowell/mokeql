@@ -1,6 +1,7 @@
-# MokeQL modified this upstream file: builds the NDC v0.1 custom connector from this repository instead of pulling an image
-# this Docker Compose file loads `v3-engine` along with an `ndc-postgres`
-# connector and a sample `postgres` database
+# MokeQL modified this upstream file: builds the NDC v0.1 custom connector from this repository instead of pulling an image; says the engine service runs the mokeql binary
+# this Docker Compose file loads the engine (service `engine`, which runs the
+# `mokeql` binary) along with an `ndc-postgres` connector and a sample
+# `postgres` database
 # run it with `docker compose up`, then access Graphiql at localhost:3000
 # or view traces in Jaeger at localhost:4002
 

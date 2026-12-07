@@ -18,3 +18,4 @@ Decided Nov 9, 2026 (spec v0.5). Spec: [08 Rebranding](../spec/08-rebranding.md)
 
 - [As built: `cargo xtask brand-check` and its allowlist](0004/as-built/13-brand-check.md)
 - [As built: every custom connector image is built from this repository](0004/as-built/20-custom-connector-from-source.md)
+- [As built: the engine binary is `mokeql`](0004/as-built/19-engine-binary-mokeql.md)
