@@ -1,15 +1,16 @@
+// MokeQL modified this upstream file: exposes Server-Timing to cross-origin clients
 use axum::http::header::HeaderName;
 use reqwest::Method;
 use std::time::Duration;
 use tower_http::cors;
 
-// Allow tracing headers to be retrievable on responses over CORS.
+// Allow tracing headers, and the stage durations, to be retrievable on responses over CORS.
 //
 // Clippy has a false-positive with HeadeName and interior mutability
 // (https://github.com/rust-lang/rust-clippy/issues/9776). This will get fixed
 // when we upgrade Clippy.
 #[allow(clippy::declare_interior_mutable_const)]
-const TRACE_RESPONSE_HEADER_NAMES: [HeaderName; 7] = [
+const TRACE_RESPONSE_HEADER_NAMES: [HeaderName; 8] = [
     // W3C headers
     HeaderName::from_static("traceresponse"),
     HeaderName::from_static("traceparent"),
@@ -19,6 +20,8 @@ const TRACE_RESPONSE_HEADER_NAMES: [HeaderName; 7] = [
     HeaderName::from_static("x-b3-spanid"),
     HeaderName::from_static("x-b3-parentspanid"),
     HeaderName::from_static("x-b3-sampled"),
+    // The stage durations of /graphql and JSON:API
+    tracing_util::SERVER_TIMING,
 ];
 
 // match origin header against a CORS pattern

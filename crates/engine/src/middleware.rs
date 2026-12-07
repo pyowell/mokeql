@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: keeps the root span open until the response body is written, with a write_response span
+// MokeQL modified this upstream file: keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql
 use std::borrow::Cow;
 
 use crate::EngineState;
@@ -50,7 +50,12 @@ pub async fn graphql_request_tracing_middleware(
                     request_type.to_str(),
                 );
                 Box::pin(async move {
-                    let mut response = next.run(request).await;
+                    // An HTTP request's response carries the stage durations; a WebSocket
+                    // upgrade's does not, so its connection is not timed for its lifetime.
+                    let mut response = match request_type {
+                        RequestType::Http => with_server_timing(next.run(request)).await,
+                        RequestType::WebSocket => next.run(request).await,
+                    };
                     get_text_map_propagator(|propagator| {
                         propagator.inject_context(
                             &Context::current(),

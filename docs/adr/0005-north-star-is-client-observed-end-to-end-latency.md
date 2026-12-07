@@ -18,3 +18,4 @@ Decided Nov 9, 2026 (spec v0.3). Spec: [02 North-star metric and latency budget]
 - [As built: the stage spans of the latency budget](0005/as-built/6-stage-spans.md)
 - [As built: a light permission shape for the synthetic supergraphs (#62)](0005/as-built/62-light-permission-shape.md)
 - [As built: the upstream baseline on the benchmark workload, end to end and per stage (#9)](0005/as-built/9-upstream-baseline.md)
+- [As built: the Server-Timing header](0005/as-built/7-server-timing-header.md)

@@ -9,18 +9,15 @@
 //! The tracer provider is global to the process, so this file is a test binary of its own
 //! with a single test.
 
+mod in_process;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::{Json, Router, extract::State, routing::post};
-use custom_connector::state::AppState;
+use in_process::{Collector, noauth_config, start_connector, start_engine};
 use opentelemetry::trace::SpanId;
-use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider, SpanData, SpanProcessor};
+use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider, SpanData};
 use serde_json::{Value, json};
 
 /// The query: the movies, with their actors through a relationship on the same connector.
@@ -59,32 +56,6 @@ const STAGES: &[(&str, &str, &str)] = &[
     ("Assemble and serialize", "write_response", ROOT),
 ];
 
-/// Collects every span that ends.
-#[derive(Debug, Clone, Default)]
-struct Collector(Arc<Mutex<Vec<SpanData>>>);
-
-impl Collector {
-    fn spans(&self) -> Vec<SpanData> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-impl SpanProcessor for Collector {
-    fn on_start(&self, _span: &mut opentelemetry_sdk::trace::Span, _cx: &opentelemetry::Context) {}
-
-    fn on_end(&self, span: SpanData) {
-        self.0.lock().unwrap().push(span);
-    }
-
-    fn force_flush(&self) -> OTelSdkResult {
-        Ok(())
-    }
-
-    fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
-        Ok(())
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn every_budget_stage_is_one_span_under_the_root() {
     let collector = Collector::default();
@@ -96,7 +67,7 @@ async fn every_budget_stage_is_one_span_under_the_root() {
     );
 
     let connector = start_connector().await;
-    let engine = start_engine(&format!("http://{connector}")).await;
+    let engine = start_engine(&format!("http://{connector}"), &noauth_config()).await;
 
     let response = reqwest::Client::new()
         .post(format!("http://{engine}/graphql"))
@@ -223,98 +194,4 @@ fn tree(spans: &[SpanData]) -> String {
     let mut out = String::new();
     walk(&mut out, spans, SpanId::INVALID, 0);
     out
-}
-
-/// Serves the custom connector's `/query` from this process, with relationships on.
-async fn start_connector() -> SocketAddr {
-    let mut state = custom_connector::state::init_app_state().expect("connector state");
-    state.enable_relationship_support = true;
-    let app = Router::new()
-        .route("/query", post(query))
-        .with_state(Arc::new(state));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind the connector");
-    let address = listener.local_addr().expect("connector address");
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    address
-}
-
-async fn query(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<ndc_models::QueryRequest>,
-) -> custom_connector::query::Result<Json<ndc_models::QueryResponse>> {
-    custom_connector::query::execute_query_request(&state, &request).map(Json)
-}
-
-/// Serves the engine's routes on the metadata of the engine test that joins the custom
-/// connector (its local Movie to Actors relationship is the one queried), with the custom
-/// connector's link pointed at `connector_url`, and no authentication (role admin).
-async fn start_engine(connector_url: &str) -> SocketAddr {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let metadata = compose_metadata(
-        &crate_dir.join("tests"),
-        &[
-            "execute/remote_relationships/remote_in_local/local_array_remote_object/custom_ndc_and_pg_ndc/metadata.json",
-            "execute/common_metadata/postgres_connector_ndc_v01_schema.json",
-            "execute/common_metadata/custom_connector_v02_schema.json",
-        ],
-        connector_url,
-    );
-    let auth_config =
-        std::fs::read_to_string(crate_dir.join("../../static/auth/noauth_config_v3.json"))
-            .expect("read the auth config");
-    let (resolved_metadata, auth_config) = engine::resolve_metadata(
-        &metadata,
-        &auth_config,
-        &metadata_resolve::configuration::Configuration::default(),
-    )
-    .expect("resolve the metadata");
-    let state = engine::build_state(
-        engine_types::ExposeInternalErrors::Expose,
-        auth_config,
-        resolved_metadata,
-        "x-mokeql-auth-mode".to_owned(),
-        30 * 1024 * 1024,
-    )
-    .expect("build the engine state");
-    let app = engine::get_base_routes(state, 10 * 1024 * 1024);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind the engine");
-    let address = listener.local_addr().expect("engine address");
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-    });
-    address
-}
-
-/// The subgraphs of every file, in order, under one version, as the engine's tests compose
-/// them, with the `custom` data connector's URL replaced.
-fn compose_metadata(dir: &Path, files: &[&str], connector_url: &str) -> String {
-    let mut version = None;
-    let mut subgraphs = Vec::new();
-    for file in files {
-        let path: PathBuf = dir.join(file);
-        let text = std::fs::read_to_string(&path).expect("read a metadata file");
-        let mut document: Value = serde_json::from_str(&text).expect("metadata is JSON");
-        if version.is_none() {
-            version = Some(document["version"].clone());
-        }
-        if let Some(subgraphs_of_file) = document["subgraphs"].as_array_mut() {
-            subgraphs.append(subgraphs_of_file);
-        }
-    }
-    for subgraph in &mut subgraphs {
-        for object in subgraph["objects"].as_array_mut().into_iter().flatten() {
-            if object["kind"] == "DataConnectorLink" && object["definition"]["name"] == "custom" {
-                object["definition"]["url"] = json!({ "singleUrl": { "value": connector_url } });
-            }
-        }
-    }
-    json!({ "version": version, "subgraphs": subgraphs }).to_string()
 }
