@@ -65,7 +65,7 @@ Defined in `docker-compose.yaml`. All connectors and plugins are Rust; postgis a
 | `postgres_connector` | 8082 | Postgres NDC connector, NDC v0.2 (prebuilt `ndc-postgres` image) |
 | `custom_connector` | 8102 | `crates/custom-connector`, relationships on |
 | `custom_connector_no_relationships` | 8103 | `crates/custom-connector`, relationships off |
-| `custom_connector_ndc_v01` | 8101 | An older build of the custom connector, NDC v0.1 (prebuilt image) |
+| `custom_connector_ndc_v01` | 8101 | `crates/custom-connector-ndc-v01`, the custom connector as it was before NDC v0.2 (NDC v0.1) |
 | `auth_hook` | 3060 | `crates/auth/dev-auth-webhook` |
 | `pre_ndc_request_plugin_example` | 5001 | `crates/plugins/pre-ndc-request-plugin-example` |
 | `pre_ndc_response_plugin_example` | 5004 | `crates/plugins/pre-ndc-response-plugin-example` |
