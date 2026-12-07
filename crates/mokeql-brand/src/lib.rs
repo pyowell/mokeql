@@ -12,6 +12,10 @@
 //! descriptions use). Where a site can only take a string literal (a serde
 //! `rename`), the literal stays at the site and a test there asserts it equals
 //! the constant.
+//!
+//! One constant is not a MokeQL name: `UPSTREAM_NAME_PREFIX`, upstream's
+//! spelling of the prefix, kept here so that MokeQL can recognize it (#15) and
+//! the rest of the code never spells it.
 
 /// The product name, as users see it.
 pub const PRODUCT_NAME: &str = "MokeQL";

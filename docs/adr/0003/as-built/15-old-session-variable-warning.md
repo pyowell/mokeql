@@ -14,7 +14,7 @@ It is a warning, never an error (no compatibility flag turns it into one), so th
 
 What it covers: model, type, command and view permissions, role-based and rules-based. Every place a permission can read a session variable is walked: select filters (with relationship, nested-field, and/or/not predicates), argument presets (a value, or a boolean expression preset), type input field presets, and the conditions of authorization rules. Rules name no role, so their warning says "in an authorization rule" instead. A permission that reads the same variable twice warns once. The prefix matches in any case: the engine keeps the case metadata is written in.
 
-What it does not cover: header names a data connector link forwards (`argumentPresets` with `httpHeaders.forward`), which are not session variables, and session variables outside permissions. The role session variable with the old prefix is covered like any other.
+What it does not cover: session variables read outside permissions, which the ticket and spec 08 do not name. At least two places can: the values of a data connector link's `httpHeaders.additional` headers, and a relationship mapping whose source is a `value` expression. The header names a link forwards (`httpHeaders.forward`) are header names, not session variables. The role session variable with the old prefix is covered like any other.
 
 ## How
 
@@ -41,9 +41,10 @@ The `tests/passing` golden test of metadata-resolve snapshots the warnings `reso
 
 ## Brand counts
 
-`cargo xtask brand-check` passes; the renames lower the counts of the 18 fixture and snapshot files. Two new MokeQL files must spell the old prefix once each, and join the "MokeQL's own docs and tooling" group of `brand-allowlist.toml` at 1: `crates/mokeql-brand/src/lib.rs` (the constant) and `crates/metadata-resolve/tests/old_session_variables.rs` (the test spells the old variable out, so a change to the constants clients would notice fails it). No existing count was raised.
+`cargo xtask brand-check` passes; the renames lower the counts of the 18 fixture and snapshot files. One new MokeQL file must spell the old prefix, once: `crates/mokeql-brand/src/lib.rs`, the constant, which joins the "MokeQL's own docs and tooling" group of `brand-allowlist.toml` at 1. The new test builds the old names from that constant and spells out only the new ones. No existing count was raised.
 
 ## Left for other tickets
 
 - Spec 08's output test ("Check real output") does not exist yet; when it does, this warning is the one place its text may quote an old-prefix name.
+- Session variables with the old prefix read outside permissions (connector link `httpHeaders.additional` values, relationship mapping `value` sources): a later warning or the converter, if Paul wants them covered.
 - Old-prefix names in other metadata (header forwarding lists, docs and examples) belong to the converter ([#46](https://github.com/pyowell/mokeql/issues/46)) and the docs ticket ([#22](https://github.com/pyowell/mokeql/issues/22)).

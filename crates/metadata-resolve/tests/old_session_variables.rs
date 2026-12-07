@@ -12,10 +12,14 @@ use metadata_resolve::configuration::{Configuration, UnstableFeatures};
 use mokeql_brand::{NAME_PREFIX, UPSTREAM_NAME_PREFIX};
 use open_dds::traits::OpenDd;
 
-/// Spelled out, so a change to the brand constants that clients would notice
-/// fails these tests.
-const OLD_USER_ID: &str = "x-hasura-user-id";
+/// The new name is spelled out, so a change to `NAME_PREFIX` that clients
+/// would notice fails these tests. The old one is built from the brand crate,
+/// which is the one place that spells upstream's prefix.
 const NEW_USER_ID: &str = "x-mokeql-user-id";
+
+fn old_user_id() -> String {
+    format!("{UPSTREAM_NAME_PREFIX}user-id")
+}
 
 fn fixture(case: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -69,7 +73,7 @@ const PREDICATE_CASE: &str = "boolean_expression_type/partial_supergraph";
 fn a_predicate_on_the_old_user_id_warns_once_naming_model_role_and_variable() {
     let text = fixture(PREDICATE_CASE);
     assert!(text.contains(NEW_USER_ID));
-    let old = text.replace(NEW_USER_ID, OLD_USER_ID);
+    let old = text.replace(NEW_USER_ID, &old_user_id());
 
     let warnings = old_session_variable_warnings(PREDICATE_CASE, &old);
 
@@ -77,14 +81,17 @@ fn a_predicate_on_the_old_user_id_warns_once_naming_model_role_and_variable() {
     let warning = &warnings[0];
     assert!(warning.contains("model Articles "), "{warning}");
     assert!(warning.contains("for role user1 "), "{warning}");
-    assert!(warning.contains(&format!("\"{OLD_USER_ID}\"")), "{warning}");
+    assert!(
+        warning.contains(&format!("\"{}\"", old_user_id())),
+        "{warning}"
+    );
     assert!(warning.contains(&format!("\"{NEW_USER_ID}\"")), "{warning}");
 }
 
 #[test]
 fn metadata_with_only_x_mokeql_variables_warns_nothing() {
     let text = fixture(PREDICATE_CASE);
-    assert!(!text.contains(OLD_USER_ID));
+    assert!(!text.contains(&old_user_id()));
     assert_eq!(
         old_session_variable_warnings(PREDICATE_CASE, &text),
         Vec::<String>::new()
@@ -95,7 +102,7 @@ fn metadata_with_only_x_mokeql_variables_warns_nothing() {
 /// as spec 08's output check allows.
 #[test]
 fn the_warning_names_the_upstream_brand_only_in_the_quoted_variable() {
-    let old = fixture(PREDICATE_CASE).replace(NEW_USER_ID, OLD_USER_ID);
+    let old = fixture(PREDICATE_CASE).replace(NEW_USER_ID, &old_user_id());
     let warnings = old_session_variable_warnings(PREDICATE_CASE, &old);
     // The brand, as the old prefix spells it: `x-<brand>-`.
     let brand = UPSTREAM_NAME_PREFIX
@@ -104,7 +111,7 @@ fn the_warning_names_the_upstream_brand_only_in_the_quoted_variable() {
         .unwrap();
 
     let warning = warnings[0].to_lowercase();
-    let quoted = format!("\"{OLD_USER_ID}\"");
+    let quoted = format!("\"{}\"", old_user_id());
     assert_eq!(warning.matches(&quoted).count(), 1, "{warning}");
     let rest = warning.replace(&quoted, "");
     assert!(!rest.contains(brand), "{warning}");

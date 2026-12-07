@@ -98,7 +98,7 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
     let mut warnings = Vec::new();
 
     for permissions in &metadata_accessor.model_permissions {
-        let of = PermissionsOf::Model(Qualified::new(
+        let owner = PermissionsOf::Model(Qualified::new(
             permissions.subgraph.clone(),
             permissions.object.model_name.value.clone(),
         ));
@@ -107,7 +107,7 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
                 for permission in by_role {
                     let mut variables = Variables::default();
                     model_permission(permission, &mut variables);
-                    variables.warn(&of, Some(&permission.role.value), &mut warnings);
+                    variables.warn(&owner, Some(&permission.role.value), &mut warnings);
                 }
             }
             ModelPermissionOperand::RulesBased(rules) => {
@@ -115,13 +115,13 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
                 for rule in rules {
                     model_rule(rule, &mut variables);
                 }
-                variables.warn(&of, None, &mut warnings);
+                variables.warn(&owner, None, &mut warnings);
             }
         }
     }
 
     for permissions in &metadata_accessor.type_permissions {
-        let of = PermissionsOf::Type(Qualified::new(
+        let owner = PermissionsOf::Type(Qualified::new(
             permissions.subgraph.clone(),
             permissions.object.type_name.clone(),
         ));
@@ -130,7 +130,7 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
                 for permission in by_role {
                     let mut variables = Variables::default();
                     type_permission(permission, &mut variables);
-                    variables.warn(&of, Some(&permission.role), &mut warnings);
+                    variables.warn(&owner, Some(&permission.role), &mut warnings);
                 }
             }
             TypePermissionOperand::RulesBased(rules) => {
@@ -138,13 +138,13 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
                 for rule in rules {
                     type_rule(rule, &mut variables);
                 }
-                variables.warn(&of, None, &mut warnings);
+                variables.warn(&owner, None, &mut warnings);
             }
         }
     }
 
     for permissions in &metadata_accessor.command_permissions {
-        let of = PermissionsOf::Command(Qualified::new(
+        let owner = PermissionsOf::Command(Qualified::new(
             permissions.subgraph.clone(),
             permissions.object.command_name.clone(),
         ));
@@ -153,7 +153,7 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
                 for permission in by_role {
                     let mut variables = Variables::default();
                     command_permission(permission, &mut variables);
-                    variables.warn(&of, Some(&permission.role), &mut warnings);
+                    variables.warn(&owner, Some(&permission.role), &mut warnings);
                 }
             }
             CommandPermissionOperand::RulesBased(rules) => {
@@ -161,14 +161,14 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
                 for rule in rules {
                     command_rule(rule, &mut variables);
                 }
-                variables.warn(&of, None, &mut warnings);
+                variables.warn(&owner, None, &mut warnings);
             }
         }
     }
 
     for permissions in &metadata_accessor.view_permissions {
         let ViewPermissions::V1(view_permissions) = &permissions.object;
-        let of = PermissionsOf::View(Qualified::new(
+        let owner = PermissionsOf::View(Qualified::new(
             permissions.subgraph.clone(),
             view_permissions.view_name.clone(),
         ));
@@ -180,7 +180,7 @@ pub fn resolve(metadata_accessor: &MetadataAccessor) -> Vec<OldSessionVariable> 
                 for rule in rules {
                     view_rule(rule, &mut variables);
                 }
-                variables.warn(&of, None, &mut warnings);
+                variables.warn(&owner, None, &mut warnings);
             }
         }
     }
@@ -200,9 +200,14 @@ impl Variables {
         }
     }
 
-    fn warn(self, of: &PermissionsOf, role: Option<&Role>, warnings: &mut Vec<OldSessionVariable>) {
+    fn warn(
+        self,
+        owner: &PermissionsOf,
+        role: Option<&Role>,
+        warnings: &mut Vec<OldSessionVariable>,
+    ) {
         warnings.extend(self.0.into_iter().map(|variable| OldSessionVariable {
-            permissions_of: of.clone(),
+            permissions_of: owner.clone(),
             role: role.cloned(),
             variable,
         }));
@@ -461,11 +466,11 @@ mod tests {
         variables.read(&name(&old("user-id")));
         variables.read(&name(&old("org-id")));
         let mut warnings = Vec::new();
-        let of = PermissionsOf::Model(Qualified::new(
+        let owner = PermissionsOf::Model(Qualified::new(
             SubgraphName::new_inline_static("app"),
             ModelName::new(open_dds::identifier::Identifier::new("Articles").unwrap()),
         ));
-        variables.warn(&of, Some(&Role::new("user")), &mut warnings);
+        variables.warn(&owner, Some(&Role::new("user")), &mut warnings);
         let read: Vec<String> = warnings.iter().map(|w| w.variable.to_string()).collect();
         assert_eq!(read, vec![old("user-id"), old("org-id")]);
     }
