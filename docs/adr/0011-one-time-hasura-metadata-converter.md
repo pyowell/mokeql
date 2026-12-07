@@ -10,4 +10,4 @@ Spec: [08 Rebranding](../spec/08-rebranding.md). Build: [Build mokeql migrate: a
 
 ## Notes as built
 
-None yet.
+- [As built: `mokeql migrate`, the one-time metadata converter](0011/as-built/46-mokeql-migrate.md)

@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand
 [package]
 name = "engine"
 version.workspace = true
@@ -42,6 +42,7 @@ jsonpath = { path = "../utils/jsonpath" }
 lang-graphql = { path = "../graphql/lang-graphql" }
 metadata-resolve = { path = "../metadata-resolve" }
 mokeql-brand = { path = "../mokeql-brand" }
+mokeql-migrate = { path = "../mokeql-migrate" }
 open-dds = { path = "../open-dds" }
 pre-parse-plugin = { path = "../plugins/pre-parse-plugin" }
 pre-response-plugin = { path = "../plugins/pre-response-plugin" }

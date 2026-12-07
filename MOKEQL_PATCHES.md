@@ -14,7 +14,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `.gitignore` | ignores secrets and real data, so they never reach a boat sandbox |
 | `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes; names the engine binary mokeql |
 | `CONTRIBUTING.md` | rewritten for MokeQL (DCO sign-off, upstream syncs) |
-| `Cargo.toml` | adds the xtask, latency-harness and mokeql-brand crates to the workspace and pins iai-callgrind for the instruction-count gate |
+| `Cargo.toml` | adds the xtask, latency-harness, mokeql-brand and mokeql-migrate crates to the workspace and pins iai-callgrind for the instruction-count gate |
 | `Dockerfile` | copies the xtask workspace crate into the build; builds and runs the engine binary as mokeql |
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
@@ -28,8 +28,8 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-* |
 | `crates/compatibility/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql |
-| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand |
+| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand |
 | `crates/engine/src/cors.rs` | exposes Server-Timing to cross-origin clients |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
 | `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql |
