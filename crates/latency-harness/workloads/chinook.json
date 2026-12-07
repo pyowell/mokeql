@@ -1,0 +1,58 @@
+{
+  "name": "chinook",
+  "description": "The benchmark workload (#37: Postgres with a small sample schema): GraphQL against ndc-postgres on the Chinook data of docker-compose.yaml. Four models (Artist, Albums, Tracks, Genres) and their six relationships, all on one connector, from the engine's test fixture models/select_many/permission_filter/relationships/object; noAuth, role admin. Five queries: a point lookup, one model of 50 rows, the spec's reference query (one model, 50 rows, one same-connector relationship), two levels of array relationships, and a filter with a variable. The engine traces nothing unless the harness asks (OTEL_TRACES_SAMPLER=parentbased_always_off): only runs with stages send sampled requests.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "album_by_id",
+      "query": "query AlbumById { AlbumByID(AlbumId: 1) { AlbumId Title } }"
+    },
+    {
+      "name": "tracks_50",
+      "query": "query Tracks50 { Track(limit: 50, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId GenreId } }"
+    },
+    {
+      "name": "albums_artist_50",
+      "query": "query AlbumsArtist50 { Album(limit: 50, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }"
+    },
+    {
+      "name": "artists_albums_tracks",
+      "query": "query ArtistsAlbumsTracks { Artist(limit: 10, order_by: {ArtistId: Asc}) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }"
+    },
+    {
+      "name": "tracks_by_album",
+      "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    }
+  ],
+  "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" },
+    { "name": "all-cores-c1", "concurrency": 1, "engine_cores": "all" },
+    { "name": "all-cores-c8", "concurrency": 8, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}

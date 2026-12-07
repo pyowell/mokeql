@@ -126,6 +126,10 @@ pub struct Engine {
     /// Extra command-line arguments for the engine.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Extra environment variables for the engine, such as
+    /// `OTEL_TRACES_SAMPLER`.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 impl Workload {
