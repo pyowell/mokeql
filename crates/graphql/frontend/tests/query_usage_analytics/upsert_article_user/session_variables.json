@@ -1,4 +1,4 @@
 {
-  "x-hasura-role": "user",
+  "x-mokeql-role": "user",
   "x-hasura-user-id": "2"
 }

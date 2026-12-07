@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: tests read the role from the x-mokeql-role session variable
 //! this is where we evaluate Conditions
 
 use std::fmt::Display;
@@ -292,9 +293,9 @@ mod tests {
 
         let test_cases_that_should_succeed = vec![
             equals(true_val.clone(), true_val.clone()),
-            equals(session_variable("x-hasura-role"), string("user")),
+            equals(session_variable("x-mokeql-role"), string("user")),
             contains(
-                session_variable("x-hasura-role"),
+                session_variable("x-mokeql-role"),
                 array_of_strings(vec!["user"]),
             ),
             greater_than(number(1.0), number(0.0)),
@@ -303,7 +304,7 @@ mod tests {
             less_than(number(0.0), number(1.0)),
             less_than_or_equal(number(0.0), number(1.0)),
             less_than_or_equal(number(0.0), number(0.0)),
-            not(equals(session_variable("x-hasura-role"), string("admin"))),
+            not(equals(session_variable("x-mokeql-role"), string("admin"))),
             all(vec![
                 equals(true_val.clone(), true_val.clone()),
                 equals(true_val.clone(), true_val.clone()),
@@ -329,17 +330,17 @@ mod tests {
 
         let test_cases_that_should_fail = vec![
             equals(true_val.clone(), false_val.clone()),
-            equals(session_variable("x-hasura-role"), string("not-user")),
+            equals(session_variable("x-mokeql-role"), string("not-user")),
             contains(
-                session_variable("x-hasura-role"),
+                session_variable("x-mokeql-role"),
                 array_of_strings(vec!["loser"]),
             ),
-            contains(session_variable("x-hasura-role"), null_val.clone()),
+            contains(session_variable("x-mokeql-role"), null_val.clone()),
             greater_than(number(0.0), number(1.0)),
             greater_than_or_equal(number(0.0), number(1.0)),
             less_than(number(1.0), number(0.0)),
             less_than_or_equal(number(1.0), number(0.0)),
-            not(equals(session_variable("x-hasura-role"), string("user"))),
+            not(equals(session_variable("x-mokeql-role"), string("user"))),
             all(vec![
                 equals(true_val.clone(), true_val.clone()),
                 equals(true_val.clone(), false_val.clone()),

@@ -1,14 +1,14 @@
 [
   {
-    "x-hasura-role": "admin"
+    "x-mokeql-role": "admin"
   },
   {
-    "x-hasura-role": "user"
+    "x-mokeql-role": "user"
   },
   {
-    "x-hasura-role": "user_without_perm_on_movie_id"
+    "x-mokeql-role": "user_without_perm_on_movie_id"
   },
   {
-    "x-hasura-role": "user_without_perm_on_command"
+    "x-mokeql-role": "user_without_perm_on_command"
   }
 ]

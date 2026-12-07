@@ -104,7 +104,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -754,7 +754,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -1016,7 +1016,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -1035,7 +1035,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    9591853440105325468,
+                                    10021960214406589808,
                                 ),
                             ),
                         },
@@ -1502,7 +1502,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -1770,7 +1770,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -2110,7 +2110,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -2667,7 +2667,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -3190,7 +3190,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -3398,7 +3398,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -3663,7 +3663,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -3915,7 +3915,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -4278,7 +4278,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -4550,7 +4550,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -4826,7 +4826,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -4996,7 +4996,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -5793,7 +5793,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -5801,7 +5801,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -5809,7 +5809,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    9591853440105325468,
+                                    10021960214406589808,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -5817,7 +5817,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    9591853440105325468,
+                                    10021960214406589808,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -5825,7 +5825,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Filter {
                             condition: Some(
                                 ConditionHash(
-                                    9591853440105325468,
+                                    10021960214406589808,
                                 ),
                             ),
                             predicate: Relationship {
@@ -8653,7 +8653,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -8661,7 +8661,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -10007,7 +10007,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -10015,7 +10015,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -11251,7 +11251,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -11259,7 +11259,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -12290,7 +12290,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -12298,7 +12298,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -13453,7 +13453,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -13461,7 +13461,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -13469,7 +13469,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Filter {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             predicate: Relationship {
@@ -16402,7 +16402,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -16410,7 +16410,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -16984,7 +16984,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -16992,7 +16992,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -17658,7 +17658,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -17666,7 +17666,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         ArgumentAuthPredicate {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             argument_name: ArgumentName(
@@ -18594,7 +18594,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -18602,7 +18602,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         ArgumentAuthPredicate {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             argument_name: ArgumentName(
@@ -19734,7 +19734,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -19742,7 +19742,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         ArgumentAuthPredicate {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             argument_name: ArgumentName(
@@ -19793,7 +19793,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                         ArgumentAuthPredicate {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             argument_name: ArgumentName(
@@ -24703,30 +24703,13 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    5261800314210927403,
+                    10021960214406589808,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
-                            ),
-                            passed_as_json: false,
-                            disallow_unknown_fields: false,
-                        },
-                    ),
-                    right: Literal(
-                        String("user"),
-                    ),
-                },
-                ConditionHash(
-                    9591853440105325468,
-                ): BinaryOperation {
-                    op: Equals,
-                    left: SessionVariable(
-                        SessionVariableReference {
-                            name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,
@@ -24737,13 +24720,30 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/regres
                     ),
                 },
                 ConditionHash(
-                    14539879520726521060,
+                    10784605695492115240,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
+                            ),
+                            passed_as_json: false,
+                            disallow_unknown_fields: false,
+                        },
+                    ),
+                    right: Literal(
+                        String("user"),
+                    ),
+                },
+                ConditionHash(
+                    11183627010320517584,
+                ): BinaryOperation {
+                    op: Equals,
+                    left: SessionVariable(
+                        SessionVariableReference {
+                            name: SessionVariableName(
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,

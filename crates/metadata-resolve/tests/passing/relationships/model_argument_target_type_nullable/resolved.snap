@@ -126,7 +126,7 @@ input_file: crates/metadata-resolve/tests/passing/relationships/model_argument_t
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                         },
@@ -650,7 +650,7 @@ input_file: crates/metadata-resolve/tests/passing/relationships/model_argument_t
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                         },
@@ -1407,7 +1407,7 @@ input_file: crates/metadata-resolve/tests/passing/relationships/model_argument_t
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -1415,7 +1415,7 @@ input_file: crates/metadata-resolve/tests/passing/relationships/model_argument_t
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -1977,7 +1977,7 @@ input_file: crates/metadata-resolve/tests/passing/relationships/model_argument_t
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -1985,7 +1985,7 @@ input_file: crates/metadata-resolve/tests/passing/relationships/model_argument_t
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    5261800314210927403,
+                                    10784605695492115240,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -2130,13 +2130,13 @@ input_file: crates/metadata-resolve/tests/passing/relationships/model_argument_t
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    5261800314210927403,
+                    10784605695492115240,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,

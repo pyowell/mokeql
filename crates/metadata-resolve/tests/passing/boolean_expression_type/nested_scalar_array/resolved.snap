@@ -176,7 +176,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/nested
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -622,7 +622,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/nested
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -1022,7 +1022,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/nested
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -2457,7 +2457,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/nested
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -2465,7 +2465,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/nested
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -3546,13 +3546,13 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/nested
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    3363483249683024545,
+                    11209779120933279392,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: true,
                             disallow_unknown_fields: false,

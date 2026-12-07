@@ -110,7 +110,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -129,7 +129,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14454357423896325477,
+                                    8486871814824803485,
                                 ),
                             ),
                         },
@@ -148,7 +148,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    1826476065993054670,
+                                    12986967941440513587,
                                 ),
                             ),
                         },
@@ -1294,7 +1294,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -1302,7 +1302,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -1310,7 +1310,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14454357423896325477,
+                                    8486871814824803485,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -1318,7 +1318,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14454357423896325477,
+                                    8486871814824803485,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -1326,7 +1326,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                         Filter {
                             condition: Some(
                                 ConditionHash(
-                                    14454357423896325477,
+                                    8486871814824803485,
                                 ),
                             ),
                             predicate: BinaryFieldComparison {
@@ -1378,7 +1378,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    1826476065993054670,
+                                    12986967941440513587,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -1386,7 +1386,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    1826476065993054670,
+                                    12986967941440513587,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -2386,30 +2386,13 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    1826476065993054670,
+                    8486871814824803485,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
-                            ),
-                            passed_as_json: false,
-                            disallow_unknown_fields: false,
-                        },
-                    ),
-                    right: Literal(
-                        String("user2"),
-                    ),
-                },
-                ConditionHash(
-                    14454357423896325477,
-                ): BinaryOperation {
-                    op: Equals,
-                    left: SessionVariable(
-                        SessionVariableReference {
-                            name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,
@@ -2420,13 +2403,13 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                     ),
                 },
                 ConditionHash(
-                    14539879520726521060,
+                    11183627010320517584,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,
@@ -2434,6 +2417,23 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                     ),
                     right: Literal(
                         String("admin"),
+                    ),
+                },
+                ConditionHash(
+                    12986967941440513587,
+                ): BinaryOperation {
+                    op: Equals,
+                    left: SessionVariable(
+                        SessionVariableReference {
+                            name: SessionVariableName(
+                                "x-mokeql-role",
+                            ),
+                            passed_as_json: false,
+                            disallow_unknown_fields: false,
+                        },
+                    ),
+                    right: Literal(
+                        String("user2"),
                     ),
                 },
             },

@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: tests select the role with x-mokeql-role
 use axum::http::HeaderMap;
 use hasura_authn_core::{self as auth_base, Identity, Role, SESSION_VARIABLE_ROLE};
 use std::collections::{HashMap, HashSet};
@@ -302,7 +303,7 @@ mod tests {
     async fn test_successful_role_emulation() -> anyhow::Result<()> {
         let mut hasura_claims = get_default_hasura_claims();
         hasura_claims.custom_claims.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            SESSION_VARIABLE_ROLE,
             JsonSessionVariableValue(json!("admin")),
         );
         let encoded_claims = get_encoded_claims(Algorithm::HS256, &hasura_claims)?;
@@ -339,7 +340,7 @@ mod tests {
         let test_role = Role::new("bar");
         let mut hasura_claims = get_default_hasura_claims();
         hasura_claims.custom_claims.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            SESSION_VARIABLE_ROLE,
             JsonSessionVariableValue(json!(test_role)),
         );
         let encoded_claims = get_encoded_claims(Algorithm::HS256, &hasura_claims)?;
@@ -375,7 +376,7 @@ mod tests {
         let test_role = Role::new("admin");
         let mut hasura_claims = get_default_hasura_claims();
         hasura_claims.custom_claims.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            SESSION_VARIABLE_ROLE,
             JsonSessionVariableValue(json!(test_role)),
         );
         let encoded_claims = get_encoded_claims(Algorithm::HS256, &hasura_claims)?;

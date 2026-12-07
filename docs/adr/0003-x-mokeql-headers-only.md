@@ -15,4 +15,4 @@ Decided Nov 9, 2026 (spec v0.5). Spec: [08 Rebranding](../spec/08-rebranding.md)
 
 ## Notes as built
 
-None yet.
+- [As built: `x-mokeql-role` and the `x-mokeql-*` JWT role claims, through `mokeql-brand`](0003/as-built/14-role-and-jwt-claim-names.md)

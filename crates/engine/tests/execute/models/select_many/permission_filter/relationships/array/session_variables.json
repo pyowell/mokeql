@@ -1,14 +1,14 @@
 [
   {
-    "x-hasura-role": "user_relationship"
+    "x-mokeql-role": "user_relationship"
   },
   {
-    "x-hasura-role": "user_relationship_and"
+    "x-mokeql-role": "user_relationship_and"
   },
   {
-    "x-hasura-role": "user_relationship_or"
+    "x-mokeql-role": "user_relationship_or"
   },
   {
-    "x-hasura-role": "user_two_relationships"
+    "x-mokeql-role": "user_two_relationships"
   }
 ]

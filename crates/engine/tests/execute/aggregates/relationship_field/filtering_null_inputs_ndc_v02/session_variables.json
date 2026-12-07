@@ -1,11 +1,11 @@
 [
   {
-    "x-hasura-role": "admin"
+    "x-mokeql-role": "admin"
   },
   {
-    "x-hasura-role": "usauser"
+    "x-mokeql-role": "usauser"
   },
   {
-    "x-hasura-role": "user"
+    "x-mokeql-role": "user"
   }
 ]

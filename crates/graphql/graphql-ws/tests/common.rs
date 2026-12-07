@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: clients select the role with x-mokeql-role
 use axum::http::HeaderMap;
 use axum::{extract::State, response::IntoResponse, routing::get};
 use engine_types::{ExposeInternalErrors, HttpContext};
@@ -215,7 +216,7 @@ pub(crate) fn connection_init_admin() -> serde_json::Value {
             "type": "connection_init",
             "payload": {
                 "headers": {
-                    "x-hasura-role": "admin"
+                    "x-mokeql-role": "admin"
                 }
             }
         }
@@ -229,7 +230,7 @@ pub(crate) fn connection_init_user_1_id_2() -> serde_json::Value {
             "type": "connection_init",
             "payload": {
                 "headers": {
-                    "x-hasura-role": "user_1",
+                    "x-mokeql-role": "user_1",
                     "x-hasura-user-id": "2"
                 }
             }

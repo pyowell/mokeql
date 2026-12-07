@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: clients select the role with x-mokeql-role
 mod common;
 
 use axum::http::HeaderMap;
@@ -122,7 +123,7 @@ async fn test_graphql_ws_connection_init_no_headers() {
 #[tokio::test]
 async fn test_graphql_ws_connection_init_client_headers() {
     let mut headers = HeaderMap::new();
-    headers.insert("x-hasura-role", "admin".parse().unwrap());
+    headers.insert("x-mokeql-role", "admin".parse().unwrap());
     // Start server and inititate a connection with headers
     let TestServer {
         connections,

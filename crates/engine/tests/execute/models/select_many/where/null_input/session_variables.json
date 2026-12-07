@@ -1,9 +1,9 @@
 [
   {
-    "x-hasura-role": "admin"
+    "x-mokeql-role": "admin"
   },
   {
-    "x-hasura-role": "user",
+    "x-mokeql-role": "user",
     "x-hasura-author-id": "2"
   }
 ]

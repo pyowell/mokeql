@@ -104,7 +104,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/no_gra
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -128,7 +128,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/no_gra
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    584936204921372884,
+                                    9230568019102215235,
                                 ),
                             ),
                         },
@@ -661,13 +661,13 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/no_gra
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    584936204921372884,
+                    9230568019102215235,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,
@@ -678,13 +678,13 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/no_gra
                     ),
                 },
                 ConditionHash(
-                    14539879520726521060,
+                    11183627010320517584,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,

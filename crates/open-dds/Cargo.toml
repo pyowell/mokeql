@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: depends on mokeql-brand for the role session variable name
 [package]
 name = "open-dds"
 version.workspace = true
@@ -10,6 +11,7 @@ bench = false
 [dependencies]
 jsonpath = { path = "../utils/jsonpath" }
 jsonschema-tidying = { path = "../utils/jsonschema-tidying" }
+mokeql-brand = { path = "../mokeql-brand" }
 opendds-derive = { path = "../utils/opendds-derive" }
 
 derive_more = { workspace = true }

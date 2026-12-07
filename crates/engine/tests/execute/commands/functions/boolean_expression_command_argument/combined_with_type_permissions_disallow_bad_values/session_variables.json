@@ -1,6 +1,6 @@
 [
   {
-    "x-hasura-role": "user",
+    "x-mokeql-role": "user",
     "institutions": [
       {
         "id": 1,
