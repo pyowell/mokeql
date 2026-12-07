@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: reads the connector response body in its own span, apart from decoding it
 use std::{borrow::Cow, fmt};
 
 use metadata_resolve::data_connectors::NdcVersion;
@@ -675,29 +676,38 @@ where
         )
         .await?;
 
-    tracer
+    // Connector network time ends when the whole body is read (and decompressed); decoding
+    // it is a span of its own, so the two can be told apart. An error response is read and
+    // decoded here, as it was before the split.
+    let body = tracer
         .in_span_async(
-            "deserialize_response",
-            "Deserialize response",
+            "read_response_body",
+            "Read the response body",
             SpanVisibility::Internal,
             || {
                 Box::pin(async {
                     let response_status = response.status();
                     if !response_status.is_client_error() && !response_status.is_server_error() {
-                        let result = match response_size_limit {
-                            None => response.json().await?,
+                        match response_size_limit {
+                            None => response.bytes().await.map_err(Error::from),
                             Some(size_limit) => {
-                                handle_response_with_size_limit(response, size_limit).await?
+                                read_body_with_size_limit(response, size_limit).await
                             }
-                        };
-                        Ok(result)
+                        }
                     } else {
                         Err(construct_error(response, to_error).await)
                     }
                 })
             },
         )
-        .await
+        .await?;
+
+    tracer.in_span(
+        "deserialize_response",
+        "Deserialize response",
+        SpanVisibility::Internal,
+        || serde_json::from_slice(&body).map_err(Error::from),
+    )
 }
 
 /// Build an error from the response status and content
@@ -730,12 +740,11 @@ where
     }
 }
 
-/// Handle response return from an NDC request by applying the size limit and
-/// deserializing into a JSON value
-async fn handle_response_with_size_limit<T: for<'de> serde::Deserialize<'de>>(
+/// Read the body of a response from an NDC request, applying the size limit
+async fn read_body_with_size_limit(
     response: reqwest::Response,
     size_limit: usize,
-) -> Result<T, Error> {
+) -> Result<bytes::Bytes, Error> {
     if let Some(content_length) = &response.content_length() {
         // Check with content length
         if *content_length > size_limit as u64 {
@@ -743,21 +752,21 @@ async fn handle_response_with_size_limit<T: for<'de> serde::Deserialize<'de>>(
                 "Received content length {content_length} exceeds the limit {size_limit}"
             )))
         } else {
-            Ok(response.json().await?)
+            Ok(response.bytes().await?)
         }
     } else {
         // If no content length found, then check chunk-by-chunk
-        handle_response_by_chunks_with_size_limit(response, size_limit).await
+        read_body_by_chunks_with_size_limit(response, size_limit).await
     }
 }
 
-/// Handle response by chunks. For each chunk consumed, check if the total size exceeds the limit.
+/// Read the body by chunks. For each chunk consumed, check if the total size exceeds the limit.
 ///
 /// This logic is separated in a function to allow testing.
-async fn handle_response_by_chunks_with_size_limit<T: for<'de> serde::Deserialize<'de>>(
+async fn read_body_by_chunks_with_size_limit(
     response: reqwest::Response,
     size_limit: usize,
-) -> Result<T, Error> {
+) -> Result<bytes::Bytes, Error> {
     let mut size = 0;
     let mut buf = bytes::BytesMut::new();
     let mut response = response;
@@ -770,7 +779,7 @@ async fn handle_response_by_chunks_with_size_limit<T: for<'de> serde::Deserializ
         }
         buf.extend_from_slice(&chunk);
     }
-    Ok(serde_json::from_slice(&buf)?)
+    Ok(buf.freeze())
 }
 
 #[cfg(test)]
@@ -830,7 +839,7 @@ mod tests {
             .create();
         let response = reqwest::get(server.url() + "/test").await.unwrap();
         test_api.assert();
-        let err = super::handle_response_with_size_limit::<serde_json::Value>(response, 10)
+        let err = super::read_body_with_size_limit(response, 10)
             .await
             .unwrap_err();
         assert_eq!(
@@ -850,10 +859,9 @@ mod tests {
             .create();
         let response = reqwest::get(server.url() + "/test").await.unwrap();
         test_api.assert();
-        let err =
-            super::handle_response_by_chunks_with_size_limit::<serde_json::Value>(response, 5)
-                .await
-                .unwrap_err();
+        let err = super::read_body_by_chunks_with_size_limit(response, 5)
+            .await
+            .unwrap_err();
         assert_eq!(
             err.to_string(),
             "response received from connector is too large: Size exceeds the limit 5"
@@ -878,9 +886,10 @@ mod tests {
             .create();
         let response = reqwest::get(server.url() + "/test").await.unwrap();
         test_api.assert();
-        let res = super::handle_response_with_size_limit::<serde_json::Value>(response, 100)
+        let body = super::read_body_with_size_limit(response, 100)
             .await
             .unwrap();
+        let res: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json, res);
     }
 
@@ -902,10 +911,10 @@ mod tests {
             .create();
         let response = reqwest::get(server.url() + "/test").await.unwrap();
         test_api.assert();
-        let res =
-            super::handle_response_by_chunks_with_size_limit::<serde_json::Value>(response, 100)
-                .await
-                .unwrap();
+        let body = super::read_body_by_chunks_with_size_limit(response, 100)
+            .await
+            .unwrap();
+        let res: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json, res);
     }
 }

@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: skips attribute formatting on unsampled spans and adds SpanGuard for the response write
 use std::borrow::Cow;
 use std::future::Future;
 use std::pin::Pin;
@@ -23,6 +24,16 @@ pub enum SpanVisibility {
     User,
 }
 
+impl SpanVisibility {
+    /// The value of the `visibility` attribute, without allocating.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::User => "user",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum AttributeVisibility {
     Default,
@@ -42,11 +53,15 @@ fn set_span_attributes<R>(span: &SpanRef, visibility: SpanVisibility, result: &R
 where
     R: Traceable,
 {
+    // An unsampled span drops attributes and status: skip the work, and the formatting, for it.
+    if !span.is_recording() {
+        return;
+    }
     set_attribute_on_span(
         span,
         AttributeVisibility::Internal,
         "visibility",
-        visibility.to_string(),
+        visibility.as_str(),
     );
 
     if let Some(e) = result.get_error() {
@@ -85,6 +100,9 @@ fn set_attribute_on_span(
     key: &'static str,
     value: impl Into<AttributeValue>,
 ) {
+    if !span.is_recording() {
+        return;
+    }
     let key_with_visibility: Key = match visibility {
         AttributeVisibility::Default => key.into(),
         AttributeVisibility::Internal => format!("internal.{key}").into(),
@@ -190,6 +208,25 @@ impl SpanLink {
     }
 }
 
+/// Keeps a span open until the guard is dropped, for work that ends after the closure that
+/// starts it has returned, such as a response body the HTTP server writes after the handler.
+///
+/// Holding a guard of the current span keeps that span open too: a span ends when the last
+/// context holding it is dropped.
+#[must_use = "the span ends as soon as the guard is dropped"]
+pub struct SpanGuard {
+    _context: Context,
+}
+
+impl SpanGuard {
+    /// Keeps the current span open until the guard is dropped.
+    pub fn current() -> Self {
+        Self {
+            _context: Context::current(),
+        }
+    }
+}
+
 /// Wrapper around the OpenTelemetry tracer. Used for providing convenience methods to add spans.
 pub struct Tracer {
     tracer: BoxedTracer,
@@ -202,6 +239,28 @@ impl Tracer {
 }
 
 impl Tracer {
+    /// Starts a span named `name` as a child of the current span; it ends when the returned guard
+    /// is dropped. Name, display name and visibility are static, so nothing is formatted when the
+    /// span is not sampled.
+    pub fn start_span_guard(
+        &self,
+        name: &'static str,
+        display_name: &'static str,
+        visibility: SpanVisibility,
+    ) -> SpanGuard {
+        let span = self.tracer.start(name);
+        let context = Context::current_with_span(span);
+        let span = context.span();
+        if span.is_recording() {
+            span.set_attribute(opentelemetry::KeyValue::new("display.name", display_name));
+            span.set_attribute(opentelemetry::KeyValue::new(
+                "internal.visibility",
+                visibility.as_str(),
+            ));
+        }
+        SpanGuard { _context: context }
+    }
+
     /// Runs the given closure `f` in a new span with the given `name`, and sets a visibility attribute
     /// on the span based on `visibility` and sets the span's error attributes based on the result of the closure.
     pub fn in_span<R, F>(

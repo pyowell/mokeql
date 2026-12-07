@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: exports SpanGuard
 mod http;
 mod request;
 mod setup;
@@ -10,8 +11,8 @@ pub use request::{extract_baggage_from_headers, get_trace_headers};
 pub use setup::{ExportTracesStdout, PropagateBaggage, initialize_tracing, shutdown_tracer};
 pub use traceable::{ErrorVisibility, Successful, Traceable, TraceableError};
 pub use tracer::{
-    AttributeValue, AttributeVisibility, SpanLink, SpanVisibility, add_event_on_active_span,
-    current_context_with_merged_baggage, global_tracer, run_with_baggage,
+    AttributeValue, AttributeVisibility, SpanGuard, SpanLink, SpanVisibility,
+    add_event_on_active_span, current_context_with_merged_baggage, global_tracer, run_with_baggage,
     set_attribute_on_active_span, set_status_on_current_span,
 };
 

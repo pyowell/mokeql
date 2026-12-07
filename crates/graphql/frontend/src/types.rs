@@ -1,9 +1,10 @@
+// MokeQL modified this upstream file: adds the assemble_response span of the latency budget
 use crate::RequestError;
 use crate::execute::ExecuteQueryResult;
 use engine_types::ExposeInternalErrors;
 use lang_graphql as gql;
 use lang_graphql::http::Response;
-use tracing_util::{ErrorVisibility, Traceable, TraceableError};
+use tracing_util::{ErrorVisibility, SpanVisibility, Traceable, TraceableError};
 
 #[derive(Debug)]
 /// A simple wrapper around a reference of GraphQL errors
@@ -36,7 +37,12 @@ impl GraphQLResponse {
         result: ExecuteQueryResult,
         expose_internal_errors: ExposeInternalErrors,
     ) -> Self {
-        Self(result.to_graphql_response(expose_internal_errors))
+        tracing_util::global_tracer().in_span(
+            "assemble_response",
+            "Assemble the GraphQL response",
+            SpanVisibility::Internal,
+            || Self(result.to_graphql_response(expose_internal_errors)),
+        )
     }
 
     pub fn from_error(err: &RequestError, expose_internal_errors: ExposeInternalErrors) -> Self {

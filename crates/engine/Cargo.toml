@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate and the stage-span test's dev-dependencies
 [package]
 name = "engine"
 version.workspace = true
@@ -72,11 +72,15 @@ tower-http = { workspace = true }
 build-data = { workspace = true }
 
 [dev-dependencies]
+custom-connector = { path = "../custom-connector" }
 graphql-ir = { path = "../graphql/ir" }
 
 criterion = { workspace = true }
 goldenfile = { workspace = true }
 iai-callgrind = { workspace = true }
+ndc-models = { workspace = true }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true }
 pretty_assertions = { workspace = true }
 tokio-test = { workspace = true }
 
