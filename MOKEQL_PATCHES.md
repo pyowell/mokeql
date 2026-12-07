@@ -21,7 +21,8 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/metadata-resolve/Cargo.toml` | adds the iai_metadata_resolve instruction-count bench for the pull-request gate |
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build |
 | `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |
-| `justfile` | drops services and compose files this repository lacks, so just test runs on boat |
+| `docker-compose.yaml` | builds the NDC v0.1 custom connector from this repository instead of pulling an image |
+| `justfile` | drops services and compose files this repository lacks, so just test runs on boat, and builds every custom connector image here |
 | `pre-ndc-request-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
 | `pre-ndc-response-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
 | `pre-parse-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |

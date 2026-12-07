@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: drops services and compose files this repository lacks, so just test runs on boat
+# MokeQL modified this upstream file: drops services and compose files this repository lacks, so just test runs on boat, and builds every custom connector image here
 set positional-arguments := true
 set shell := ["bash", "-c"]
 
@@ -63,6 +63,7 @@ docker-refresh: stop-docker
     docker compose -f docker-compose.yaml build \
       custom_connector \
       custom_connector_no_relationships \
+      custom_connector_ndc_v01 \
       auth_hook \
       pre_ndc_request_plugin_example \
       pre_ndc_response_plugin_example \

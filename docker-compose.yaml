@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: builds the NDC v0.1 custom connector from this repository instead of pulling an image
 # this Docker Compose file loads `v3-engine` along with an `ndc-postgres`
 # connector and a sample `postgres` database
 # run it with `docker compose up`, then access Graphiql at localhost:3000
@@ -218,12 +219,21 @@ services:
       retries: 20
 
   custom_connector_ndc_v01:
-    # This is the v3-engine commit version before the custom connector got upgraded to ndc_models v0.2.0
-    image: ghcr.io/hasura/v3-custom-connector:bef8a750ca31b067952247ad348683a4faa843f5
+    # The custom connector as it was before it moved to NDC v0.2, built from
+    # its frozen copy in crates/custom-connector-ndc-v01. No `image`: compose
+    # builds it and never pulls it from a registry.
+    build:
+      context: crates/custom-connector-ndc-v01
     ports:
       - "8101:8101"
     environment:
       RUST_LOG: info
+    healthcheck:
+      test: curl -fsS http://localhost:8101/schema
+      start_period: 5s
+      interval: 5s
+      timeout: 10s
+      retries: 20
 
 volumes:
   postgres:

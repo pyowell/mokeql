@@ -1,0 +1,37 @@
+# The custom connector as it was before it moved to NDC v0.2: the engine's
+# tests run each custom connector case against it as well (port 8101). A
+# frozen copy built only by the Dockerfile next to this file; README.md
+# says where it comes from. Its own workspace, so the main workspace's
+# builds, lints and Cargo.lock never see it.
+[workspace]
+
+[package]
+name = "custom-connector-ndc-v01"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "custom_connector"
+bench = false
+
+[[bin]]
+name = "custom-connector-ndc-v01"
+path = "src/main.rs"
+bench = false
+
+# Versions as the workspace declared them when this copy was taken; Cargo.lock
+# pins the exact ones.
+[dependencies]
+anyhow = "1"
+axum = { version = "0.6", features = ["http2"] }
+env_logger = "0.11"
+indexmap = "2"
+ndc-models = { git = "https://github.com/hasura/ndc-spec.git", rev = "f848c1e97a5b4410627a077420e79a9447ff97bf" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
