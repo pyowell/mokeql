@@ -4,7 +4,7 @@ status: proposed
 
 # Responses are written straight from `RowSet` to bytes by a shared writer, in two steps, buffered, with serde_json until a benchmark says otherwise
 
-A response leaves the engine through one module, `crates/rowset-writer` (new, MokeQL's own), that walks the connector's `ndc_models::RowSet`s against an **output shape** compiled by the frontend and writes JSON bytes in one pass. The GraphQL frontend and the MCP frontend each compile their own output shape and share the writer. It lands in two steps. Step 1 changes only the frontends and `lang-graphql`: no `IndexMap<Alias, serde_json::Value>` tree, no `serde_json::from_value` round trips, and `execute` is left as it is. Step 2 decodes connector bytes with `RawValue` leaves, so scalar values pass from the connector's bytes to the response's bytes untouched. It changes `execute`, and it waits for a benchmark to show it pays. The body stays buffered, with a `Content-Length`; streaming waits for the conditions below. serde_json stays the JSON library; sonic-rs or simd-json come in only through the benchmark named below. A technical decision made on ticket [#26](https://github.com/pyowell/mokeql/issues/26) (Dec 6, 2026); Paul can overrule it.
+A response leaves the engine through one module, `crates/rowset-writer` (new, MokeQL's own), that walks the connector's `ndc_models::RowSet`s against an **output shape** compiled by the frontend and writes JSON bytes in one pass. The GraphQL frontend and the MCP frontend each compile their own output shape and share the writer. It lands in two steps. Step 1 changes the frontends, `lang-graphql` and one serde_json feature flag: no `IndexMap<Alias, serde_json::Value>` tree, no `serde_json::from_value` round trips, and `execute` is left as it is. Step 2 decodes connector bytes with raw leaves (each leaf the byte range of its value in the buffered connector body), so most column values pass from the connector's bytes to the response's bytes untouched. It changes `execute`, and it waits for a benchmark to show it pays. The body stays buffered, with a `Content-Length`; streaming waits for the conditions below. serde_json stays the JSON library; sonic-rs or simd-json come in only through the benchmark named below. A technical decision made on ticket [#26](https://github.com/pyowell/mokeql/issues/26) (Dec 6, 2026); Paul can overrule it.
 
 Spec: [03 Request pipeline](../spec/03-request-pipeline.md) (stages 6, 8 and 9), [10 MCP frontend design](../spec/10-mcp-frontend.md) ("Design for speed", item 4), [02 North-star metric and latency budget](../spec/02-north-star-and-latency-budget.md) ("Assemble and serialize", 20 µs / 80 µs, proposed), [14 Benchmarking plan](../spec/14-benchmarking-plan.md).
 
@@ -47,9 +47,11 @@ pub enum FieldSource {
 pub fn write(
     out: &mut Vec<u8>,
     rowsets: &[ndc_models::RowSet],
-    root: &RootShape, // the shape plus `Many`, `One`, `Aggregates` or `Command`
-) -> Result<Written, WriteError>; // Written carries forwarded response headers, if any
+    root: &RootShape,
+) -> Result<Written, WriteError>;
 ```
+
+`RootShape` is an `OutputShape` plus how the root reads its `RowSet` (as many rows, the first row or null, its aggregates, or a command's value), which is today's `ProcessResponseAs`. `Written` carries the response headers a command forwards, if any.
 
 What a caller must know beyond the signature:
 
@@ -58,7 +60,7 @@ What a caller must know beyond the signature:
 - On error, `out` holds a partial value and the caller throws it away. That is why each root field is written into a buffer of its own (below).
 - Nothing is allocated per row beyond the growth of `out`. Relationship rows nested inside a `RowFieldValue` are read where they are, through `Value::as_object`, never parsed into a `RowSet` and back.
 
-**Depth.** The interface is one function, one shape type and one error type. Behind it sit the row walk, the relationship unwrapping, the aggregate regrouping, the global-ID encoding, command values and forwarded headers. Those are the 735 lines of `process_response.rs` today, and later the `RawValue` decode of step 2. Delete the module and every frontend writes its own copy of them.
+**Depth.** The interface is one function, one shape type and one error type. Behind it sit the row walk, the relationship unwrapping, the aggregate regrouping, the global-ID encoding, command values and forwarded headers. Those are the 735 lines of `process_response.rs` today, and later the raw decode of step 2. Delete the module and every frontend writes its own copy of them. That is the leverage: GraphQL, subscriptions and MCP each get the whole walk by compiling a shape. It is also the locality: a change to how rows become bytes (step 2, a faster escaper, a different JSON library) is made and measured in one crate.
 
 **Seam.** The output shape is the seam. The GraphQL frontend compiles it from the normalized selection set and its annotations (`OutputAnnotation::Field`, `GlobalIDField`, `RelayNodeInterfaceID`, `RelationshipToModel`, `RelationshipToModelAggregate`, `RelationshipToCommand`) plus `ProcessResponseAs`. The MCP frontend compiles it from the tool's selection (`fields`, `include`) or, in compact mode, from the `open_dds::query::QueryRequest` it plans. That is two adapters at one seam, so the seam is real. The JSON:API frontend can be a third later, but it is left alone here, because JSON:API is not on the north star's path.
 
@@ -70,7 +72,8 @@ What a caller must know beyond the signature:
 
 - **`crates/rowset-writer`** (new).
 - **`graphql/frontend/src/process_response.rs`** (upstream): becomes the GraphQL compiler of output shapes plus calls to `write`. `ProcessedResponse.response` becomes `Box<RawValue>`.
-- **`graphql/frontend/src/execute/types.rs`** (upstream): `RootFieldResult.result` becomes `Result<Box<RawValue>, FieldError>`. Each root field is written into its own buffer, so a field error still becomes `null` plus an `errors` entry (nullable fields) or a `data: null` response (non-nullable), as now. Introspection, `_service` and `_entities` keep building a `Value` and turn it into a `RawValue` once with `serde_json::value::to_raw_value`. They are not on the hot path.
+- **`graphql/frontend/src/execute/types.rs`** (upstream): `RootFieldResult.result` becomes `Result<Box<RawValue>, FieldError>`. Each root field is written into its own buffer, so a field error still becomes `null` plus an `errors` entry (nullable fields) or a `data: null` response (non-nullable), as now. Introspection and `_service` keep building a `Value` and turn it into a `RawValue` once with `serde_json::value::to_raw_value`. They are not on the hot path.
+- **`graphql/frontend/src/execute.rs`** (upstream): follows the type change. `_entities` (lines 182 to 191) writes its entities' raw values into one JSON array, with no parse back to `Value`.
 - **`graphql/lang-graphql/src/http.rs`** (upstream): `Response.data` becomes `Option<IndexMap<Alias, Box<RawValue>>>`. `IntoResponse` writes with `serde_json::to_writer` into a `Vec` sized from the root fields' lengths, not through `axum::Json`'s 128-byte start. The `Serialize` derive still works, because `RawValue` serializes its bytes verbatim.
 - **`graphql/graphql-ws/src/protocol/subscribe.rs`** (upstream): follows the type change; its response hash (`serde_json::to_vec(&response.data)`) works unchanged.
 - **Workspace `Cargo.toml`** (upstream): serde_json gets the `raw_value` feature. That is a feature of a dependency already in the build, not a new crate.
@@ -84,7 +87,9 @@ Every upstream file edited gets its notice ([ADR 0012](0012-patch-list-generated
 
 ## Step 2: `RawValue` passthrough, a change to `execute`, after a benchmark
 
-Step 1 still decodes every scalar into a `serde_json::Value` (an allocation per string, a parse to `f64` or `i64` per number) only to write it straight back. Step 2 decodes the connector's query response into rows whose values are `Box<RawValue>`: the bytes of each value, validated but not parsed.
+Step 1 still decodes every scalar into a `serde_json::Value` (an allocation per string, a parse to `f64` or `i64` per number) only to write it straight back. Step 2 decodes the connector's query response into rows whose values are raw: the bytes of each value, validated but not parsed. Each leaf is a byte range into the buffered connector body, which is kept alive as `Bytes` until the response is written (a borrowed `&RawValue`, or an offset and length), not an owned `Box<RawValue>`, which would still allocate once per value. `Box<RawValue>` is the fallback only if the borrow cannot be carried through `execute`, and the benchmark measures it as its own variant.
+
+A relationship's value is itself a leaf: `execute` does not know which columns are relationships, and should not. The writer, which does (from the shape), decodes a relationship's raw bytes into the same raw row type when it reaches them, one more validation pass over those bytes and no `Value`. So nested rows' column values pass through too.
 
 **What may pass through as `RawValue`:**
 
@@ -99,6 +104,7 @@ Step 1 still decodes every scalar into a `serde_json::Value` (an allocation per 
 - A relationship, because its rows are unwrapped from the `RowSet`.
 - A command value with forwarded headers, because the headers field is taken out.
 - A remote-join key column, which the join reads as a `Value` (`remote_joins/collect`). It is parsed from its raw bytes on demand.
+- A global ID's input columns. They are parsed to `Value` before they are encoded, so that a global ID stays the same bytes whatever number or escape form the connector writes (`12.50` and `12.5` must give one ID). The test that pins the global-ID format runs on raw input too.
 - Anything a pre-NDC-response plugin changes. That plugin gets and returns a typed `NdcQueryResponse` (`execute/src/ndc/plugins.rs`), so with such a plugin configured the decode falls back to step 1's types.
 
 **Upstream diff:**
@@ -136,14 +142,14 @@ There is also a tension with step 2. serde_json's `RawValue` works only with ser
 1. **A recorded-response micro bench**, `crates/rowset-writer/benches/rowset_write.rs` (criterion) and its `iai_rowset_write` twin. It decodes and writes connector responses recorded from ndc-postgres on the benchmark workload (Postgres, the Chinook data of `docker-compose.yaml`):
    - the reference query (50 rows with one same-connector relationship),
    - 1,000 `Track` rows,
-   - 10,000 rows as wide as `Track`, generated (Chinook's largest table has 3,503 rows).
+   - 10,000 rows as wide as `Track`, generated (`Track` has 3,503 rows).
 
    Each runs as: serde_json decode plus the writer (step 1), serde_json with `RawValue` (step 2), sonic-rs decode, and simd-json decode. It reports time per response (criterion, on boat, pinned to one core) and allocations (dhat). Instruction counts do not decide between libraries, because SIMD instructions do more work each; they only guard against regressions.
-2. **An end-to-end run** of the latency harness ([ADR 0013](0013-latency-harness-is-our-own-rust-load-generator.md)): `cargo xtask bench` with a new workload, `crates/latency-harness/workloads/serialize.json`. It sends the same three queries over `/graphql` (`reference_50`, `track_1000`, `wide_10000`), plus their MCP twins once `/mcp` exists, on the one-core and all-cores profiles, at least five runs per variant, since one earlier all-cores smoke run spread 22 %.
+2. **An end-to-end run** of the latency harness ([ADR 0013](0013-latency-harness-is-our-own-rust-load-generator.md)): `cargo xtask bench` with a new workload, `crates/latency-harness/workloads/serialize.json`. It sends the same three queries over `/graphql` (`reference_50`, `track_1000`, `wide_10000`), plus their MCP twins once `/mcp` exists, on the one-core and all-cores profiles, at least five runs per variant, since one earlier all-cores smoke run spread 22 % ([As built: the client-side end-to-end latency harness](0005/as-built/5-client-side-latency-harness.md)).
 
 **A library is adopted when** the end-to-end p50 and p99 of `reference_50` or `track_1000` drop by more than the run-to-run spread, nothing regresses beyond it, and the micro bench shows the same direction. It is then adopted only at the stage where the gain was measured (decode or write). The same benchmark decides when step 2 goes ahead.
 
-## Considered and not chosen
+## Considered options
 
 - **The writer inside `graphql/frontend`.** The MCP frontend would then depend on the GraphQL crates, and the shape compiler and the writer would share one upstream file that MokeQL edits on every sync.
 - **The writer inside `execute`.** That is a larger upstream diff on the most synced crate. `execute` also has no notion of output keys or `__typename`, and should not have one ("should not contain frontend-specific logic", `execute.rs` line 2).
@@ -154,7 +160,7 @@ There is also a tension with step 2. serde_json's `RawValue` works only with ser
 
 - "Output shape" becomes a term once step 1 is built. The build ticket adds it to `CONTEXT.md`.
 - The two steps and the benchmark become phase 1 build tickets when phase 1 is sliced. Step 1 comes first. The benchmark's micro half comes with step 1, because step 1 needs the bench target for the gate anyway. Step 2 waits for the benchmark.
-- Step 1's upstream diff is four Rust files and the workspace `Cargo.toml`. Step 2 adds about five files in `execute`.
+- Step 1's upstream diff is five Rust files and the workspace `Cargo.toml`. Step 2 adds about five files in `execute`.
 
 ## Notes as built
 
