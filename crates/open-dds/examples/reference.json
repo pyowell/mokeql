@@ -530,7 +530,7 @@
                       "field": "author_id",
                       "operator": "_eq",
                       "value": {
-                        "sessionVariable": "x-hasura-user-id"
+                        "sessionVariable": "x-mokeql-user-id"
                       }
                     }
                   }
@@ -544,7 +544,7 @@
                       "field": "title",
                       "operator": "like",
                       "value": {
-                        "sessionVariable": "x-hasura-title-search"
+                        "sessionVariable": "x-mokeql-title-search"
                       }
                     }
                   }
@@ -674,7 +674,7 @@
                       "field": "author_id",
                       "operator": "_eq",
                       "value": {
-                        "sessionVariable": "x-hasura-user-id"
+                        "sessionVariable": "x-mokeql-user-id"
                       }
                     }
                   }

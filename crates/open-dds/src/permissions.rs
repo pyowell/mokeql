@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand
+// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand, and the examples use x-mokeql-* session variables
 use indexmap::IndexSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::Error};
@@ -151,7 +151,7 @@ impl TypePermissions {
                                 "condition": {
                                     "contains": {
                                         "left": {
-                                            "sessionVariable": "x-hasura-role"
+                                            "sessionVariable": "x-mokeql-role"
                                         },
                                         "right": {
                                             "literal": [
@@ -173,7 +173,7 @@ impl TypePermissions {
                                 "condition": {
                                     "contains": {
                                         "left": {
-                                            "sessionVariable": "x-hasura-role"
+                                            "sessionVariable": "x-mokeql-role"
                                         },
                                         "right": {
                                             "literal": ["limited_fields_user"]
@@ -267,7 +267,7 @@ impl TypePermission {
                         {
                             "field": "author_id",
                             "value": {
-                                "sessionVariable": "x-hasura-user-id"
+                                "sessionVariable": "x-mokeql-user-id"
                             }
                         }
                     ]
@@ -352,7 +352,7 @@ impl ModelPermissions {
                                         "field": "author_id",
                                         "operator": "_eq",
                                         "value": {
-                                            "sessionVariable": "x-hasura-user-id"
+                                            "sessionVariable": "x-mokeql-user-id"
                                         }
                                     }
                                 }
@@ -389,7 +389,7 @@ impl ModelPermissions {
                                                 "field": "id",
                                                 "operator": "_eq",
                                                 "value": {
-                                                    "sessionVariable": "x-hasura-user-id"
+                                                    "sessionVariable": "x-mokeql-user-id"
                                                 }
                                             }
                                         }
@@ -417,7 +417,7 @@ impl ModelPermissions {
                     "condition": {
                       "contains": {
                         "left": {
-                          "sessionVariable": "x-hasura-role"
+                          "sessionVariable": "x-mokeql-role"
                         },
                         "right": {
                           "literal": ["admin", "user_with_preset_movie_id"]
@@ -431,7 +431,7 @@ impl ModelPermissions {
                     "condition": {
                       "equal": {
                         "left": {
-                          "sessionVariable": "x-hasura-role"
+                          "sessionVariable": "x-mokeql-role"
                         },
                         "right": {
                           "literal": "user_with_preset_movie_id"
@@ -465,7 +465,7 @@ impl ModelPermissions {
                     "condition": {
                       "contains": {
                         "left": {
-                          "sessionVariable": "x-hasura-role"
+                          "sessionVariable": "x-mokeql-role"
                         },
                         "right": {
                           "literal": [
@@ -482,7 +482,7 @@ impl ModelPermissions {
                     "condition": {
                       "equal": {
                         "left": {
-                          "sessionVariable": "x-hasura-role"
+                          "sessionVariable": "x-mokeql-role"
                         },
                         "right": {
                           "literal": "object_relationship_user"
@@ -596,7 +596,7 @@ impl ModelPermission {
                             "field": "author_id",
                             "operator": "_eq",
                             "value": {
-                                "sessionVariable": "x-hasura-user-id"
+                                "sessionVariable": "x-mokeql-user-id"
                             }
                         }
                     },
@@ -698,7 +698,7 @@ impl CommandPermission {
                 "argumentPresets": [{
                     "argument": "user_id",
                     "value": {
-                        "session_variable": "x-hasura-user_id"
+                        "session_variable": "x-mokeql-user_id"
                     }
                 }]
             }
@@ -760,7 +760,7 @@ impl CommandPermissions {
                     "condition": {
                       "contains": {
                         "left": {
-                          "sessionVariable": "x-hasura-role"
+                          "sessionVariable": "x-mokeql-role"
                         },
                         "right": {
                           "literal": ["filter_user"]
@@ -774,7 +774,7 @@ impl CommandPermissions {
                     "condition": {
                       "equal": {
                         "left": {
-                          "sessionVariable": "x-hasura-role"
+                          "sessionVariable": "x-mokeql-role"
                         },
                         "right": {
                           "literal": "filter_user"
@@ -946,7 +946,7 @@ impl ModelPredicate {
                         "field": "author_id",
                         "operator": "_eq",
                         "value": {
-                            "sessionVariable": "x-hasura-user-id"
+                            "sessionVariable": "x-mokeql-user-id"
                         }
                     }
                 }
@@ -965,7 +965,7 @@ impl ModelPredicate {
                             "field": "id",
                             "operator": "_eq",
                             "value": {
-                                "sessionVariable": "x-hasura-user-id"
+                                "sessionVariable": "x-mokeql-user-id"
                             }
                         }
                     }
@@ -984,7 +984,7 @@ impl ModelPredicate {
                             "field": "author_id",
                             "operator": "_eq",
                             "value": {
-                                "sessionVariable": "x-hasura-user-id"
+                                "sessionVariable": "x-mokeql-user-id"
                             }
                         }
                     },
@@ -1011,7 +1011,7 @@ impl ModelPredicate {
                         "field": "author_id",
                         "operator": "_eq",
                         "value": {
-                            "sessionVariable": "x-hasura-user-id"
+                            "sessionVariable": "x-mokeql-user-id"
                         }
                     }
                 }
