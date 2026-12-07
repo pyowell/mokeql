@@ -33,6 +33,11 @@ pub struct BenchArgs {
 
 pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
     ensure!(args.repeat > 0, "--repeat must be at least 1");
+    ensure!(
+        args.repeat as u64 <= crate::draw::MAX_RUNS,
+        "--repeat must be at most {}: fresh values repeat after that many runs",
+        crate::draw::MAX_RUNS
+    );
     let workload_file = std::path::absolute(&args.workload)?;
     let root = std::path::absolute(&args.root)?;
     let bin_dir = std::path::absolute(&args.bin_dir)?;
@@ -143,6 +148,8 @@ pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
                     .arg("run")
                     .arg("--workload")
                     .arg(&workload_file)
+                    .arg("--run-index")
+                    .arg((n - 1).to_string())
                     .args([
                         "--quiet",
                         "--profile",

@@ -1,0 +1,89 @@
+{
+  "name": "variables",
+  "description": "The tier 1 caches' workload (ADR 0015, #79): GraphQL with variables against ndc-postgres on the Chinook data of docker-compose.yaml, the four models and six relationships of chinook.json, as sixteen users of two roles signed in with JWTs. Each sending draws its user and its variable values from fixed sets in an order fixed by the seed, so a cache keyed on the values hits at a known rate; one sending in 10 of tracks_by_album sends a limit never sent before, so it misses however long the run. Role artist sees only its artist's artists, albums and tracks (x-mokeql-artist-id; the tracks through a relationship to their album); role genre sees every artist and album and only its genre's tracks (x-mokeql-genre-id). Every user also has an x-mokeql-user-id that no permission reads, so a key on every session variable is per user. The JWT key is test data made for this workload.",
+  "endpoint": "/graphql",
+  "seed": 79,
+  "requests": [
+    {
+      "name": "album_by_id",
+      "query": "query AlbumById($albumId: Int!) { AlbumByID(AlbumId: $albumId) { AlbumId Title } }",
+      "operation_name": "AlbumById",
+      "draw": { "albumId": { "values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }
+    },
+    {
+      "name": "tracks_by_album",
+      "query": "query TracksByAlbum($albumId: Int!, $limit: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}, limit: $limit) { TrackId_opendd Name Genre { Name } } }",
+      "operation_name": "TracksByAlbum",
+      "draw": {
+        "albumId": { "values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+        "limit": { "values": [100], "fresh": { "one_in": 10, "from": 1000 } }
+      }
+    },
+    {
+      "name": "albums_artist",
+      "query": "query AlbumsArtist($limit: Int!) { Album(limit: $limit, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }",
+      "operation_name": "AlbumsArtist",
+      "draw": { "limit": { "values": [10, 20, 30, 40, 50] } }
+    },
+    {
+      "name": "tracks_by_genre",
+      "query": "query TracksByGenre($genreId: Int!) { Track(where: {GenreId: {_eq_opendd: $genreId}}, limit: 50, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId } }",
+      "operation_name": "TracksByGenre",
+      "draw": { "genreId": { "values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }
+    },
+    {
+      "name": "artist_albums_tracks",
+      "query": "query ArtistAlbumsTracks($artistId: Int!) { ArtistByID(ArtistId: $artistId) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }",
+      "operation_name": "ArtistAlbumsTracks",
+      "draw": { "artistId": { "values": [1, 2, 8, 22, 50, 58, 90, 150, 100, 200] } }
+    }
+  ],
+  "users": [
+    {"name":"artist-1","role":"artist","session_variables":{"x-mokeql-user-id":"artist-1","x-mokeql-artist-id":1}},
+    {"name":"artist-2","role":"artist","session_variables":{"x-mokeql-user-id":"artist-2","x-mokeql-artist-id":2}},
+    {"name":"artist-3","role":"artist","session_variables":{"x-mokeql-user-id":"artist-3","x-mokeql-artist-id":8}},
+    {"name":"artist-4","role":"artist","session_variables":{"x-mokeql-user-id":"artist-4","x-mokeql-artist-id":22}},
+    {"name":"artist-5","role":"artist","session_variables":{"x-mokeql-user-id":"artist-5","x-mokeql-artist-id":50}},
+    {"name":"artist-6","role":"artist","session_variables":{"x-mokeql-user-id":"artist-6","x-mokeql-artist-id":58}},
+    {"name":"artist-7","role":"artist","session_variables":{"x-mokeql-user-id":"artist-7","x-mokeql-artist-id":90}},
+    {"name":"artist-8","role":"artist","session_variables":{"x-mokeql-user-id":"artist-8","x-mokeql-artist-id":150}},
+    {"name":"genre-1","role":"genre","session_variables":{"x-mokeql-user-id":"genre-1","x-mokeql-genre-id":1}},
+    {"name":"genre-2","role":"genre","session_variables":{"x-mokeql-user-id":"genre-2","x-mokeql-genre-id":2}},
+    {"name":"genre-3","role":"genre","session_variables":{"x-mokeql-user-id":"genre-3","x-mokeql-genre-id":3}},
+    {"name":"genre-4","role":"genre","session_variables":{"x-mokeql-user-id":"genre-4","x-mokeql-genre-id":4}},
+    {"name":"genre-5","role":"genre","session_variables":{"x-mokeql-user-id":"genre-5","x-mokeql-genre-id":5}},
+    {"name":"genre-6","role":"genre","session_variables":{"x-mokeql-user-id":"genre-6","x-mokeql-genre-id":6}},
+    {"name":"genre-7","role":"genre","session_variables":{"x-mokeql-user-id":"genre-7","x-mokeql-genre-id":7}},
+    {"name":"genre-8","role":"genre","session_variables":{"x-mokeql-user-id":"genre-8","x-mokeql-genre-id":8}}
+  ],
+  "jwt": { "hs256_key": "variables-workload-test-key-not-a-secret", "claims_namespace": "claims" },
+  "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" },
+    { "name": "all-cores-c1", "concurrency": 1, "engine_cores": "all" },
+    { "name": "all-cores-c8", "concurrency": 8, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/latency-harness/workloads/variables/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+      ],
+      "authn_config": "crates/latency-harness/workloads/variables/auth_config.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}

@@ -20,7 +20,7 @@ use latency_harness::otlp::{Keep, Receiver};
 use latency_harness::report::{Machine, ProfileReport, Report, RunReport, Stamp, WorkloadInfo};
 use latency_harness::stack::OTLP_RECEIVER;
 use latency_harness::workload::Workload;
-use latency_harness::{HARNESS, load, now, stages};
+use latency_harness::{HARNESS, draw, load, now, stages};
 
 #[derive(Parser)]
 #[command(version, about = "Client-side end-to-end latency harness")]
@@ -56,6 +56,20 @@ enum Commands {
         /// Where the OTLP/gRPC receiver of a run with stages listens.
         #[arg(long, default_value = OTLP_RECEIVER)]
         otlp_listen: SocketAddr,
+        /// The run's index in its profile (`bench` sets it), so the runs
+        /// that share an engine draw different fresh values.
+        #[arg(long, hide = true, default_value_t = 0)]
+        run_index: u64,
+    },
+    /// Replay a workload's draws and print, as JSON, how often a cache
+    /// keyed on (role, text, variable values) and one keyed on (every
+    /// session variable, query) would hit in each request's first sendings.
+    HitRates {
+        #[arg(long)]
+        workload: PathBuf,
+        /// Sendings of each request to replay; repeatable.
+        #[arg(long = "sendings", required = true)]
+        sendings: Vec<u64>,
     },
     /// Start the workload's stack, run every profile, and report.
     Bench {
@@ -99,11 +113,12 @@ fn main() -> ExitCode {
             quiet,
             stages_one_in,
             otlp_listen,
+            run_index,
         } => {
             let print = out.is_none();
             let with_stages = stages_one_in.map(|one_in| (one_in, otlp_listen));
             (
-                run(&workload, &url, profile.as_deref(), with_stages),
+                run(&workload, &url, profile.as_deref(), with_stages, run_index),
                 out,
                 print,
                 quiet,
@@ -131,6 +146,18 @@ fn main() -> ExitCode {
             });
             (report, Some(out), true, false)
         }
+        Commands::HitRates { workload, sendings } => {
+            return match hit_rates(&workload, &sendings) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("latency-harness: {error:#}");
+                    ExitCode::from(2)
+                }
+            };
+        }
     };
     match report.and_then(|report| finish(&report, out.as_deref(), print, quiet)) {
         Ok(0) => ExitCode::SUCCESS,
@@ -145,6 +172,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// The hit rates of every request, for each number of sendings, as JSON.
+fn hit_rates(workload_file: &Path, sendings: &[u64]) -> anyhow::Result<String> {
+    let workload = Workload::read(workload_file)?;
+    let all = sendings
+        .iter()
+        .map(|&n| draw::hit_rates(&workload, n))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(serde_json::to_string_pretty(&all)?)
+}
+
 /// `with_stages`: one request in this many traced, and where the
 /// OTLP receiver listens.
 fn run(
@@ -152,6 +189,7 @@ fn run(
     url: &str,
     profile: Option<&str>,
     with_stages: Option<(u64, SocketAddr)>,
+    run_index: u64,
 ) -> anyhow::Result<Report> {
     anyhow::ensure!(
         with_stages.is_none_or(|(one_in, _)| one_in > 0),
@@ -177,11 +215,10 @@ fn run(
         };
         let recorded = load::run(
             &target,
-            &workload.requests,
+            &workload,
             profile.concurrency,
-            workload.warmup,
-            workload.measure,
             traced.as_ref().map(|(sampling, _)| *sampling),
+            run_index,
         )
         .await?;
         let stages = match traced {

@@ -3612,6 +3612,8 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "jsonwebtoken",
+ "mokeql-brand",
  "opentelemetry-proto",
  "reqwest",
  "serde",

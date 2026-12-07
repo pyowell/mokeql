@@ -16,11 +16,16 @@
 //! - With stages (`--stages-one-in`), the client traces one request in N
 //!   and breaks it into the stages of the latency budget from the
 //!   engine's own spans, which it receives over OTLP ([`stages`], [`otlp`]).
+//! - A workload with users or drawn variables gives each sending a user (and
+//!   that user's JWT) and variable values drawn from fixed sets in an order
+//!   fixed by its seed ([`draw`]); `latency-harness hit-rates` replays the
+//!   draws to tell how often a cache keyed on them would hit.
 //!
 //! `cargo xtask bench` builds the release binaries and runs `bench` on the
 //! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
 
 pub mod bench;
+pub mod draw;
 pub mod load;
 pub mod metadata;
 pub mod otlp;
