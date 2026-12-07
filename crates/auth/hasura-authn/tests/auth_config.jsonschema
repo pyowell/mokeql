@@ -328,11 +328,11 @@
       "description": "Can be used when Hasura claims are not all present in the single object, but individual claims are provided a JSON pointer within the decoded JWT and optionally a default value.",
       "type": "object",
       "required": [
-        "x-hasura-allowed-roles",
-        "x-hasura-default-role"
+        "x-mokeql-allowed-roles",
+        "x-mokeql-default-role"
       ],
       "properties": {
-        "x-hasura-default-role": {
+        "x-mokeql-default-role": {
           "description": "JSON pointer to lookup the default role within the decoded JWT.",
           "allOf": [
             {
@@ -340,7 +340,7 @@
             }
           ]
         },
-        "x-hasura-allowed-roles": {
+        "x-mokeql-allowed-roles": {
           "description": "JSON pointer to lookup the allowed roles within the decoded JWT.",
           "allOf": [
             {
@@ -388,7 +388,7 @@
     "OpenDdSessionVariable": {
       "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSessionVariable",
       "title": "OpenDdSessionVariable",
-      "description": "Used to represent the name of a session variable, like \"x-hasura-role\".",
+      "description": "Used to represent the name of a session variable, like \"x-mokeql-role\".",
       "type": "string"
     },
     "JWTClaimsMappingPathEntry_for_Role": {

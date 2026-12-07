@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the role session variable is x-mokeql-role, from mokeql-brand
 //! Module that defines the Hasura session variables.
 
 use std::borrow::Cow;
@@ -19,7 +20,7 @@ pub struct SessionVariableReference {
 }
 
 /// Used to represent the name of a session variable, like
-/// "x-hasura-role".
+/// "x-mokeql-role".
 #[derive(
     Debug,
     Clone,
@@ -38,7 +39,7 @@ pub struct SessionVariableName(Cow<'static, str>);
 impl_JsonSchema_with_OpenDd_for!(SessionVariableName);
 
 pub const SESSION_VARIABLE_ROLE: SessionVariableName =
-    SessionVariableName(Cow::Borrowed("x-hasura-role"));
+    SessionVariableName(Cow::Borrowed(mokeql_brand::ROLE_SESSION_VARIABLE));
 
 impl FromStr for SessionVariableName {
     type Err = Infallible;

@@ -1,13 +1,13 @@
 [
   {
-    "x-hasura-role": "admin"
+    "x-mokeql-role": "admin"
   },
   {
-    "x-hasura-role": "user_1",
+    "x-mokeql-role": "user_1",
     "x-hasura-user-id": "1"
   },
   {
-    "x-hasura-role": "user_2",
+    "x-mokeql-role": "user_2",
     "x-hasura-user-id": "2"
   }
 ]

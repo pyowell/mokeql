@@ -4943,7 +4943,7 @@
     "OpenDdSessionVariable": {
       "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSessionVariable",
       "title": "OpenDdSessionVariable",
-      "description": "Used to represent the name of a session variable, like \"x-hasura-role\".",
+      "description": "Used to represent the name of a session variable, like \"x-mokeql-role\".",
       "type": "string"
     },
     "OpenDdSubgraph": {

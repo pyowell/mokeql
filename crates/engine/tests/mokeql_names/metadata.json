@@ -1,0 +1,206 @@
+{
+  "version": "v2",
+  "subgraphs": [
+    {
+      "name": "default",
+      "objects": [
+        {
+          "kind": "DataConnectorLink",
+          "version": "v1",
+          "definition": {
+            "name": "db",
+            "url": {
+              "singleUrl": {
+                "value": "http://127.0.0.1:1"
+              }
+            },
+            "headers": {},
+            "argumentPresets": [],
+            "schema": {
+              "version": "v0.1",
+              "schema": {
+                "scalar_types": {
+                  "String": {
+                    "representation": {
+                      "type": "string"
+                    },
+                    "aggregate_functions": {},
+                    "comparison_operators": {}
+                  }
+                },
+                "object_types": {
+                  "row": {
+                    "fields": {
+                      "id": {
+                        "type": {
+                          "type": "named",
+                          "name": "String"
+                        }
+                      }
+                    }
+                  }
+                },
+                "collections": [
+                  {
+                    "name": "rows",
+                    "arguments": {},
+                    "type": "row",
+                    "foreign_keys": {},
+                    "uniqueness_constraints": {}
+                  }
+                ],
+                "functions": [],
+                "procedures": []
+              },
+              "capabilities": {
+                "version": "0.1.0",
+                "capabilities": {
+                  "query": {},
+                  "mutation": {}
+                }
+              }
+            }
+          }
+        },
+        {
+          "kind": "DataConnectorScalarRepresentation",
+          "version": "v1",
+          "definition": {
+            "dataConnectorName": "db",
+            "dataConnectorScalarType": "String",
+            "representation": "String",
+            "graphql": {
+              "comparisonExpressionTypeName": "String_comparison_exp"
+            }
+          }
+        },
+        {
+          "kind": "ObjectType",
+          "version": "v1",
+          "definition": {
+            "name": "Row",
+            "fields": [
+              {
+                "name": "id",
+                "type": "String!"
+              }
+            ],
+            "graphql": {
+              "typeName": "Row"
+            },
+            "dataConnectorTypeMapping": [
+              {
+                "dataConnectorName": "db",
+                "dataConnectorObjectType": "row",
+                "fieldMapping": {
+                  "id": {
+                    "column": {
+                      "name": "id"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "Model",
+          "version": "v2",
+          "definition": {
+            "name": "Notes",
+            "objectType": "Row",
+            "arguments": [],
+            "source": {
+              "dataConnectorName": "db",
+              "collection": "rows",
+              "argumentMapping": {}
+            },
+            "graphql": {
+              "selectMany": {
+                "queryRootField": "notes"
+              },
+              "selectUniques": []
+            }
+          }
+        },
+        {
+          "kind": "Model",
+          "version": "v2",
+          "definition": {
+            "name": "Articles",
+            "objectType": "Row",
+            "arguments": [],
+            "source": {
+              "dataConnectorName": "db",
+              "collection": "rows",
+              "argumentMapping": {}
+            },
+            "graphql": {
+              "selectMany": {
+                "queryRootField": "articles"
+              },
+              "selectUniques": []
+            }
+          }
+        },
+        {
+          "kind": "TypePermissions",
+          "version": "v1",
+          "definition": {
+            "typeName": "Row",
+            "permissions": [
+              {
+                "role": "user",
+                "output": {
+                  "allowedFields": ["id"]
+                }
+              },
+              {
+                "role": "editor",
+                "output": {
+                  "allowedFields": ["id"]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "ModelPermissions",
+          "version": "v1",
+          "definition": {
+            "modelName": "Notes",
+            "permissions": [
+              {
+                "role": "user",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "editor",
+                "select": {
+                  "filter": null
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "ModelPermissions",
+          "version": "v1",
+          "definition": {
+            "modelName": "Articles",
+            "permissions": [
+              {
+                "role": "editor",
+                "select": {
+                  "filter": null
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

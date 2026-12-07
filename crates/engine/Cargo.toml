@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate and the stage-span test's dev-dependencies
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, and jsonwebtoken for the x-mokeql role-name test
 [package]
 name = "engine"
 version.workspace = true
@@ -78,6 +78,7 @@ graphql-ir = { path = "../graphql/ir" }
 criterion = { workspace = true }
 goldenfile = { workspace = true }
 iai-callgrind = { workspace = true }
+jsonwebtoken = { workspace = true }
 ndc-models = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }

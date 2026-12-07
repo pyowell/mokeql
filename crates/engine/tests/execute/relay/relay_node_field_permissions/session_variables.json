@@ -1,8 +1,8 @@
 [
   {
-    "x-hasura-role": "non-existent-role"
+    "x-mokeql-role": "non-existent-role"
   },
   {
-    "x-hasura-role": "user"
+    "x-mokeql-role": "user"
   }
 ]

@@ -399,7 +399,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/range/
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                         },
@@ -1334,7 +1334,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/range/
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -1342,7 +1342,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/range/
                         Subscription {
                             condition: Some(
                                 ConditionHash(
-                                    14539879520726521060,
+                                    11183627010320517584,
                                 ),
                             ),
                             allow_or_deny: Deny,
@@ -2256,13 +2256,13 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/range/
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    14539879520726521060,
+                    11183627010320517584,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: false,
                             disallow_unknown_fields: false,

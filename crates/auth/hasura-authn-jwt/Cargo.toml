@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: depends on mokeql-brand for the JWT role claim names
 [package]
 name = "hasura-authn-jwt"
 version.workspace = true
@@ -10,6 +11,7 @@ bench = false
 [dependencies]
 engine-types = { path = "../../engine-types" }
 hasura-authn-core = { path = "../hasura-authn-core" }
+mokeql-brand = { path = "../../mokeql-brand" }
 open-dds = { path = "../../open-dds" }
 tracing-util = { path = "../../utils/tracing-util"}
 

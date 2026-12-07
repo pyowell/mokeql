@@ -1,0 +1,26 @@
+{
+  "version": "v4",
+  "definition": {
+    "mode": {
+      "jwt": {
+        "claimsConfig": {
+          "namespace": {
+            "claimsFormat": "Json",
+            "location": "/claims"
+          }
+        },
+        "tokenLocation": {
+          "type": "BearerAuthorization"
+        },
+        "key": {
+          "fixed": {
+            "algorithm": "HS256",
+            "key": {
+              "value": "mokeql-names-test-secret"
+            }
+          }
+        }
+      }
+    }
+  }
+}

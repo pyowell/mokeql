@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: tests expect the role under x-mokeql-role
 use axum::Extension;
 use axum::middleware::Next;
 use axum::{
@@ -377,7 +378,7 @@ mod tests {
         let mut expected_session_variables = client_session_variables.clone();
 
         expected_session_variables.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            SESSION_VARIABLE_ROLE,
             SessionVariableValue::Parsed("test-role".into()),
         );
 
@@ -438,7 +439,7 @@ mod tests {
         );
 
         expected_session_variables.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            SESSION_VARIABLE_ROLE,
             SessionVariableValue::Parsed("test-role".into()),
         );
 
@@ -487,7 +488,7 @@ mod tests {
         );
 
         expected_session_variables.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            SESSION_VARIABLE_ROLE,
             SessionVariableValue::Parsed("test-role".into()),
         );
 

@@ -732,6 +732,8 @@ reason = "MokeQL's own docs and tooling: plain statements of where MokeQL comes 
 "CONTEXT.md" = 5
 "CONTRIBUTING.md" = 5
 "README.md" = 9
+# The test that the old role header and JWT role claims are refused sends them (#14).
+"crates/engine/tests/mokeql_names.rs" = 1
 "crates/latency-harness/src/report.rs" = 1
 "docs/adr/0001-standalone-v3-only-repo-from-a-subtree-split.md" = 7
 "docs/adr/0002-rust-only.md" = 1
@@ -753,6 +755,8 @@ reason = "MokeQL's own docs and tooling: plain statements of where MokeQL comes 
 "docs/spec/README.md" = 24
 "scripts/sync-upstream.sh" = 3
 "xtask/src/brand.rs" = 2
+# Lists the auth config JSON Schema, in a phase B crate, among the files #14 edits.
+"xtask/src/patches/role_names.rs" = 1
 "xtask/tests/brand_check.rs" = 1
 "xtask/tests/compose.rs" = 1
 # New As-built notes, which often name what their ticket renames. ADR bodies

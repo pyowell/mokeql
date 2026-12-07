@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, from mokeql-brand
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -277,10 +278,10 @@ pub enum JWTClaimsMappingEntry<T> {
 /// Can be used when Hasura claims are not all present in the single object, but individual
 /// claims are provided a JSON pointer within the decoded JWT and optionally a default value.
 pub struct JWTClaimsMap {
-    #[serde(rename = "x-hasura-default-role")]
+    #[serde(rename = "x-mokeql-default-role")]
     /// JSON pointer to lookup the default role within the decoded JWT.
     pub default_role: JWTClaimsMappingEntry<Role>,
-    #[serde(rename = "x-hasura-allowed-roles")]
+    #[serde(rename = "x-mokeql-allowed-roles")]
     /// JSON pointer to lookup the allowed roles within the decoded JWT.
     pub allowed_roles: JWTClaimsMappingEntry<Vec<Role>>,
     #[serde(flatten)]
@@ -412,13 +413,13 @@ pub struct JWTKeyConfig {
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
 pub struct HasuraClaims {
-    /// The role that will be used when the `x-hasura-role`
+    /// The role that will be used when the `x-mokeql-role`
     /// is not passed by the user.
-    #[serde(rename = "x-hasura-default-role")]
+    #[serde(rename = "x-mokeql-default-role")]
     pub default_role: Role,
-    /// List of the acceptable values of the `x-hasura-role`
+    /// List of the acceptable values of the `x-mokeql-role`
     /// value.
-    #[serde(rename = "x-hasura-allowed-roles")]
+    #[serde(rename = "x-mokeql-allowed-roles")]
     pub allowed_roles: Vec<Role>,
     /// Any other session variables, that are required
     /// as per the user's defined permissions.
@@ -671,21 +672,21 @@ pub(crate) async fn decode_and_parse_hasura_claims(
         }
         JWTClaimsConfig::Locations(claims_mappings) => {
             let default_role = get_claims_mapping_entry_value(
-                "x-hasura-default-role".to_string(),
+                mokeql_brand::JWT_DEFAULT_ROLE_CLAIM.to_string(),
                 &claims_mappings.default_role,
                 &claims,
             )?
             .ok_or(Error::RequiredClaimNotFound {
-                claim_name: "x-hasura-default-role".to_string(),
+                claim_name: mokeql_brand::JWT_DEFAULT_ROLE_CLAIM.to_string(),
             })?;
 
             let allowed_roles = get_claims_mapping_entry_value(
-                "x-hasura-allowed-roles".to_string(),
+                mokeql_brand::JWT_ALLOWED_ROLES_CLAIM.to_string(),
                 &claims_mappings.allowed_roles,
                 &claims,
             )?
             .ok_or(Error::RequiredClaimNotFound {
-                claim_name: "x-hasura-allowed-roles".to_string(),
+                claim_name: mokeql_brand::JWT_ALLOWED_ROLES_CLAIM.to_string(),
             })?;
             let mut custom_claims = HashMap::new();
 
@@ -800,6 +801,44 @@ mod tests {
     use tokio;
 
     use super::*;
+
+    /// The names of the keys `value`, a JSON object, has.
+    fn object_keys(value: &serde_json::Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("a JSON object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    // serde's `rename` takes only string literals, so the role claim names are
+    // spelled at their fields; this keeps them equal to the brand constants.
+    #[test]
+    fn role_claim_names_are_the_brand_constants() -> anyhow::Result<()> {
+        let mut expected = vec![
+            mokeql_brand::JWT_ALLOWED_ROLES_CLAIM,
+            mokeql_brand::JWT_DEFAULT_ROLE_CLAIM,
+        ];
+        expected.sort_unstable();
+
+        let claims = serde_json::to_value(HasuraClaims {
+            default_role: Role::new("user"),
+            allowed_roles: vec![Role::new("user")],
+            custom_claims: HashMap::new(),
+        })?;
+        assert_eq!(object_keys(&claims), expected);
+
+        let claims_map = serde_json::to_value(JWTClaimsMap {
+            default_role: JWTClaimsMappingEntry::Literal(Role::new("user")),
+            allowed_roles: JWTClaimsMappingEntry::Literal(vec![Role::new("user")]),
+            custom_claims: HashMap::new(),
+        })?;
+        assert_eq!(object_keys(&claims_map), expected);
+        Ok(())
+    }
 
     fn get_claims(
         hasura_claims: &serde_json::Value,
@@ -1072,8 +1111,8 @@ mod tests {
                 "exp": 1916239022,
                 "foo": {
                     "hasuraClaims": {
-                        "x-hasura-default-role": "user",
-                        "x-hasura-allowed-roles": ["foo", "bar", "user"],
+                        "x-mokeql-default-role": "user",
+                        "x-mokeql-allowed-roles": ["foo", "bar", "user"],
                         "x-hasura-user-id": "1"
                     }
                 }
@@ -1124,13 +1163,13 @@ mod tests {
                },
                "claimsConfig": {
                  "locations": {
-                     "x-hasura-default-role": {
+                     "x-mokeql-default-role": {
                         "path": {
                            "path": "/roles/2",
                            "default": "user"
                          }
                      },
-                     "x-hasura-allowed-roles": {
+                     "x-mokeql-allowed-roles": {
                         "path": {
                           "path": "/roles"
                         }
@@ -1203,13 +1242,13 @@ mod tests {
                },
                "claimsConfig": {
                  "locations": {
-                     "x-hasura-default-role": {
+                     "x-mokeql-default-role": {
                         "path": {
                            "path": "/roles/2",
                            "default": "user"
                          }
                      },
-                     "x-hasura-allowed-roles": {
+                     "x-mokeql-allowed-roles": {
                         "path": {
                           "path": "/roles"
                         }
@@ -1279,13 +1318,13 @@ mod tests {
                },
                "claimsConfig": {
                  "locations": {
-                     "x-hasura-default-role": {
+                     "x-mokeql-default-role": {
                         "path": {
                            "path": "/roles/2",
                            "default": "user"
                          }
                      },
-                     "x-hasura-allowed-roles": {
+                     "x-mokeql-allowed-roles": {
                         "path": {
                           "path": "/roles"
                         }

@@ -1,0 +1,12 @@
+[package]
+name = "mokeql-brand"
+description = "MokeQL's user-facing names: headers, session variables and JWT claims"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+bench = false
+
+[lints]
+workspace = true

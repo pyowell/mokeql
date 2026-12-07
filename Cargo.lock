@@ -2212,6 +2212,7 @@ dependencies = [
  "jsonapi 0.7.0",
  "jsonapi 3.0.0",
  "jsonpath",
+ "jsonwebtoken",
  "lang-graphql",
  "metadata-resolve",
  "mimalloc",
@@ -2895,6 +2896,7 @@ dependencies = [
  "jsonwebkey",
  "jsonwebtoken",
  "mockito",
+ "mokeql-brand",
  "open-dds",
  "openssl",
  "reqwest",
@@ -3926,6 +3928,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mokeql-brand"
+version = "3.0.0"
+
+[[package]]
 name = "ndc-models"
 version = "0.1.7"
 source = "git+https://github.com/hasura/ndc-spec.git?tag=v0.1.7#0c1a63c6217633a1e79f15ffbafa199793e95326"
@@ -4122,6 +4128,7 @@ dependencies = [
  "indexmap 2.14.0",
  "jsonpath",
  "jsonschema-tidying",
+ "mokeql-brand",
  "ndc-models 0.1.7",
  "ndc-models 0.2.12",
  "opendds-derive",

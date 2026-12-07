@@ -6,6 +6,7 @@
  *  LICENSE file in the root directory of this source tree.
 -->
 <!-- Copied from https://github.com/graphql/graphiql/blob/main/examples/graphiql-cdn/index.html -->
+<!-- MokeQL modified this upstream file: GraphiQL selects the role with x-mokeql-role -->
 <!doctype html>
 <html lang="en">
   <head>
@@ -76,13 +77,13 @@
       const wsClient = graphqlWs.createClient({
         url: "/graphql",
         connectionParams: {
-          headers: { "x-hasura-role": "admin" },
+          headers: { "x-mokeql-role": "admin" },
         },
       });
       const fetcher = GraphiQL.createFetcher({
         url: "/graphql",
         // default header so that we don't have to add it manually in local dev
-        headers: { "x-hasura-role": "admin" },
+        headers: { "x-mokeql-role": "admin" },
         wsClient: wsClient,
       });
       const explorerPlugin = GraphiQLPluginExplorer.explorerPlugin();

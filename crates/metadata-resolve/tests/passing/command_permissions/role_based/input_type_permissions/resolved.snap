@@ -137,7 +137,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -673,7 +673,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -703,7 +703,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                         FieldPresetValue {
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                             field_name: FieldName(
@@ -1204,7 +1204,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -1244,7 +1244,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                         FieldPresetValue {
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                             field_name: FieldName(
@@ -1845,7 +1845,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -2139,7 +2139,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -2169,7 +2169,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                         FieldPresetValue {
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                             field_name: FieldName(
@@ -4350,7 +4350,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -4358,7 +4358,7 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
                         ArgumentAuthPredicate {
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                             argument_name: ArgumentName(
@@ -6260,13 +6260,13 @@ input_file: crates/metadata-resolve/tests/passing/command_permissions/role_based
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    3363483249683024545,
+                    11209779120933279392,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: true,
                             disallow_unknown_fields: false,

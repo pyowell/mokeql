@@ -1,8 +1,8 @@
 [
   {
-    "x-hasura-role": "user"
+    "x-mokeql-role": "user"
   },
   {
-    "x-hasura-role": "article_type_only"
+    "x-mokeql-role": "article_type_only"
   }
 ]

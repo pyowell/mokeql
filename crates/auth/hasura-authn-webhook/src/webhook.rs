@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -49,9 +50,15 @@ pub enum InternalError {
     AuthHookUnexpectedStatus(reqwest::StatusCode),
     #[error("Reqwest error: {0}")]
     ReqwestError(reqwest::Error),
-    #[error("'x-hasura-role' session variable not found in the webhook response.")]
+    #[error(
+        "'{}' session variable not found in the webhook response.",
+        session_variables::SESSION_VARIABLE_ROLE
+    )]
     RoleSessionVariableNotFound,
-    #[error("'x-hasura-role' session variable in the webhook response was not a string.")]
+    #[error(
+        "'{}' session variable in the webhook response was not a string.",
+        session_variables::SESSION_VARIABLE_ROLE
+    )]
     RoleSessionVariableMustBeString,
     #[error("Invalid URL: {0}")]
     InvalidUrl(String),
@@ -798,7 +805,7 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_header("x-api-key", "1234")
-            .with_body("{\"x-hasura-role\": \"test-role\", \"x-hasura-test-role-id\": \"1\"}")
+            .with_body("{\"x-mokeql-role\": \"test-role\", \"x-hasura-test-role-id\": \"1\"}")
             .match_header("foo", "baz") // Make sure, other than the common client headers, other headers are forwarded correctly.
             .create();
 
@@ -827,7 +834,7 @@ mod tests {
         let mut expected_allowed_roles = HashMap::new();
         let mut role_authorization_session_variables = HashMap::new();
         role_authorization_session_variables.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            session_variables::SESSION_VARIABLE_ROLE,
             SessionVariableValue::Parsed(json!("test-role")),
         );
         role_authorization_session_variables.insert(
@@ -869,7 +876,7 @@ mod tests {
             .with_header("content-type", "application/json")
             .with_body(
                 r#"{
-                      "x-hasura-role": "test-role",
+                      "x-mokeql-role": "test-role",
                       "x-hasura-test-role-id": "1"
                    }"#,
             )
@@ -900,7 +907,7 @@ mod tests {
         let mut expected_allowed_roles = HashMap::new();
         let mut role_authorization_session_variables = HashMap::new();
         role_authorization_session_variables.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            session_variables::SESSION_VARIABLE_ROLE,
             SessionVariableValue::Parsed(json!("test-role")),
         );
         role_authorization_session_variables.insert(
@@ -943,7 +950,7 @@ mod tests {
             .with_header("baggage", "user-id=123,org-id=456")
             .with_body(
                 r#"{
-                      "x-hasura-role": "test-role",
+                      "x-mokeql-role": "test-role",
                       "x-hasura-test-role-id": "1"
                    }"#,
             )
@@ -996,7 +1003,7 @@ mod tests {
             .with_header("content-type", "application/json")
             .with_body(
                 r#"{
-                      "x-hasura-role": "test-role",
+                      "x-mokeql-role": "test-role",
                       "x-hasura-test-role-id": "1"
                    }"#,
             )
@@ -1043,7 +1050,7 @@ mod tests {
             .with_header("content-type", "application/json")
             .with_body(
                 r#"{
-                      "x-hasura-role": "test-role",
+                      "x-mokeql-role": "test-role",
                       "x-hasura-test-role-id": "1",
                       "status": "true"
                    }"#,
@@ -1075,7 +1082,7 @@ mod tests {
         let mut expected_allowed_roles = HashMap::new();
         let mut role_authorization_session_variables = HashMap::new();
         role_authorization_session_variables.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            session_variables::SESSION_VARIABLE_ROLE,
             SessionVariableValue::Parsed(json!("test-role")),
         );
         role_authorization_session_variables.insert(
@@ -1121,7 +1128,7 @@ mod tests {
             .with_header("content-type", "application/json")
             .with_body(
                 r#"{
-                      "x-hasura-role": "test-admin-role",
+                      "x-mokeql-role": "test-admin-role",
                       "x-hasura-user-id": "1"
                    }"#,
             )
@@ -1175,7 +1182,7 @@ mod tests {
             .with_header("content-type", "application/json")
             .with_body(
                 r#"{
-                      "x-hasura-role": "user",
+                      "x-mokeql-role": "user",
                       "x-hasura-user-id": "1"
                    }"#,
             )
@@ -1210,7 +1217,7 @@ mod tests {
         let mut expected_allowed_roles = HashMap::new();
         let mut role_authorization_session_variables = HashMap::new();
         role_authorization_session_variables.insert(
-            SessionVariableName::from_str("x-hasura-role").unwrap(),
+            session_variables::SESSION_VARIABLE_ROLE,
             SessionVariableValue::Parsed(json!("user")),
         );
         role_authorization_session_variables.insert(

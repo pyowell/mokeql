@@ -82,7 +82,7 @@ input_file: crates/metadata-resolve/tests/passing/commands/functions/literal_use
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    3363483249683024545,
+                                    11209779120933279392,
                                 ),
                             ),
                         },
@@ -101,7 +101,7 @@ input_file: crates/metadata-resolve/tests/passing/commands/functions/literal_use
                             ],
                             condition: Some(
                                 ConditionHash(
-                                    11131531502033717022,
+                                    18068854320076530404,
                                 ),
                             ),
                         },
@@ -1690,7 +1690,7 @@ input_file: crates/metadata-resolve/tests/passing/commands/functions/literal_use
                         Access {
                             condition: Some(
                                 ConditionHash(
-                                    11131531502033717022,
+                                    18068854320076530404,
                                 ),
                             ),
                             allow_or_deny: Allow,
@@ -1698,7 +1698,7 @@ input_file: crates/metadata-resolve/tests/passing/commands/functions/literal_use
                         ArgumentPresetValue {
                             condition: Some(
                                 ConditionHash(
-                                    11131531502033717022,
+                                    18068854320076530404,
                                 ),
                             ),
                             argument_name: ArgumentName(
@@ -2079,13 +2079,13 @@ input_file: crates/metadata-resolve/tests/passing/commands/functions/literal_use
         conditions: Conditions {
             conditions: {
                 ConditionHash(
-                    3363483249683024545,
+                    11209779120933279392,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: true,
                             disallow_unknown_fields: false,
@@ -2096,13 +2096,13 @@ input_file: crates/metadata-resolve/tests/passing/commands/functions/literal_use
                     ),
                 },
                 ConditionHash(
-                    11131531502033717022,
+                    18068854320076530404,
                 ): BinaryOperation {
                     op: Equals,
                     left: SessionVariable(
                         SessionVariableReference {
                             name: SessionVariableName(
-                                "x-hasura-role",
+                                "x-mokeql-role",
                             ),
                             passed_as_json: true,
                             disallow_unknown_fields: false,
