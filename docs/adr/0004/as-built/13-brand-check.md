@@ -19,7 +19,7 @@ Two files are never counted: `brand-allowlist.toml`, which names what it allows,
 
 `brand-allowlist.toml` at the root: `[[allow]]` groups, each with a `reason` and an `[allow.files]` table of paths or globs and the most matches each file may have. A file is held to its own path's line if it has one, else to the first glob that matches it. Globs: `*` within a path segment, `?` one character, `**` any number of segments.
 
-Seeded on 2026-12-06 with every file's count that day, as maxima: 696 entries in eight groups.
+Seeded on 2026-12-06 with every file's count that day, as maxima: 697 entries in eight groups (one, for a research note that landed on `main` while this was open, added on rebase).
 
 | Group | Entries | What |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Seeded on 2026-12-06 with every file's count that day, as maxima: 696 entries in
 | Upstream code, schemas and config | 122 | phase A sites and phase B names in `crates/`, `static/`, `docker-compose.yaml` |
 | Upstream design docs | 5 | `rfcs/`, `docs/roles-and-annotations.md` |
 | Test fixtures and snapshots | 525 | files under a `tests/` directory, and `.snap` files |
-| MokeQL's own docs and tooling | 26 | the spec, the ADRs, `AGENTS.md`, `CONTEXT.md`, `README.md`, `CONTRIBUTING.md`, `scripts/sync-upstream.sh`, the latency harness's report, the brand check and its tests; and the one glob, `docs/adr/*/as-built/*.md` = 10 |
+| MokeQL's own docs and tooling | 27 | the spec, the ADRs, a research note, `AGENTS.md`, `CONTEXT.md`, `README.md`, `CONTRIBUTING.md`, `scripts/sync-upstream.sh`, the latency harness's report, the brand check and its tests; and the one glob, `docs/adr/*/as-built/*.md` = 10 |
 
 `LICENSE` has no matches, so it has no entry. Renames only lower counts, so rename tickets pass without touching the file; freezing the counts at the end of phase A is a later ticket.
 

@@ -739,6 +739,7 @@ reason = "MokeQL's own docs and tooling: plain statements of where MokeQL comes 
 "docs/adr/0010-metadata-may-diverge-from-stock-v3.md" = 4
 "docs/adr/0011-one-time-hasura-metadata-converter.md" = 7
 "docs/agents/issue-tracker.md" = 2
+"docs/research/0029-mcp-stateless-http-and-protected-resource-metadata.md" = 1
 "docs/spec/01-product-overview.md" = 7
 "docs/spec/05-caching.md" = 14
 "docs/spec/06-repository-and-upstream-sync.md" = 8
