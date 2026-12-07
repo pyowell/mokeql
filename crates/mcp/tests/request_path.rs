@@ -1,0 +1,676 @@
+//! The request path of ADR 0016 ("The request path, in order", steps 2 and 4 to 8),
+//! at the crate's external seam: a `Catalog` built from fixture metadata, then
+//! `mcp::handle` with a resolved session, headers and body bytes, and the response
+//! compared byte for byte or field by field. Every status and JSON-RPC error code
+//! the crate answers is here; `405` and the body limit belong to the engine's route
+//! (`crates/engine/tests/mcp_route.rs`).
+//!
+//! The metadata is the JSON:API golden tests' (`crates/jsonapi/tests/static`),
+//! whose roles are `admin`, `user_1` and `user_2`.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use axum::response::Response;
+use bytes::Bytes;
+use hasura_authn_core::Session;
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use http_body_util::BodyExt;
+use mcp::{Catalog, EngineContext, McpSettings, OriginPolicy};
+use open_dds::permissions::Role;
+use serde_json::{Value, json};
+
+const VERSION: &str = "2026-07-28";
+
+struct Fixture {
+    metadata: metadata_resolve::Metadata,
+    http_context: engine_types::HttpContext,
+    catalog: Catalog,
+}
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let metadata = metadata();
+        let (catalog, warnings) = Catalog::new(&metadata, &McpSettings::default());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        Fixture {
+            metadata,
+            http_context: engine_types::HttpContext {
+                client: reqwest::Client::new(),
+                ndc_response_size_limit: None,
+            },
+            catalog,
+        }
+    })
+}
+
+fn metadata() -> metadata_resolve::Metadata {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../jsonapi/tests/static/metadata.json");
+    let text = std::fs::read_to_string(&path).expect("read the fixture metadata");
+    let metadata = open_dds::Metadata::from_json_str(&text).expect("the metadata parses");
+    let (resolved, _warnings) = metadata_resolve::resolve(
+        metadata,
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .expect("the metadata resolves");
+    resolved
+}
+
+fn session(role: &str) -> Session {
+    Session {
+        role: Role::new(role),
+        variables: serde_json::from_value(json!({})).expect("no session variables"),
+    }
+}
+
+/// The headers a 2026-07-28 client sends for `method`.
+fn headers(method: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("mcp-protocol-version", VERSION.to_owned()),
+        ("mcp-method", method.to_owned()),
+    ]
+}
+
+/// `_meta` as a 2026-07-28 client sends it.
+fn meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+    })
+}
+
+/// A well-formed request for `method` with id 1.
+fn request(method: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "_meta": meta() } })
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or_else(|error| {
+            panic!(
+                "the body is not JSON ({error}): {}",
+                String::from_utf8_lossy(&self.body)
+            )
+        })
+    }
+
+    /// Asserts a JSON-RPC error with `code` under `status`, and returns its `id`.
+    fn assert_error(&self, status: StatusCode, code: i64) -> Value {
+        let body = self.json();
+        assert_eq!(self.status, status, "{body}");
+        assert_eq!(body["jsonrpc"], "2.0", "{body}");
+        assert_eq!(body["error"]["code"], code, "{body}");
+        assert!(body["error"]["message"].is_string(), "{body}");
+        assert!(body.get("result").is_none(), "{body}");
+        self.assert_json_headers();
+        body["id"].clone()
+    }
+
+    fn assert_json_headers(&self) {
+        assert_eq!(self.headers["content-type"], "application/json");
+        assert_eq!(
+            self.headers["content-length"],
+            self.body.len().to_string().as_str()
+        );
+    }
+}
+
+async fn send(
+    catalog: &Catalog,
+    role: &str,
+    headers: &[(&str, String)],
+    body: impl Into<Bytes>,
+) -> Reply {
+    let fixture = fixture();
+    let mut header_map = HeaderMap::new();
+    for (name, value) in headers {
+        header_map.insert(
+            HeaderName::from_bytes(name.as_bytes()).expect("a header name"),
+            HeaderValue::from_str(value).expect("a header value"),
+        );
+    }
+    let engine = EngineContext {
+        metadata: &fixture.metadata,
+        http_context: &fixture.http_context,
+        expose_internal_errors: engine_types::ExposeInternalErrors::Expose,
+    };
+    let response = mcp::handle(catalog, engine, &session(role), &header_map, body.into()).await;
+    collect(response).await
+}
+
+async fn collect(response: Response) -> Reply {
+    let (parts, body) = response.into_parts();
+    Reply {
+        status: parts.status,
+        headers: parts.headers,
+        body: body.collect().await.expect("the body").to_bytes(),
+    }
+}
+
+async fn post(headers: &[(&str, String)], body: impl Into<Bytes>) -> Reply {
+    send(&fixture().catalog, "admin", headers, body).await
+}
+
+async fn post_json(method: &str, body: &Value) -> Reply {
+    post(&headers(method), body.to_string()).await
+}
+
+/// What every prebuilt result carries.
+fn assert_cacheable_result(result: &Value, ttl_ms: u64) {
+    assert_eq!(result["resultType"], "complete", "{result}");
+    assert_eq!(result["ttlMs"], ttl_ms, "{result}");
+    assert_eq!(result["cacheScope"], "private", "{result}");
+    let server_info = &result["_meta"]["io.modelcontextprotocol/serverInfo"];
+    assert_eq!(server_info["name"], "MokeQL", "{result}");
+    assert!(server_info["version"].is_string(), "{result}");
+    assert!(result.get("nextCursor").is_none(), "one page: {result}");
+}
+
+// 200: server/discover and the lists, from prebuilt bytes.
+
+#[tokio::test]
+async fn discover_is_the_prebuilt_result_around_the_request_id() {
+    let reply = post_json("server/discover", &request("server/discover")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    reply.assert_json_headers();
+    assert!(reply.headers.contains_key("etag"));
+    assert!(!reply.headers.contains_key("mcp-session-id"));
+    let body = reply.json();
+    assert_eq!(body["jsonrpc"], "2.0");
+    assert_eq!(body["id"], 1);
+    let result = &body["result"];
+    assert_cacheable_result(result, 60_000);
+    assert_eq!(result["supportedVersions"], json!([VERSION]));
+    assert_eq!(
+        result["capabilities"],
+        json!({ "tools": { "listChanged": false }, "resources": { "listChanged": false } }),
+        "no prompts, no subscribe"
+    );
+    assert!(result.get("instructions").is_none());
+}
+
+#[tokio::test]
+async fn the_request_id_is_copied_verbatim() {
+    for id in [r#""req-1""#, r#""a\"bé""#, "7", "-3", "1.50", "1e3"] {
+        let body = format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list","params":{{"_meta":{}}}}}"#,
+            meta()
+        );
+        let reply = post(&headers("tools/list"), body).await;
+        assert_eq!(reply.status, StatusCode::OK, "id {id}");
+        let prefix = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"resultType":"complete""#);
+        assert!(
+            reply.body.starts_with(prefix.as_bytes()),
+            "id {id}: {}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert!(reply.body.ends_with(b"}}"));
+    }
+}
+
+#[tokio::test]
+async fn the_lists_are_empty_complete_and_private() {
+    for (method, items) in [
+        ("tools/list", "tools"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ] {
+        let reply = post_json(method, &request(method)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{method}");
+        reply.assert_json_headers();
+        assert!(reply.headers.contains_key("etag"), "{method}");
+        let result = &reply.json()["result"];
+        assert_cacheable_result(result, 60_000);
+        assert_eq!(result[items], json!([]), "{method}: {result}");
+    }
+}
+
+#[tokio::test]
+async fn every_role_of_the_metadata_gets_its_catalog() {
+    // The prebuilt bytes are per role; every role of the metadata gets the same
+    // empty lists today.
+    for role in ["admin", "user_1", "user_2"] {
+        let reply = send(
+            &fixture().catalog,
+            role,
+            &headers("tools/list"),
+            request("tools/list").to_string(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK, "{role}");
+        assert_eq!(reply.json()["result"]["tools"], json!([]), "{role}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_role_gets_the_empty_catalog() {
+    let reply = send(
+        &fixture().catalog,
+        "nobody",
+        &headers("server/discover"),
+        request("server/discover").to_string(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let result = &reply.json()["result"];
+    assert_cacheable_result(result, 60_000);
+    assert_eq!(result["capabilities"], json!({ "tools": {} }));
+
+    let reply = send(
+        &fixture().catalog,
+        "nobody",
+        &headers("tools/list"),
+        request("tools/list").to_string(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()["result"]["tools"], json!([]));
+}
+
+#[tokio::test]
+async fn the_settings_set_ttl_ms() {
+    let settings = McpSettings {
+        ttl_ms: 5,
+        ..McpSettings::default()
+    };
+    let (catalog, _) = Catalog::new(&fixture().metadata, &settings);
+    for method in [
+        "server/discover",
+        "tools/list",
+        "resources/list",
+        "resources/templates/list",
+    ] {
+        let reply = send(
+            &catalog,
+            "admin",
+            &headers(method),
+            request(method).to_string(),
+        )
+        .await;
+        assert_cacheable_result(&reply.json()["result"], 5);
+    }
+}
+
+#[test]
+fn the_default_settings_are_the_spec_values() {
+    let settings = McpSettings::default();
+    assert_eq!(settings.tool_mode, mcp::ToolMode::Auto);
+    assert_eq!(settings.compact_threshold, 25);
+    assert_eq!(settings.default_limit, 50);
+    assert_eq!(settings.max_limit, 1_000);
+    assert_eq!(settings.ttl_ms, 60_000);
+    assert_eq!(settings.max_description_chars, 400);
+}
+
+// 202: notifications.
+
+#[tokio::test]
+async fn a_notification_is_accepted_with_no_body() {
+    for method in ["notifications/cancelled", "notifications/whatever"] {
+        let body = json!({ "jsonrpc": "2.0", "method": method, "params": { "requestId": 1 } });
+        let reply = post_json(method, &body).await;
+        assert_eq!(reply.status, StatusCode::ACCEPTED, "{method}");
+        assert!(reply.body.is_empty(), "{method}");
+    }
+}
+
+// 400 with -32020: a required header missing, or not matching the body.
+
+#[tokio::test]
+async fn a_missing_protocol_version_header_is_a_header_mismatch() {
+    let reply = post(
+        &[("mcp-method", "tools/list".to_owned())],
+        request("tools/list").to_string(),
+    )
+    .await;
+    assert_eq!(
+        reply.assert_error(StatusCode::BAD_REQUEST, -32020),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn a_missing_method_header_is_a_header_mismatch() {
+    let reply = post(
+        &[("mcp-protocol-version", VERSION.to_owned())],
+        request("tools/list").to_string(),
+    )
+    .await;
+    reply.assert_error(StatusCode::BAD_REQUEST, -32020);
+    assert_eq!(
+        reply.json()["error"]["data"],
+        json!({ "supported": [VERSION] })
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_initialize_is_told_the_supported_versions() {
+    // What a 2025-11-25 client sends: no MCP headers, no per-request `_meta`.
+    let body = json!({
+        "jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "legacy", "version": "1" }
+        }
+    });
+    let reply = post(&[], body.to_string()).await;
+    reply.assert_error(StatusCode::BAD_REQUEST, -32020);
+    assert_eq!(
+        reply.json()["error"]["data"],
+        json!({ "supported": [VERSION] })
+    );
+}
+
+#[tokio::test]
+async fn a_method_header_that_differs_from_the_body_is_a_header_mismatch() {
+    let reply = post_json("tools/list", &request("resources/list")).await;
+    assert_eq!(reply.assert_error(StatusCode::BAD_REQUEST, -32020), 1);
+}
+
+#[tokio::test]
+async fn a_meta_version_that_differs_from_the_header_is_a_header_mismatch() {
+    let mut body = request("tools/list");
+    body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
+    let reply = post_json("tools/list", &body).await;
+    assert_eq!(reply.assert_error(StatusCode::BAD_REQUEST, -32020), 1);
+}
+
+#[tokio::test]
+async fn mcp_name_must_match_the_tool_or_resource() {
+    let call = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "_meta": meta(), "name": "query_albums", "arguments": {} }
+    });
+    // Missing.
+    post_json("tools/call", &call)
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, -32020);
+    // Different.
+    let mut different = headers("tools/call");
+    different.push(("mcp-name", "query_artists".to_owned()));
+    post(&different, call.to_string())
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, -32020);
+    // Not base64.
+    let mut broken = headers("tools/call");
+    broken.push(("mcp-name", "=?base64?!!!?=".to_owned()));
+    post(&broken, call.to_string())
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, -32020);
+
+    let read = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "resources/read",
+        "params": { "_meta": meta(), "uri": "mokeql://schema" }
+    });
+    let mut different = headers("resources/read");
+    different.push(("mcp-name", "mokeql://model/albums".to_owned()));
+    post(&different, read.to_string())
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, -32020);
+}
+
+// 400 with -32022: a version this server does not serve.
+
+#[tokio::test]
+async fn an_unsupported_version_names_the_supported_ones() {
+    let mut body = request("server/discover");
+    body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
+    let reply = post(
+        &[
+            ("mcp-protocol-version", "2025-11-25".to_owned()),
+            ("mcp-method", "server/discover".to_owned()),
+        ],
+        body.to_string(),
+    )
+    .await;
+    reply.assert_error(StatusCode::BAD_REQUEST, -32022);
+    assert_eq!(
+        reply.json()["error"]["data"],
+        json!({ "supported": [VERSION], "requested": "2025-11-25" })
+    );
+}
+
+// 400 with -32700 and -32600: the body is not one JSON-RPC request.
+
+#[tokio::test]
+async fn a_body_that_is_not_json_is_a_parse_error() {
+    for body in [
+        "{",
+        "",
+        "not json",
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list""#,
+    ] {
+        let reply = post(&headers("tools/list"), body.to_owned()).await;
+        assert_eq!(
+            reply.assert_error(StatusCode::BAD_REQUEST, -32700),
+            Value::Null,
+            "{body:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_batch_is_an_invalid_request() {
+    let body = json!([request("tools/list"), request("tools/list")]);
+    let reply = post(&headers("tools/list"), format!("  {body}")).await;
+    assert_eq!(
+        reply.assert_error(StatusCode::BAD_REQUEST, -32600),
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_envelope_is_an_invalid_request() {
+    let meta = meta();
+    let cases = [
+        // A null id.
+        json!({ "jsonrpc": "2.0", "id": null, "method": "tools/list", "params": { "_meta": meta } }),
+        // An id that is neither a string nor a number.
+        json!({ "jsonrpc": "2.0", "id": {}, "method": "tools/list", "params": { "_meta": meta } }),
+        json!({ "jsonrpc": "2.0", "id": true, "method": "tools/list", "params": { "_meta": meta } }),
+        // No jsonrpc, or the wrong one.
+        json!({ "id": 1, "method": "tools/list", "params": { "_meta": meta } }),
+        json!({ "jsonrpc": "1.0", "id": 1, "method": "tools/list", "params": { "_meta": meta } }),
+        // No method, or not a string.
+        json!({ "jsonrpc": "2.0", "id": 1, "params": { "_meta": meta } }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": 5, "params": { "_meta": meta } }),
+        // A response, which a client must not send.
+        json!({ "jsonrpc": "2.0", "id": 1, "result": {} }),
+        // Not an object.
+        json!("tools/list"),
+    ];
+    for body in cases {
+        let reply = post_json("tools/list", &body).await;
+        reply.assert_error(StatusCode::BAD_REQUEST, -32600);
+    }
+}
+
+// 400 with -32602: the per-request _meta is missing.
+
+#[tokio::test]
+async fn missing_meta_is_invalid_params() {
+    let cases = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": [] }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": {
+            "io.modelcontextprotocol/clientCapabilities": {}
+        } } }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": {
+            "io.modelcontextprotocol/protocolVersion": VERSION
+        } } }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": {
+            "io.modelcontextprotocol/protocolVersion": VERSION,
+            "io.modelcontextprotocol/clientCapabilities": "none"
+        } } }),
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": {
+            "io.modelcontextprotocol/protocolVersion": 2026,
+            "io.modelcontextprotocol/clientCapabilities": {}
+        } } }),
+    ];
+    for body in cases {
+        let reply = post_json("tools/list", &body).await;
+        assert_eq!(
+            reply.assert_error(StatusCode::BAD_REQUEST, -32602),
+            1,
+            "{body}"
+        );
+    }
+}
+
+// 200 with -32602: dispatch refuses the params.
+
+#[tokio::test]
+async fn a_cursor_is_invalid_params() {
+    for method in ["tools/list", "resources/list", "resources/templates/list"] {
+        let mut body = request(method);
+        body["params"]["cursor"] = json!("next");
+        let reply = post_json(method, &body).await;
+        assert_eq!(reply.assert_error(StatusCode::OK, -32602), 1, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn tools_call_and_resources_read_name_nothing_yet() {
+    let mut call_headers = headers("tools/call");
+    call_headers.push(("mcp-name", "query_albums".to_owned()));
+    let call = json!({
+        "jsonrpc": "2.0", "id": "c", "method": "tools/call",
+        "params": { "_meta": meta(), "name": "query_albums", "arguments": { "limit": 5 } }
+    });
+    let reply = post(&call_headers, call.to_string()).await;
+    assert_eq!(reply.assert_error(StatusCode::OK, -32602), "c");
+
+    // A name that cannot travel bare arrives base64-encoded, and is decoded.
+    let mut encoded_headers = headers("tools/call");
+    encoded_headers.push(("mcp-name", "=?base64?IHF1ZXJ5X+KCrA==?=".to_owned()));
+    let call = json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "_meta": meta(), "name": " query_€" }
+    });
+    let reply = post(&encoded_headers, call.to_string()).await;
+    reply.assert_error(StatusCode::OK, -32602);
+
+    let mut read_headers = headers("resources/read");
+    read_headers.push(("mcp-name", "mokeql://schema".to_owned()));
+    let read = json!({
+        "jsonrpc": "2.0", "id": 3, "method": "resources/read",
+        "params": { "_meta": meta(), "uri": "mokeql://schema" }
+    });
+    let reply = post(&read_headers, read.to_string()).await;
+    assert_eq!(reply.assert_error(StatusCode::OK, -32602), 3);
+}
+
+// 404 with -32601: methods this server does not have.
+
+#[tokio::test]
+async fn an_unknown_method_is_not_found_with_the_supported_versions() {
+    for method in [
+        "initialize",
+        "ping",
+        "subscriptions/listen",
+        "prompts/list",
+        "completion/complete",
+        "no/such/method",
+    ] {
+        let reply = post_json(method, &request(method)).await;
+        assert_eq!(
+            reply.assert_error(StatusCode::NOT_FOUND, -32601),
+            1,
+            "{method}"
+        );
+        assert_eq!(
+            reply.json()["error"]["data"],
+            json!({ "supported": [VERSION] }),
+            "{method}"
+        );
+    }
+}
+
+// The auth layers' errors.
+
+#[tokio::test]
+async fn middleware_errors_keep_their_status() {
+    let reply = collect(mcp::middleware_error_response(
+        engine_types::MiddlewareError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "JWT expired".to_owned(),
+            is_internal: false,
+        },
+    ))
+    .await;
+    assert_eq!(
+        reply.assert_error(StatusCode::UNAUTHORIZED, -32600),
+        Value::Null
+    );
+    assert_eq!(reply.json()["error"]["message"], "JWT expired");
+
+    let reply = collect(mcp::middleware_error_response(
+        engine_types::MiddlewareError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "webhook unreachable at 10.0.0.1".to_owned(),
+            is_internal: true,
+        },
+    ))
+    .await;
+    reply.assert_error(StatusCode::INTERNAL_SERVER_ERROR, -32603);
+    assert_eq!(reply.json()["error"]["message"], "Internal error");
+}
+
+// 403: Origin.
+
+fn origin(value: &str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::ORIGIN,
+        HeaderValue::from_str(value).expect("an origin"),
+    );
+    headers
+}
+
+#[tokio::test]
+async fn origin_is_checked() {
+    let loopback_only = OriginPolicy::new(&[]);
+    assert!(mcp::check_origin(&loopback_only, &HeaderMap::new()).is_ok());
+    for allowed in [
+        "http://localhost:3000",
+        "http://127.0.0.1",
+        "http://[::1]:8080",
+    ] {
+        assert!(
+            mcp::check_origin(&loopback_only, &origin(allowed)).is_ok(),
+            "{allowed}"
+        );
+    }
+    for refused in ["https://example.com", "null", "http://localhost.evil.com"] {
+        let response = mcp::check_origin(&loopback_only, &origin(refused))
+            .expect_err("a non-loopback origin is refused");
+        collect(response)
+            .await
+            .assert_error(StatusCode::FORBIDDEN, -32600);
+    }
+
+    let listed = OriginPolicy::new(&[
+        "https://app.example.com".to_owned(),
+        " https://*.tools.example.com ".to_owned(),
+    ]);
+    assert!(mcp::check_origin(&listed, &HeaderMap::new()).is_ok());
+    assert!(mcp::check_origin(&listed, &origin("https://app.example.com")).is_ok());
+    assert!(mcp::check_origin(&listed, &origin("https://ide.tools.example.com")).is_ok());
+    for refused in ["https://evil.example.com", "http://localhost:3000"] {
+        let response = mcp::check_origin(&listed, &origin(refused))
+            .expect_err("an unlisted origin is refused when a list is given");
+        collect(response)
+            .await
+            .assert_error(StatusCode::FORBIDDEN, -32600);
+    }
+}

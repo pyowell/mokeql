@@ -1,0 +1,120 @@
+//! The `/mcp` route: MokeQL's MCP frontend, a thin adapter of `crates/mcp`
+//! (`docs/adr/0016-crates-mcp-shape.md`, "The interface with the engine").
+//!
+//! The request path's first three steps happen here: axum routes `POST /mcp` (GET
+//! and DELETE get `405`), the `Origin` check (`403`), then the engine's own
+//! authentication and session middleware, whose errors `mcp::middleware_error_response`
+//! shapes. `mcp::handle` does the rest, inside the `mcp` span. `/mcp` does not run
+//! `plugins_middleware` (ADR 0016, "Middleware").
+
+use std::sync::Arc;
+
+use axum::{
+    Extension, Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, Request},
+    middleware::{Next, from_fn, from_fn_with_state},
+    response::Response,
+    routing::post,
+};
+use engine_types::WithMiddlewareErrorConverter;
+use hasura_authn_core::Session;
+use tower_http::trace::TraceLayer;
+use tracing_util::{SpanVisibility, TraceableHttpResponse, with_server_timing};
+
+use crate::{EngineState, authentication_middleware};
+
+const PATH: &str = "/mcp";
+
+/// The `/mcp` router. It sets its own body limit: a router merged into the app
+/// after `get_base_routes` would otherwise get axum's 2 MB default instead of
+/// `--request-body-limit`.
+pub fn get_mcp_route(
+    state: EngineState,
+    cors_allow_origin: &[String],
+    request_body_limit: usize,
+) -> Router {
+    let origins = Arc::new(mcp::OriginPolicy::new(cors_allow_origin));
+    // Layered on the POST method router only, so GET and DELETE get axum's 405
+    // before any of them (a `Router::route_layer` would wrap the 405 too). The
+    // last added runs first: Origin, then authentication, then the session.
+    let post_mcp = post(handle_mcp)
+        .route_layer(from_fn_with_state(
+            with_mcp_errors(()),
+            hasura_authn_core::resolve_session,
+        ))
+        .route_layer(from_fn_with_state(
+            with_mcp_errors(state.clone()),
+            authentication_middleware,
+        ))
+        .route_layer(from_fn_with_state(origins, origin_middleware));
+    Router::new()
+        .route(PATH, post_mcp)
+        .layer(from_fn(mcp_request_tracing_middleware))
+        // *PLEASE DO NOT ADD ANY MIDDLEWARE
+        // BEFORE THE `mcp_request_tracing_middleware`*
+        // (as for `/graphql`: it is the request's root span).
+        .layer(TraceLayer::new_for_http())
+        .layer(DefaultBodyLimit::max(request_body_limit))
+        .with_state(state)
+}
+
+fn with_mcp_errors<S>(state: S) -> WithMiddlewareErrorConverter<S> {
+    WithMiddlewareErrorConverter::new(state, mcp::middleware_error_response)
+}
+
+/// The request's root span, `/mcp`, with the stage durations in `Server-Timing`.
+async fn mcp_request_tracing_middleware(request: Request<Body>, next: Next) -> Response {
+    tracing_util::global_tracer()
+        .in_span_async_with_parent_context(
+            PATH,
+            PATH,
+            SpanVisibility::User,
+            &request.headers().clone(),
+            || {
+                Box::pin(async move {
+                    let response = with_server_timing(next.run(request)).await;
+                    TraceableHttpResponse::new(response, PATH)
+                })
+            },
+        )
+        .await
+        .response
+}
+
+/// Before authentication, so a bad `Origin` gets `403` even without credentials.
+async fn origin_middleware(
+    State(policy): State<Arc<mcp::OriginPolicy>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    match mcp::check_origin(&policy, request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(response) => response,
+    }
+}
+
+async fn handle_mcp(
+    State(state): State<EngineState>,
+    Extension(session): Extension<Session>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let engine = mcp::EngineContext {
+        metadata: &state.resolved_metadata,
+        http_context: &state.http_context,
+        expose_internal_errors: state.expose_internal_errors,
+    };
+    tracing_util::global_tracer()
+        .in_span_async("mcp", "MCP layer", SpanVisibility::User, || {
+            Box::pin(async {
+                TraceableHttpResponse::new(
+                    mcp::handle(&state.mcp_catalog, engine, &session, &headers, body).await,
+                    PATH,
+                )
+            })
+        })
+        .await
+        .response
+}

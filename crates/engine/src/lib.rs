@@ -1,11 +1,14 @@
+// MokeQL modified this upstream file: adds the /mcp route
 mod cors;
 pub mod internal_flags;
+mod mcp_route;
 mod middleware;
 
 mod routes;
 mod state;
 mod types;
 pub use cors::build_cors_layer;
+pub use mcp_route::get_mcp_route;
 pub use middleware::{
     authentication_middleware, explain_request_tracing_middleware,
     graphql_request_tracing_middleware, plugins_middleware,

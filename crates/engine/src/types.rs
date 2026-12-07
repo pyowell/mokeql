@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: adds the MCP catalog to the engine state
 use hasura_authn::ResolvedAuthConfig;
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ pub struct EngineState {
     pub graphql_state: Arc<gql::schema::Schema<GDS>>,
     pub resolved_metadata: Arc<metadata_resolve::Metadata>,
     pub jsonapi_catalog: Arc<jsonapi::Catalog>,
+    pub mcp_catalog: Arc<mcp::Catalog>,
     pub auth_config: Arc<ResolvedAuthConfig>,
     pub graphql_websocket_server:
         Arc<graphql_ws::WebSocketServer<graphql_ws::NoOpWebSocketMetrics>>,

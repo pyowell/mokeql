@@ -38,7 +38,8 @@ reason = "The upstream changelog, kept unchanged as history (spec 08, Phase A: m
 reason = "Third-party dependencies (spec 08): git dependencies and container images published under the upstream organisation, the lockfiles, and links to and references of the NDC specification, a third-party protocol published there"
 
 [allow.files]
-"Cargo.lock" = 32
+# 33: the mcp crate lists hasura-authn-core among its dependencies (#95; phase B renames the crate).
+"Cargo.lock" = 33
 "Cargo.toml" = 4
 "crates/custom-connector-ndc-v01/Cargo.lock" = 1
 "crates/custom-connector-ndc-v01/Cargo.toml" = 1
@@ -83,6 +84,7 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/engine/Cargo.toml" = 6
 "crates/engine/benches/execute.rs" = 1
 "crates/engine/benches/iai_execute.rs" = 1
+"crates/engine/src/mcp_route.rs" = 2
 "crates/engine/src/middleware.rs" = 3
 "crates/engine/src/routes.rs" = 2
 "crates/engine/src/routes/graphql.rs" = 1
@@ -135,6 +137,10 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/jsonapi/src/catalog/types.rs" = 1
 "crates/jsonapi/src/handler.rs" = 1
 "crates/jsonapi/src/types.rs" = 1
+"crates/mcp/Cargo.toml" = 2
+"crates/mcp/benches/iai_mcp_tools_list.rs" = 1
+"crates/mcp/src/handle.rs" = 1
+"crates/mcp/tests/request_path.rs" = 1
 "crates/plan/Cargo.toml" = 2
 "crates/plan/src/column.rs" = 1
 "crates/plan/src/filter.rs" = 1
