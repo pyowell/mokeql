@@ -50,6 +50,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/open-dds/src/flags.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/open-dds/src/lib.rs` | JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other |
 | `crates/open-dds/src/permissions.rs` | JSON Schema $id URLs use the base from mokeql-brand, and the examples use x-mokeql-* session variables |
+| `crates/open-dds/src/plugins.rs` | the example plugin auth header is mokeql-brand's PLUGIN_AUTH_HEADER |
 | `crates/open-dds/src/session_variables.rs` | the role session variable is x-mokeql-role, from mokeql-brand |
 | `crates/open-dds/src/traits.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/utils/opendds-derive/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
@@ -322,6 +323,7 @@ They may differ from upstream without a notice; the rule is `NO_NOTICE` in `xtas
 | `static/auth/auth_config_v4.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
 | `static/auth/noauth_config_v3.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
 | `static/metadata.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
+| `crates/open-dds/metadata.jsonschema` | The plugin example's auth header renamed to mokeql-plugin-auth (#21): a generated test output, which cannot hold a comment. |
 
 ## Upstream files moved
 

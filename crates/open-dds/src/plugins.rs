@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the example plugin auth header is mokeql-brand's PLUGIN_AUTH_HEADER
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +42,7 @@ impl LifecyclePluginHook {
                         "request": {
                             "headers": {
                                 "additional": {
-                                    "hasura-m-auth": {
+                                    (mokeql_brand::PLUGIN_AUTH_HEADER): {
                                         "value": "zZkhKqFjqXR4g5MZCsJUZCnhCcoPyZ"
                                     }
                                 }
@@ -493,7 +494,7 @@ fn test_lifecycle_plugin_hook_parse() {
                 headers: Some(LifecyclePluginHookHeadersConfig {
                     additional: Some(HttpHeaders(
                         vec![(
-                            "hasura-m-auth".to_string(),
+                            mokeql_brand::PLUGIN_AUTH_HEADER.to_string(),
                             crate::EnvironmentValue {
                                 value: "zZkhKqFjqXR4g5MZCsJUZCnhCcoPyZ".to_string(),
                             },
@@ -519,4 +520,17 @@ fn test_lifecycle_plugin_hook_parse() {
     let json = LifecyclePluginHook::example();
     let _hook: LifecyclePluginHook = serde_json::from_value(json).unwrap();
     assert_eq!(hook, _hook);
+}
+
+/// The documented example, which the metadata JSON Schema carries, sends the
+/// plugin its shared secret in a MokeQL header (#21). Spelled out, so a change
+/// users would see in the schema fails here.
+#[test]
+fn the_example_plugin_auth_header_is_mokeql_plugin_auth() {
+    let example = LifecyclePluginHook::example();
+    let additional = example["definition"]["config"]["request"]["headers"]["additional"]
+        .as_object()
+        .unwrap();
+    let names: Vec<&str> = additional.keys().map(String::as_str).collect();
+    assert_eq!(names, ["mokeql-plugin-auth"]);
 }
