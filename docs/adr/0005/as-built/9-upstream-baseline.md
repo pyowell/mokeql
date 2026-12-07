@@ -44,7 +44,7 @@ cargo xtask bench crates/latency-harness/workloads/chinook.json --repeat 5 -- \
   --stages mokeql-stages --stages-one-in 10
 ```
 
-The report's `stamp.engine_commit`, `7f31178`, is this branch's harness commit before it was rebased onto `main`; its engine code is `726c7b8`'s. One hand-made sandbox ran the builds, the harness's checks and tests, a 3-second dry run and the bench (one boat start), and was deleted afterwards.
+The report's `stamp.engine_commit`, `7f31178`, is this branch's harness commit before it was rebased onto `main` (the rebase, `3a397b72b`, has the same harness and engine files; the review fixes after it change no measurement). Its engine code is `726c7b8`'s. One hand-made sandbox ran the builds, the harness's checks and tests, a 3-second dry run and the bench (one boat start), and was deleted afterwards.
 
 ## How stages are measured
 
@@ -68,7 +68,7 @@ A stage's time in one request is the sum of its spans' durations in that request
 | Remote joins | `execute_remote_join_query`: none in this workload |
 | Assemble and serialize | `process_response` + `assemble_response` + `serialize_response` + `write_response` |
 
-Derived per request: the server total (the `/graphql` root span); **engine overhead**, end to end minus the connector round trip (CONTEXT.md: end-to-end latency minus connector and database time); its server-side part, the root minus the connector round trip; and what lies outside the root span, end to end minus the root. The engine-overhead share is engine overhead over end to end, per request; the tables give its median.
+Derived per request: the server total (the `/graphql` root span); **engine overhead**, end to end minus the connector round trip (CONTEXT.md: end-to-end latency minus connector and database time); its server-side part, the root minus the connector round trip; and what lies outside the root span, end to end minus the root. The engine-overhead share is engine overhead over end to end, per request; the tables give its median. It exists only for `mokeql-stages`: upstream has no spans to take the connector time from. The connector round trip is the same work in both engines, so `upstream`'s own engine overhead is its end to end minus about the same connector time.
 
 A trace counts only if it has its root and every span of the stages above but remote joins. All 52,238 sampled requests answered without error, and all 52,238 traces arrived complete. Per query and run that is 155 to 185 traces at c1 and 777 to 987 at c8, so a c1 p99 rests on the 2nd largest of about 170 values in each run.
 
@@ -131,7 +131,7 @@ The runs of one round are back to back, so comparing variants within each round 
 | All cores, c1 | 96.1 | 99.8 | 85.3 | 102.8 | 103.3 | 99.8 |
 | All cores, c8 | 98.7 | 89.7 | 98.8 | 111.3 | 107.7 | 98.8 |
 
-The added spans, unsampled, cost nothing that shows above this noise: the medians are within 2 % either way, and single rounds go 15 % both ways. Tracing one request in 10 (`mokeql-stages` over `mokeql`) costs more, mostly in the tail: median round ratios of 99.2, 102.6, 103.8 and 106.3 % at p50, and up to 19 % at p99 on one core at c8, where exporting spans takes the engine's only core. The sampled requests themselves are a little slower than the rest: at c1 their end-to-end p50 (the stage tables' "End to end" row) is 0 to 10 % above the same query's p50 in `mokeql` (1,537 against 1,536 µs for `album_by_id`, 1,982 against 1,802 for `tracks_by_album`), the cost of recording their spans. The stage figures carry that much inflation.
+The added spans, unsampled, cost nothing that shows above this noise: the medians are within 2 % either way, and single rounds range from 15 % below to 11 % above. Tracing one request in 10 (`mokeql-stages` over `mokeql`) costs more, mostly in the tail: median round ratios of 99.2, 102.6, 103.8 and 106.3 % at p50, and up to 19 % at p99 on one core at c8, where exporting spans takes the engine's only core. The sampled requests themselves are a little slower than the rest: at c1 their end-to-end p50 (the stage tables' "End to end" row) is 0 to 15 % above the same query's p50 in `mokeql` (one core: 1,537 against 1,536 µs for `album_by_id`, 1,982 against 1,802 for `tracks_by_album`; all cores: up to 2,000 against 1,744 for `tracks_by_album`), the cost of recording and exporting their spans. The stage figures carry up to that much inflation, most likely in the stages that hold the most spans.
 
 ### Per stage, per query
 
@@ -272,7 +272,7 @@ The spread between runs of the stage figures (p50 and p99 of every stage, query 
 
 ## Harness changes for this ticket
 
-In `crates/latency-harness` ([ADR 0013](../../0013-latency-harness-is-our-own-rust-load-generator.md)):
+In `crates/latency-harness`; the module-level account is [As built: variants and stages in the latency harness (#9)](../../0013/as-built/9-variants-and-stages.md), under [ADR 0013](../../0013-latency-harness-is-our-own-rust-load-generator.md). In short:
 
 - `bench --variant NAME=DIR` (repeatable) measures several engine builds on one stack, alternating by round as described above; `--stages NAME` and `--stages-one-in N` mark a variant whose runs report stages. Without `--variant`, `bench` runs as before.
 - `run --stages-one-in N [--otlp-listen ADDR]`: the sampling, the OTLP receiver and the stage report (`stages` in each run of the JSON).

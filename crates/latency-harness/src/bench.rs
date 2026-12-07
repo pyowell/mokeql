@@ -110,7 +110,7 @@ pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
         let engine_of = |variant: &Variant| format!("engine-{}-{}", profile.name, variant.name);
         let start = |running: &mut Running, variant: &Variant| {
             crate::say(&format!(
-                "starting the engine {} on cpus {engine_cpus}",
+                "starting engine {} on cpus {engine_cpus}",
                 variant.name
             ));
             running.start_engine(

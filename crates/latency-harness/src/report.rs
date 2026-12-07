@@ -221,8 +221,8 @@ impl AcrossStat {
         let max = values.iter().copied().reduce(f64::max)?;
         Some(Self {
             median: round1(median),
-            min,
-            max,
+            min: round1(min),
+            max: round1(max),
             spread_pct: spread_pct(values).map(round1),
         })
     }
@@ -460,6 +460,7 @@ mod tests {
             error_samples: vec!["e".into()],
             elapsed: Duration::from_secs(2),
             traced: vec![],
+            sampled: 0,
         };
         let report = RunReport::new(&["a".into(), "b".into()], recorded);
         assert_eq!((report.requests, report.errors), (3, 4));
@@ -491,6 +492,7 @@ mod tests {
             error_samples: vec![],
             elapsed: Duration::from_secs(1),
             traced: vec![],
+            sampled: 0,
         };
         let report = RunReport::new(&["a".into()], recorded);
         assert!(report.latency_us.is_none());
@@ -513,6 +515,7 @@ mod tests {
                     error_samples: vec![],
                     elapsed: Duration::from_secs(1),
                     traced: vec![],
+                    sampled: 0,
                 },
             )
         };
@@ -565,6 +568,7 @@ mod tests {
                     error_samples: vec![],
                     elapsed: Duration::from_secs(1),
                     traced: vec![],
+                    sampled: 0,
                 },
             );
             let traces = std::collections::HashMap::from([(1, trace(p50_us / 2))]);

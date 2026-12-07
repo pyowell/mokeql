@@ -44,13 +44,17 @@ pub struct Recorded {
     /// The requests sent sampled (see [`Sampling`]) and answered without
     /// error.
     pub traced: Vec<TracedRequest>,
+    /// Requests sent sampled, answered or not: how many traces the engine
+    /// exports.
+    pub sampled: u64,
 }
 
 /// Which requests of the measured phase ask the engine to trace them: one in
 /// `one_in` of each workload request, counted over all workers (counted per
 /// request, so the round robin can never line up with `one_in` and trace one
 /// request only), with a `traceparent` header whose trace id is `prefix`
-/// (high 64 bits), the request's index (16 bits) and its number (48 bits).
+/// (high 64 bits), the request's index (16 bits) and how many times it
+/// has been sent, counting from 1 (48 bits).
 #[derive(Debug, Clone, Copy)]
 pub struct Sampling {
     pub one_in: u64,
@@ -173,6 +177,9 @@ async fn phase(
                         let n = sent_count[index].fetch_add(1, Ordering::Relaxed);
                         s.trace_id(index, n).map(|id| (id, n + 1))
                     });
+                    if trace.is_some() {
+                        mine.sampled += 1;
+                    }
                     let header = trace.and_then(|(id, parent)| {
                         HeaderValue::try_from(traceparent(id, parent)).ok()
                     });
@@ -225,6 +232,7 @@ async fn phase(
             keep_error_sample(&mut all.error_samples, error);
         }
         all.traced.extend(mine.traced);
+        all.sampled += mine.sampled;
     }
     all.elapsed = started.elapsed();
     all

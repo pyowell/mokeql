@@ -18,6 +18,7 @@ use latency_harness::bench::{BenchArgs, bench, parse_variants};
 use latency_harness::load::Sampling;
 use latency_harness::otlp::{Keep, Receiver};
 use latency_harness::report::{Machine, ProfileReport, Report, RunReport, Stamp, WorkloadInfo};
+use latency_harness::stack::OTLP_RECEIVER;
 use latency_harness::workload::Workload;
 use latency_harness::{HARNESS, load, now, stages};
 
@@ -53,7 +54,7 @@ enum Commands {
         #[arg(long)]
         stages_one_in: Option<u64>,
         /// Where the OTLP/gRPC receiver of a run with stages listens.
-        #[arg(long, default_value = "127.0.0.1:4317")]
+        #[arg(long, default_value = OTLP_RECEIVER)]
         otlp_listen: SocketAddr,
     },
     /// Start the workload's stack, run every profile, and report.
@@ -100,9 +101,9 @@ fn main() -> ExitCode {
             otlp_listen,
         } => {
             let print = out.is_none();
-            let tracing = stages_one_in.map(|one_in| (one_in, otlp_listen));
+            let with_stages = stages_one_in.map(|one_in| (one_in, otlp_listen));
             (
-                run(&workload, &url, profile.as_deref(), tracing),
+                run(&workload, &url, profile.as_deref(), with_stages),
                 out,
                 print,
                 quiet,
@@ -144,14 +145,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// `tracing`: with stages, one request in this many traced, and where the
+/// `with_stages`: one request in this many traced, and where the
 /// OTLP receiver listens.
 fn run(
     workload_file: &Path,
     url: &str,
     profile: Option<&str>,
-    tracing: Option<(u64, SocketAddr)>,
+    with_stages: Option<(u64, SocketAddr)>,
 ) -> anyhow::Result<Report> {
+    anyhow::ensure!(
+        with_stages.is_none_or(|(one_in, _)| one_in > 0),
+        "--stages-one-in must be at least 1"
+    );
     let workload = Workload::read(workload_file)?;
     let profile = workload.profile(profile)?;
     let started_at = now();
@@ -162,7 +167,7 @@ fn run(
     let target = format!("{}{}", url.trim_end_matches('/'), workload.endpoint);
     let names: Vec<String> = workload.requests.iter().map(|r| r.name.clone()).collect();
     let (recorded, stages) = runtime.block_on(async {
-        let traced = match tracing {
+        let traced = match with_stages {
             Some((one_in, listen)) => {
                 let prefix = trace_prefix();
                 let receiver = Receiver::start(listen, Keep { prefix }).await?;
@@ -184,7 +189,7 @@ fn run(
                 // The engine exports in batches; wait for the last ones.
                 receiver
                     .wait_for_roots(
-                        recorded.traced.len() as u64,
+                        recorded.sampled,
                         Duration::from_secs(3),
                         Duration::from_secs(30),
                     )

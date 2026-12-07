@@ -21,3 +21,4 @@ Decided Dec 6, 2026, on [#5](https://github.com/pyowell/mokeql/issues/5), as a t
 ## Notes as built
 
 - [As built: the latency-harness crate](0013/as-built/5-latency-harness-crate.md)
+- [As built: variants and stages in the latency harness (#9)](0013/as-built/9-variants-and-stages.md)

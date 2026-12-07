@@ -6,7 +6,7 @@
 //! requests and no others, and exports their spans to the harness's own OTLP
 //! receiver ([`crate::otlp`]). Each trace is then matched with the request
 //! the client sent and the latency it measured, and broken down into the
-//! stages of the latency budget ([02](../../../docs/spec/02-north-star-and-latency-budget.md)).
+//! stages of the latency budget (`docs/spec/02-north-star-and-latency-budget.md`).
 //!
 //! A stage's time in one request is the sum of the durations of its spans in
 //! that request's trace. For the queries of one connector that sum is exact;
@@ -35,7 +35,7 @@ pub struct Stage {
 }
 
 /// The stages of the budget table, in its order, as MokeQL's spans time them
-/// ([As built: the stage spans](../../../docs/adr/0005/as-built/6-stage-spans.md)).
+/// (`docs/adr/0005/as-built/6-stage-spans.md`).
 pub const STAGES: &[Stage] = &[
     Stage {
         name: "auth",
@@ -223,6 +223,17 @@ pub struct Share {
     pub p99: f64,
 }
 
+/// The traced requests of one workload request, matched with their traces.
+#[derive(Debug, Clone, Default)]
+struct Matched {
+    /// The complete traces, broken into stages.
+    stages: Vec<TraceStages>,
+    /// The client's latency of each, in the same order.
+    latencies: Vec<u64>,
+    /// Traces that did not arrive, or arrived without a required span.
+    incomplete: u64,
+}
+
 /// Matches each traced request with its trace and summarizes the stages per
 /// request name.
 pub fn summarize(
@@ -232,8 +243,7 @@ pub fn summarize(
     one_in: u64,
     spans_received: u64,
 ) -> StagesReport {
-    let mut by_request: Vec<(Vec<TraceStages>, Vec<u64>, u64)> =
-        vec![(Vec::new(), Vec::new(), 0); names.len()];
+    let mut by_request: Vec<Matched> = vec![Matched::default(); names.len()];
     for request in traced {
         let Some(slot) = by_request.get_mut(request.request) else {
             continue;
@@ -242,15 +252,20 @@ pub fn summarize(
             .get(&request.trace_id)
             .and_then(|spans| stages_of(spans.as_slice()).ok());
         if let Some(stages) = stages {
-            slot.0.push(stages);
-            slot.1.push(request.latency_ns);
+            slot.stages.push(stages);
+            slot.latencies.push(request.latency_ns);
         } else {
-            slot.2 += 1;
+            slot.incomplete += 1;
         }
     }
     let mut complete = 0;
     let mut per_request = BTreeMap::new();
-    for (name, (stages, latencies, incomplete)) in names.iter().zip(by_request) {
+    for (name, matched) in names.iter().zip(by_request) {
+        let Matched {
+            stages,
+            latencies,
+            incomplete,
+        } = matched;
         complete += stages.len() as u64;
         per_request.insert(
             name.clone(),
