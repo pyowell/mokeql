@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature)
 [package]
 name = "engine"
 version.workspace = true
@@ -76,6 +76,9 @@ build-data = { workspace = true }
 
 [dev-dependencies]
 custom-connector = { path = "../custom-connector" }
+# Every response the tests make is also made by the code rowset-writer replaced, and the
+# two must agree byte for byte (ADR 0014 step 1, ticket #82).
+graphql-frontend = { path = "../graphql/frontend", features = ["process-response-differential"] }
 graphql-ir = { path = "../graphql/ir" }
 query-usage-analytics = { path = "../query-usage-analytics" }
 
