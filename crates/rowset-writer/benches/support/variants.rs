@@ -1,7 +1,7 @@
 //! The ways a response is made from the connector's bytes, for ADR 0014's
 //! benchmark (#83): step 1 (serde_json into `RowSet`, then the writer), the
 //! step 2 prototypes (raw leaves borrowed or owned, sonic-rs's `LazyValue`,
-//! simd-json's tape) and today's `value_tree`.
+//! simd-json's tape), step 2 as built (#88) and today's `value_tree`.
 
 use ndc_models::RowSet;
 use rowset_writer::RootShape;
@@ -23,14 +23,19 @@ pub enum Variant {
     /// simd-json decode into its tape (of a copy of the body: simd-json
     /// rewrites its input), then the tape writer.
     SimdTape,
+    /// Step 2 as built (#88): `RawResponse::decode` (leaves are ranges of the
+    /// body, which is copied into a `Bytes` here, as the engine gets it from
+    /// the HTTP client), then `write_response_to`.
+    Step2,
     /// Today's path: serde_json into `Vec<RowSet>`, an `IndexMap` tree per
     /// row, `serde_json::to_vec`.
     ValueTree,
 }
 
 /// Every variant, today's last.
-pub const VARIANTS: [Variant; 6] = [
+pub const VARIANTS: [Variant; 7] = [
     Variant::Step1,
+    Variant::Step2,
     Variant::RawBorrowed,
     Variant::RawOwned,
     Variant::SonicLazy,
@@ -46,6 +51,7 @@ impl Variant {
             Variant::RawOwned => "raw_owned",
             Variant::SonicLazy => "sonic_lazy",
             Variant::SimdTape => "simd_tape",
+            Variant::Step2 => "step2",
             Variant::ValueTree => "value_tree",
         }
     }
@@ -84,6 +90,14 @@ impl Variant {
             Variant::SimdTape => {
                 let mut body = bytes.to_vec();
                 rowset_writer::tape::decode_and_write(out, &mut body, root).map_err(|e| text(&e))
+            }
+            Variant::Step2 => {
+                let response =
+                    rowset_writer::RawResponse::decode(bytes::Bytes::copy_from_slice(bytes))
+                        .map_err(|e| text(&e))?;
+                rowset_writer::write_response_to(out, &response, root)
+                    .map(drop)
+                    .map_err(|e| text(&e))
             }
             Variant::ValueTree => {
                 let rowsets: Vec<RowSet> = serde_json::from_slice(bytes).map_err(|e| text(&e))?;

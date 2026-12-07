@@ -152,20 +152,23 @@ fn locations<const N: usize>(locations: [(&str, Location); N]) -> JoinLocations 
     }
 }
 
-/// Three left-hand rows, keys 1 to 3.
-fn lhs_rows() -> Vec<ndc_models::RowSet> {
-    vec![
-        serde_json::from_value(json!({"rows": [
-            {KEY: 1, "title": "one"},
-            {KEY: 2, "title": "two"},
-            {KEY: 3, "title": "three"}
-        ]}))
-        .unwrap(),
-    ]
+/// Three left-hand rows, keys 1 to 3, decoded raw as a connector's response is.
+fn lhs_rows() -> rowset_writer::RawResponse {
+    let body = json!([{"rows": [
+        {KEY: 1, "title": "one"},
+        {KEY: 2, "title": "two"},
+        {KEY: 3, "title": "three"}
+    ]}]);
+    rowset_writer::RawResponse::decode(serde_json::to_vec(&body).unwrap()).unwrap()
+}
+
+/// The rows as typed rowsets, in JSON.
+fn to_json(rows: &rowset_writer::RawResponse) -> Value {
+    serde_json::to_value(rows.clone().into_rowsets().unwrap()).unwrap()
 }
 
 async fn run_joins(
-    rows: &mut Vec<ndc_models::RowSet>,
+    rows: &mut rowset_writer::RawResponse,
     join_locations: &JoinLocations,
 ) -> Result<(), error::FieldError> {
     let http_context = HttpContext {
@@ -247,10 +250,7 @@ async fn sibling_remote_joins_overlap_and_merge_as_one_after_another() {
     let one_by_one_time = started.elapsed();
     assert_eq!(stub.most_in_flight.load(Ordering::SeqCst), 1);
 
-    assert_eq!(
-        serde_json::to_value(&together).unwrap(),
-        serde_json::to_value(&one_by_one).unwrap()
-    );
+    assert_eq!(to_json(&together), to_json(&one_by_one));
 
     // The slowest path is `a` then its nested `n` (400 ms) or `b` (600 ms), so
     // near 600 ms; one after another, the sum: 200 + 200 + 600 + 400 = 1,400 ms.
@@ -290,7 +290,7 @@ async fn sibling_remote_joins_overlap_and_merge_as_one_after_another() {
             })
         })
         .collect();
-    let together = serde_json::to_value(&together).unwrap();
+    let together = to_json(&together);
     assert_eq!(together[0]["rows"], Value::Array(rows), "{together:#}");
 }
 

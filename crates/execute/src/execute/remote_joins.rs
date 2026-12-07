@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: sibling remote join nodes fetch their right-hand sides concurrently, then merge in order
+// MokeQL modified this upstream file: sibling remote join nodes fetch their right-hand sides concurrently, then merge in order; joins on raw rows (rowset_writer::RawResponse), the right-hand rows parsed (ADR 0014 step 2)
 //! Implements execution of Remote Joins
 //!
 //! # Introduction
@@ -100,7 +100,7 @@ pub async fn execute_join_locations(
     session: &Session,
     request_headers: &http::HeaderMap,
     execution_span_attribute: &'static str,
-    lhs_response: &mut Vec<ndc_models::RowSet>,
+    lhs_response: &mut rowset_writer::RawResponse,
     lhs_response_type: &ProcessResponseAs,
     join_locations: &JoinLocations,
     project_id: Option<&ProjectId>,
@@ -160,9 +160,14 @@ pub async fn execute_join_locations(
             "Join responses for remote query",
             SpanVisibility::Internal,
             || {
-                // from `Vec<RowSet>` create `HashMap<Argument, RowSet>`
+                // from `Vec<RowSet>` create `HashMap<Argument, RowSet>`; the right-hand rows are
+                // parsed, to be written into the left-hand rows as values (#89 replaces this with a
+                // side table)
                 let rhs_response: HashMap<RemoteJoinVariableSet, ndc_models::RowSet> =
-                    variable_sets.into_iter().zip(target_response).collect();
+                    variable_sets
+                        .into_iter()
+                        .zip(target_response.into_rowsets()?)
+                        .collect();
 
                 join::join_responses(
                     &location_path,
@@ -185,7 +190,7 @@ struct FetchedJoinNode {
     location_path: Vec<collect::LocationInfo>,
     join_node: plan_types::RemoteJoin,
     remote_alias: String,
-    target_response: Vec<ndc_models::RowSet>,
+    target_response: rowset_writer::RawResponse,
 }
 
 /// Fetches the right-hand side of one join node and runs the joins of its
@@ -258,8 +263,7 @@ async fn fetch_join_node(
                 ))
             },
         )
-        .await?
-        .as_latest_rowsets();
+        .await?;
 
     // if the sub-tree is not empty, recursively process the sub-tree; which
     // will modify the `target_response` with all joins down the tree

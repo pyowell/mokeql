@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: collects join arguments from raw rows, parsing the join columns on demand (ADR 0014 step 2)
 //! Implements the collection phase of Remote Joins execution
 //!
 //! Collection phase is where engine receives a response from a connector, and
@@ -39,7 +40,7 @@ pub(crate) struct LocationInfo {
 /// Given a LHS response and `JoinLocations` tree, get the next executable join
 /// nodes down the tree. Also, extract the join values from the response.
 pub(crate) fn collect_next_join_nodes(
-    lhs_response: &Vec<ndc_models::RowSet>,
+    lhs_response: &rowset_writer::RawResponse,
     lhs_response_type: &ProcessResponseAs,
     join_locations: &JoinLocations,
     path: &[LocationInfo],
@@ -47,7 +48,7 @@ pub(crate) fn collect_next_join_nodes(
     let mut arguments_results = Vec::new();
 
     // if lhs_response is empty, there are no rows to collect arguments from
-    if lhs_response.is_empty() {
+    if lhs_response.rowsets().is_empty() {
         return Ok(arguments_results);
     }
 
@@ -92,18 +93,25 @@ pub(crate) fn collect_next_join_nodes(
 /// Iterate over the `Vec<RowSet>` structure to get to each row, and collect
 /// arguments from each row
 fn collect_argument_from_rows(
-    lhs_response: &Vec<ndc_models::RowSet>,
+    lhs_response: &rowset_writer::RawResponse,
     lhs_response_type: &ProcessResponseAs,
     join_fields: &Vec<JoinField<'_>>,
     path: &[LocationInfo],
 ) -> Result<HashSet<RemoteJoinVariableSet>, error::FieldError> {
     let mut arguments = HashSet::new();
-    for row_set in lhs_response {
+    let body = lhs_response.body();
+    for row_set in lhs_response.rowsets() {
         if let Some(ref rows) = row_set.rows {
             for row in rows {
                 match lhs_response_type {
                     ProcessResponseAs::Array { .. } | ProcessResponseAs::Object { .. } => {
-                        collect_argument_from_row(row, join_fields, path, &mut arguments)?;
+                        collect_argument_from_raw_row(
+                            body,
+                            row,
+                            join_fields,
+                            path,
+                            &mut arguments,
+                        )?;
                     }
                     ProcessResponseAs::Aggregates => {
                         return Err(error::FieldInternalError::InternalGeneric {
@@ -120,7 +128,7 @@ fn collect_argument_from_rows(
                         response_config,
                     } => {
                         let mut command_rows = resolve_command_response_row(
-                            row,
+                            &row.to_typed(body)?,
                             *is_nullable,
                             *return_kind,
                             response_config.as_deref(),
@@ -177,6 +185,77 @@ fn collect_argument_from_row(
         }
     }
     Ok(())
+}
+
+/// [`collect_argument_from_row`] for a top-level raw row: the join columns are
+/// parsed from their raw leaves, and a nested location's column is parsed and
+/// read as before.
+fn collect_argument_from_raw_row(
+    body: &[u8],
+    row: &rowset_writer::RawRow,
+    join_fields: &Vec<JoinField<'_>>,
+    path: &[LocationInfo],
+    arguments: &mut HashSet<RemoteJoinVariableSet>,
+) -> Result<(), error::FieldError> {
+    match NonEmpty::from_slice(path) {
+        None => {
+            let argument = extract_raw_variable_set(join_fields, body, row)?;
+            // de-duplicate arguments
+            arguments.insert(argument);
+        }
+        Some(nonempty_path) => {
+            let (
+                LocationInfo {
+                    alias,
+                    location_kind,
+                },
+                path_tail,
+            ) = nonempty_path.split_first();
+            let nested_val = row.get(body, alias.as_str()).ok_or_else(|| {
+                error::FieldInternalError::InternalGeneric {
+                    description: format!(
+                        "invalid NDC response; could not find {alias} in response"
+                    ),
+                }
+            })?;
+            let nested_val = ndc_models::RowFieldValue(nested_val.to_value()?);
+            if let Some(parsed_rows) = rows_from_row_field_value(*location_kind, &nested_val)? {
+                for inner_row in parsed_rows {
+                    collect_argument_from_row(&inner_row, join_fields, path_tail, arguments)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`extract_variable_set`] from a raw row: each join column parsed from its
+/// leaf; a missing one is null, as there.
+pub(crate) fn extract_raw_variable_set(
+    join_fields: &Vec<JoinField<'_>>,
+    body: &[u8],
+    row: &rowset_writer::RawRow,
+) -> Result<RemoteJoinVariableSet, error::FieldError> {
+    let mut variable_set = BTreeMap::new();
+    for JoinField {
+        source_field_alias,
+        field_type,
+        variable_name,
+    } in join_fields
+    {
+        let value = match row.get(body, source_field_alias.0.as_str()) {
+            Some(cell) => cell.to_value()?,
+            None => json::Value::Null,
+        };
+        variable_set.insert(
+            variable_name.clone(),
+            RemoteJoinVariable {
+                variable_type: (*field_type).clone(),
+                value,
+            },
+        );
+    }
+    Ok(variable_set)
 }
 
 /// Get all the field aliases in LHS used for the join (i.e. fields used in the

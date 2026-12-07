@@ -111,3 +111,58 @@ fn a_global_id_is_graphqls_global_id() {
         assert_eq!(ours, theirs, "{typename}: {id:?}");
     }
 }
+
+/// The writer's global ID of one row given as the connector's raw JSON, read as step 2 reads it
+/// (raw leaves).
+fn from_raw(typename: &str, alias: &str, id: &[(&str, &str)]) -> String {
+    let alias = Alias::new(Name::new(alias).unwrap());
+    let mut row = Vec::new();
+    let mut columns = Vec::new();
+    for (name, json) in id {
+        let field =
+            open_dds::types::FieldName::new(open_dds::identifier::Identifier::new(*name).unwrap());
+        let column = graphql_ir::global_id_col_format(&alias, &field);
+        row.push(format!(
+            "{}:{json}",
+            serde_json::to_string(&column).unwrap()
+        ));
+        columns.push(GlobalIdColumn {
+            id_key: field.as_str().into(),
+            column: column.into(),
+        });
+    }
+    let body = format!(r#"[{{"rows":[{{{}}}]}}]"#, row.join(","));
+    let response = rowset_writer::RawResponse::decode(body).expect("decodes raw");
+    let shape = OutputShape::object(vec![(
+        "id".into(),
+        FieldSource::GlobalId {
+            typename: typename.into(),
+            columns,
+        },
+    )]);
+    let root = RootShape::Rows {
+        shape,
+        cardinality: Cardinality::One,
+    };
+    let (raw, _) = rowset_writer::write_response(&response, &root).unwrap();
+    let written: Value = serde_json::from_str(raw.get()).unwrap();
+    written["id"].as_str().unwrap().to_owned()
+}
+
+/// Step 2 parses a global ID's columns from the raw leaves before encoding them, so the ID is
+/// GraphQL's whatever number or escape form the connector writes (`12.50` and `12.5` give one ID).
+#[test]
+fn a_global_id_from_raw_leaves_is_graphqls_global_id() {
+    let spellings: [(&str, &str, Value); 5] = [
+        ("price", "12.50", json!(12.5)),
+        ("price", "1.25e1", json!(12.5)),
+        ("id", "1.0", json!(1.0)),
+        ("name", r#""café \/""#, json!("caf\u{e9} /")),
+        ("tags", r#"[ 1 , {"b" : true} ]"#, json!([1, {"b": true}])),
+    ];
+    for (name, raw, value) in spellings {
+        let ours = from_raw("Track", "id", &[(name, raw)]);
+        let (_, theirs) = both("Track", "id", &[(name, value.clone())]);
+        assert_eq!(ours, theirs, "{name}: {raw}");
+    }
+}

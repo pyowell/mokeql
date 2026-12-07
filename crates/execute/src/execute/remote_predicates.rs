@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: builds the column comparisons from raw rows, parsing only the columns it reads (ADR 0014 step 2)
 use crate::error::{FieldError, FieldInternalError, FilterPredicateError};
 use indexmap::{IndexMap, IndexSet};
 use plan_types::{
@@ -303,23 +304,30 @@ impl DistinctComparisons {
 /// The above filter is semantically equivalent to
 /// WHERE (a, b) IN ((a_value_1, b_value_1), (a_value_2, b_value_2))
 pub fn build_source_column_comparisons(
-    mut rows: Vec<IndexMap<ndc_models::FieldName, ndc_models::RowFieldValue>>,
+    body: &[u8],
+    rows: &[rowset_writer::RawRow],
     ndc_column_mapping: &[plan_types::RelationshipColumnMapping],
 ) -> Result<ResolvedFilterExpression, FieldError> {
     let mut expressions = DistinctComparisons::new();
-    for row in &mut rows {
+    for row in rows {
         let mut column_comparisons = Vec::new();
+        // Each column is read once, as when it was taken out of a typed row.
+        let mut taken: Vec<&str> = Vec::new();
         for column_mapping in ndc_column_mapping {
             let target_column_field =
                 ndc_models::FieldName::from(column_mapping.target_ndc_column.as_str());
             // Fetch RHS (target) column value from the row
-            let target_value = row.swap_remove(&target_column_field).ok_or_else(
+            let target_value = (!taken.contains(&column_mapping.target_ndc_column.as_str()))
+                .then(|| row.get(body, target_column_field.as_str()))
+                .flatten()
+                .ok_or_else(
                 || FieldInternalError::InternalGeneric{
                         description: format!(
                             "Unable to build remote predicate local comparison. Target field from NDC response not found: {target_column_field}"
                         ),
                 }
             )?;
+            taken.push(column_mapping.target_ndc_column.as_str());
 
             let plan_types::SourceNdcColumn {
                 column: source_column,
@@ -342,7 +350,7 @@ pub fn build_source_column_comparisons(
                     },
                     operator: eq_operator.clone(),
                     value: plan_types::ComparisonValue::Scalar {
-                        value: target_value.0,
+                        value: target_value.to_value()?,
                     },
                 },
             ));

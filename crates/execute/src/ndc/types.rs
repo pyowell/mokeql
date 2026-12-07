@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: converts a typed query response into raw rows of parsed leaves (ADR 0014 step 2)
 use serde::Serialize;
 use serde_json;
 
@@ -34,6 +35,12 @@ impl NdcQueryResponse {
                 .collect(),
             NdcQueryResponse::V02(response) => response.0,
         }
+    }
+
+    /// The response as raw rows whose leaves are parsed values: how a response
+    /// a plugin made or changed, or one the raw decode refused, joins the raw path.
+    pub fn into_raw(self) -> rowset_writer::RawResponse {
+        rowset_writer::RawResponse::from_rowsets(self.as_latest_rowsets())
     }
 }
 

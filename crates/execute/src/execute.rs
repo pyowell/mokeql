@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: query results are raw rows (rowset_writer::RawResponse) with the connector body kept, not typed RowSets (ADR 0014 step 2)
 //! functions for executing queries, mutations, joins and remote predicates
 //! should not contain frontend-specific logic
 use crate::error;
@@ -22,6 +23,7 @@ use plan_types::{
     QueryExecutionTree, RemotePredicateKey, ResolvedFilterExpression,
 };
 pub use remote_predicates::replace_predicates_in_query_execution_plan;
+use rowset_writer::RawResponse;
 use std::collections::BTreeMap;
 
 // run ndc query, do any joins, and process result
@@ -32,7 +34,7 @@ pub async fn resolve_ndc_query_execution(
     request_headers: &http::HeaderMap,
     ndc_query: NDCQueryExecution,
     project_id: Option<&ProjectId>,
-) -> Result<Vec<ndc_models::RowSet>, FieldError> {
+) -> Result<RawResponse, FieldError> {
     let NDCQueryExecution {
         execution_tree,
         execution_span_attribute,
@@ -107,11 +109,13 @@ pub async fn execute_remote_predicates(
         .await?;
 
         // Assume a single row set is returned
-        let single_rowset = get_single_rowset(result_row_set)?;
+        let (body, rowsets) = result_row_set.into_parts();
+        let single_rowset = get_single_rowset(rowsets)?;
 
         // Turn the results into a `ResolvedFilterExpression`
         let column_comparison = remote_predicates::build_source_column_comparisons(
-            single_rowset.rows.unwrap_or_default(),
+            &body,
+            single_rowset.rows.as_deref().unwrap_or_default(),
             &remote_predicate.ndc_column_mapping,
         )?;
 
@@ -121,9 +125,7 @@ pub async fn execute_remote_predicates(
     Ok(filter_expressions)
 }
 
-pub(crate) fn get_single_rowset(
-    rows_sets: Vec<ndc_models::RowSet>,
-) -> Result<ndc_models::RowSet, error::FieldError> {
+pub(crate) fn get_single_rowset<T>(rows_sets: Vec<T>) -> Result<T, error::FieldError> {
     Ok(rows_sets
         .into_iter()
         .next()
@@ -144,7 +146,7 @@ async fn execute_query_execution_tree<'s>(
     process_response_as: &ProcessResponseAs,
     project_id: Option<&ProjectId>,
     child_filter_expressions: &BTreeMap<RemotePredicateKey, ResolvedFilterExpression>,
-) -> Result<Vec<ndc_models::RowSet>, FieldError> {
+) -> Result<RawResponse, FieldError> {
     // given an execution tree
     // 1) run remote predicates
     // 2) update predicates in `QueryExecutionPlan` with results of remote predicates
@@ -213,7 +215,7 @@ async fn execute_ndc_query(
     field_span_attribute: &str,
     execution_span_attribute: &'static str,
     project_id: Option<&ProjectId>,
-) -> Result<Vec<ndc_models::RowSet>, FieldError> {
+) -> Result<RawResponse, FieldError> {
     let data_connector = query_execution_plan.data_connector.clone();
 
     let query_request = ndc_request::make_ndc_query_request(query_execution_plan)?;
@@ -231,7 +233,7 @@ async fn execute_ndc_query(
     )
     .await?;
 
-    Ok(response.as_latest_rowsets())
+    Ok(response)
 }
 
 // given results of ndc query, do any joins, and process result
@@ -244,8 +246,8 @@ async fn run_remote_joins(
     execution_span_attribute: &'static str,
     process_response_as: &ProcessResponseAs,
     project_id: Option<&ProjectId>,
-    mut response_rowsets: Vec<ndc_models::RowSet>,
-) -> Result<Vec<ndc_models::RowSet>, FieldError> {
+    mut response_rowsets: RawResponse,
+) -> Result<RawResponse, FieldError> {
     // TODO: Failures in remote joins should result in partial response
     // https://github.com/hasura/v3-engine/issues/229
     remote_joins::execute_join_locations(
@@ -310,11 +312,12 @@ pub async fn resolve_ndc_mutation_execution(
         execution_span_attribute,
         &process_response_as,
         project_id,
-        mutation_response_as_query_response.0,
+        RawResponse::from_rowsets(mutation_response_as_query_response.0),
     )
     .await?;
-    let mutation_response =
-        query_response_back_to_mutation_response(ndc_models::QueryResponse(response_rowsets))?;
+    let mutation_response = query_response_back_to_mutation_response(ndc_models::QueryResponse(
+        response_rowsets.into_rowsets()?,
+    ))?;
 
     Ok(mutation_response)
 }

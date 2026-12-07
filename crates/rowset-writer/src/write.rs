@@ -81,8 +81,8 @@ pub fn write_raw(
 /// A first guess at a response's size, so that small responses are written
 /// with no growth of the buffer and large ones with few: about the size of a
 /// short row, per top-level row.
-const INITIAL_CAPACITY: usize = 256;
-const ROW_CAPACITY: usize = 128;
+pub(crate) const INITIAL_CAPACITY: usize = 256;
+pub(crate) const ROW_CAPACITY: usize = 128;
 
 /// Writes a mutation's procedure result (`MutationOperationResults::Procedure`,
 /// which has no `RowSet`): its forwarded headers taken out as for a root
@@ -167,7 +167,7 @@ fn write_object<R: Row + ?Sized>(
     Ok(())
 }
 
-fn write_field<R: Row + ?Sized>(
+pub(crate) fn write_field<R: Row + ?Sized>(
     out: &mut Vec<u8>,
     row: &R,
     field: &ShapeField,
@@ -245,7 +245,7 @@ fn read<'r, R: Row + ?Sized>(
         .ok_or_else(|| WriteError::missing_field(column.as_str()))
 }
 
-fn write_value(out: &mut Vec<u8>, value: &Value) -> Result<(), WriteError> {
+pub(crate) fn write_value(out: &mut Vec<u8>, value: &Value) -> Result<(), WriteError> {
     serde_json::to_writer(out, value).map_err(WriteError::Json)
 }
 
@@ -356,11 +356,7 @@ fn write_rowset_aggregates<A: Row>(
     aggregates: Option<&A>,
     shape: &AggregateShape,
 ) -> Result<(), WriteError> {
-    let aggregates = aggregates.ok_or_else(|| {
-        WriteError::bad(
-            "Unable to parse response from NDC, RowSet aggregates property was null when it was expected to be an object",
-        )
-    })?;
+    let aggregates = aggregates.ok_or_else(null_aggregates)?;
     write_aggregates(out, aggregates, shape)
 }
 
@@ -400,18 +396,7 @@ fn write_command_rows<R: Row>(
     command: &CommandShape,
     config: Option<&ResponseConfig>,
 ) -> Result<Written, WriteError> {
-    let name = &command.name;
-    let rows = rows.ok_or_else(|| {
-        WriteError::bad(format!(
-            "Expected one row in the response for command, but no rows present: {name}"
-        ))
-    })?;
-    if rows.len() > 1 {
-        return Err(WriteError::bad(format!(
-            "Expected only one row in the response for command: {name}"
-        )));
-    }
-    let Some(row) = rows.first() else {
+    let Some(row) = single_command_row(rows, command)? else {
         out.extend_from_slice(b"null");
         return Ok(Written::default());
     };
@@ -423,9 +408,36 @@ fn write_command_rows<R: Row>(
     Ok(Written { response_headers })
 }
 
+/// The one row of a command's `RowSet`, `None` for no row; no rows at all, or
+/// more than one, is today's error.
+pub(crate) fn single_command_row<'r, R>(
+    rows: Option<&'r [R]>,
+    command: &CommandShape,
+) -> Result<Option<&'r R>, WriteError> {
+    let name = &command.name;
+    let rows = rows.ok_or_else(|| {
+        WriteError::bad(format!(
+            "Expected one row in the response for command, but no rows present: {name}"
+        ))
+    })?;
+    if rows.len() > 1 {
+        return Err(WriteError::bad(format!(
+            "Expected only one row in the response for command: {name}"
+        )));
+    }
+    Ok(rows.first())
+}
+
+/// A root of aggregates whose `RowSet` has none.
+pub(crate) fn null_aggregates() -> WriteError {
+    WriteError::bad(
+        "Unable to parse response from NDC, RowSet aggregates property was null when it was expected to be an object",
+    )
+}
+
 /// Takes the forwarded headers out of a command's value, when its response
 /// config's fields are there (`DataConnectorLink.responseHeaders`).
-fn split_response_headers<'v>(
+pub(crate) fn split_response_headers<'v>(
     value: &'v Value,
     config: Option<&ResponseConfig>,
 ) -> Result<(Option<HeaderMap>, &'v Value), WriteError> {
@@ -472,7 +484,7 @@ fn parse_header_map(value: &Value) -> Result<HeaderMap, String> {
 }
 
 /// A command's value through its shape. An empty shape copies the value.
-fn write_command_value(
+pub(crate) fn write_command_value(
     out: &mut Vec<u8>,
     value: &Value,
     command: &CommandShape,

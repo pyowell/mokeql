@@ -4,7 +4,10 @@
 //! and in debug builds only (never a release build or a bench), every response
 //! the writer makes is also made by this code from the same `RowSet`s, and the
 //! two must give the same bytes, the same forwarded headers or the same error
-//! text.
+//! text. Since ADR 0014 step 2 (#88) a query's rows come with raw leaves,
+//! which pass numbers and strings through as the connector wrote them: this
+//! code gets the same rows parsed, and the two must give the same JSON value
+//! (equal bytes, or bytes that parse to equal `Value`s).
 //!
 //! The code below the check is upstream's `process_response.rs` at the split
 //! commit, unchanged but for this header, `#![allow]`s, `pub(super)` and
@@ -16,13 +19,19 @@
 /// writer's result.
 pub(super) fn check(
     selection_set: &normalized_ast::SelectionSet<'_, GDS>,
-    rows_sets: Vec<ndc_models::RowSet>,
+    response: &rowset_writer::RawResponse,
     process_response_as: &ProcessResponseAs,
     new: &Result<super::ProcessedResponse, execute::FieldError>,
 ) {
+    // A leaf serde_json cannot hold as a `Value` failed the whole typed decode
+    // before step 2: there is no old result to compare with.
+    let Ok(rows_sets) = response.clone().into_rowsets() else {
+        return;
+    };
     compare(
         process_response(selection_set, rows_sets, process_response_as),
         new,
+        Match::SameJson,
     );
 }
 
@@ -36,6 +45,7 @@ pub(super) fn check_mutation(
     compare(
         process_mutation_response(selection_set, connector_response, process_response_as),
         new,
+        Match::Same,
     );
 }
 
@@ -49,17 +59,31 @@ impl NoSpan {
     }
 }
 
+/// How equal the two responses' bytes must be.
+enum Match {
+    Same,
+    /// Equal, or parsed to equal `Value`s (raw leaves keep the connector's
+    /// spelling of numbers and strings).
+    SameJson,
+}
+
 fn compare(
     old: Result<ProcessedResponse, execute::FieldError>,
     new: &Result<super::ProcessedResponse, execute::FieldError>,
+    bytes: Match,
 ) {
     match (old, new) {
         (Ok(old), Ok(new)) => {
             let old_bytes = serde_json::to_string(&old.response).expect("a Value serializes");
-            assert_eq!(
-                old_bytes,
-                new.response.get(),
-                "process_response differential: the writer's bytes differ from today's"
+            let same_json = || {
+                serde_json::from_str::<json::Value>(&old_bytes).ok()
+                    == serde_json::from_str::<json::Value>(new.response.get()).ok()
+            };
+            assert!(
+                old_bytes == new.response.get()
+                    || (matches!(bytes, Match::SameJson) && same_json()),
+                "process_response differential: the writer's bytes differ from today's:\n{old_bytes}\n{}",
+                new.response.get()
             );
             assert_eq!(
                 old.response_headers.map(|headers| headers.0),

@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: converts the raw rows of a query result into typed RowSets (ADR 0014 step 2)
 use std::sync::Arc;
 
 use super::parse;
@@ -132,6 +133,7 @@ async fn query_engine_execute(
                     None,
                 )
                 .await
+                .and_then(|response| response.into_rowsets().map_err(execute::FieldError::from))
                 .map_err(RequestError::ExecuteError)?)
             }
             None => todo!("handle empty query result in JSONAPI"),

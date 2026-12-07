@@ -2,17 +2,24 @@
 //! shapes. Every case also runs through the `value_tree` variant (today's
 //! `process_response`, ported onto shapes) and must give the same bytes, the
 //! same forwarded headers, or the same error text.
+//!
+//! Step 2's raw-row path (`write_response`) runs on every case too, twice: on
+//! the case's bytes decoded raw (typed when the raw decode refuses them, as
+//! `execute` does), and on its rows as parsed leaves
+//! (`RawResponse::from_rowsets`, how a plugin's rows arrive). Both must agree
+//! with step 1.
 
 #[path = "../benches/support/mod.rs"]
 mod support;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
 use http::{HeaderMap, HeaderName};
 use ndc_models::RowSet;
 use rowset_writer::{
     AggregateField, AggregateShape, Cardinality, CommandShape, FieldSource, GlobalIdColumn,
-    OutputShape, ResponseConfig, RootShape,
+    OutputShape, RawResponse, ResponseConfig, RootShape,
 };
 use serde_json::{Value, json};
 use support::inputs::{self, column};
@@ -28,6 +35,16 @@ fn write_rowsets(
     rowsets: &[RowSet],
     root: &RootShape,
 ) -> Result<(String, Option<HeaderMap>), String> {
+    let bytes = serde_json::to_vec(rowsets).expect("rowsets serialize");
+    write_bytes(&bytes, rowsets, root)
+}
+
+/// `rowsets` (`bytes`, decoded typed) through every path.
+fn write_bytes(
+    bytes: &[u8],
+    rowsets: &[RowSet],
+    root: &RootShape,
+) -> Result<(String, Option<HeaderMap>), String> {
     let mut out = b"prefix:".to_vec();
     let written = rowset_writer::write(&mut out, rowsets, root);
     let today = support::value_tree::write(rowsets.to_vec(), root);
@@ -40,6 +57,21 @@ fn write_rowsets(
     });
     let today = today.map(|(bytes, headers)| (String::from_utf8(bytes).expect("UTF-8"), headers));
     assert_eq!(ours, today, "the writer and today's path disagree");
+    let raw = RawResponse::decode(Bytes::copy_from_slice(bytes))
+        .unwrap_or_else(|_| RawResponse::from_rowsets(rowsets.to_vec()));
+    let parsed = RawResponse::from_rowsets(rowsets.to_vec());
+    for (path, response) in [("raw", raw), ("parsed", parsed)] {
+        let mut out = b"prefix:".to_vec();
+        let step2 = rowset_writer::write_response_to(&mut out, &response, root)
+            .map_err(|error| error.to_string())
+            .map(|written| {
+                (
+                    String::from_utf8(out[7..].to_vec()).expect("UTF-8"),
+                    written.response_headers,
+                )
+            });
+        assert_eq!(step2, ours, "the {path} leaves and step 1 disagree");
+    }
     ours
 }
 
@@ -68,7 +100,7 @@ fn recorded(bytes: &[u8]) -> Value {
 fn every_bench_input_writes_as_today() {
     for input in inputs::inputs() {
         let rowsets: Vec<RowSet> = serde_json::from_slice(input.bytes).expect("input parses");
-        let (out, _) = write_rowsets(&rowsets, &(input.root)()).expect("input writes");
+        let (out, _) = write_bytes(input.bytes, &rowsets, &(input.root)()).expect("input writes");
         assert!(out.starts_with("[{"), "{}: {}", input.name, &out[..40]);
     }
 }
