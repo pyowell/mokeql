@@ -61,6 +61,31 @@ async fn a_successful_query_reports_every_stage() {
     timing.check(&until_root_ends(&spans, "/graphql").await);
 }
 
+/// The second sending of a query hits the tier 1 caches (ADR 0015): it still reports `parse`
+/// and `normalize`, the stages the caches stand in for, and gets the same answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_query_reports_every_stage() {
+    let _turn = TURN.lock().await;
+    let spans = collector();
+    spans.clear();
+    let engine = Engine::start(Auth::None).await;
+
+    let first = engine.graphql(QUERY).await;
+    let first: Value = first.json().await.expect("the body should be JSON");
+    assert!(first.get("errors").is_none(), "the query failed: {first}");
+    until_root_ends(&spans, "/graphql").await;
+    spans.clear();
+
+    let response = engine.graphql(QUERY).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let timing = server_timing(&response);
+    let body: Value = response.json().await.expect("the body should be JSON");
+    assert_eq!(body, first);
+
+    assert_eq!(timing.names(), QUERY_STAGES, "{timing:?}");
+    timing.check(&until_root_ends(&spans, "/graphql").await);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_query_that_fails_validation_reports_the_stages_it_ran() {
     let _turn = TURN.lock().await;

@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015)
 mod error;
 mod execute;
 mod explain;
@@ -5,6 +6,7 @@ mod process_response;
 mod query;
 mod query_usage;
 mod steps;
+mod tier1;
 mod types;
 
 pub use error::{RequestError, build_state_with_middleware_error_converter};
@@ -13,9 +15,11 @@ pub use explain::execute_explain;
 pub use explain::types::{ExplainResponse, redact_ndc_explain};
 pub use process_response::process_response;
 pub use query::{
-    execute_query, execute_query_internal, set_request_metadata_attributes, set_usage_attributes,
+    execute_query, execute_query_internal, execute_query_with_caches,
+    set_request_metadata_attributes, set_usage_attributes,
 };
 pub use steps::{build_ir, build_request_plan, generate_ir, normalize_request, parse_query};
+pub use tier1::{NormalizedRequest, parse_and_normalize};
 pub use types::{GraphQLErrors, GraphQLResponse};
 
 #[cfg(test)]

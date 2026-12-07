@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: adds the MCP catalog to the engine state
+// MokeQL modified this upstream file: adds the MCP catalog to the engine state, and the tier1 field, the tier 1 caches of this metadata version (ADR 0015)
 use hasura_authn::ResolvedAuthConfig;
 use std::sync::Arc;
 
@@ -19,6 +19,9 @@ pub struct EngineState {
     pub graphql_websocket_server:
         Arc<graphql_ws::WebSocketServer<graphql_ws::NoOpWebSocketMetrics>>,
     pub auth_mode_header: String,
+    /// The tier 1 caches of this state's metadata version (ADR 0015), built with
+    /// its schema; `None` in the `tier1-cache/off` build.
+    pub tier1: Option<Arc<tier1_cache::Tier1Caches>>,
 }
 
 #[derive(thiserror::Error, Debug)]

@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015)
 use super::steps;
 use indexmap::IndexMap;
 
@@ -12,6 +13,7 @@ use lang_graphql as gql;
 use lang_graphql::ast::common as ast;
 use lang_graphql::{http::RawRequest, schema::Schema};
 use std::sync::Arc;
+use tier1_cache::Tier1Caches;
 use tracing_util::set_status_on_current_span;
 use tracing_util::{AttributeVisibility, SpanVisibility, set_attribute_on_active_span};
 
@@ -25,7 +27,35 @@ pub async fn execute_query(
     request: RawRequest,
     project_id: Option<&ProjectId>,
 ) -> (Option<ast::OperationType>, GraphQLResponse) {
-    execute_query_internal(
+    execute_query_with_caches(
+        None,
+        expose_internal_errors,
+        http_context,
+        schema,
+        metadata,
+        session,
+        request_headers,
+        request,
+        project_id,
+    )
+    .await
+}
+
+/// [`execute_query`], parsing and normalizing through the tier 1 caches
+/// when given (`crate::tier1`).
+pub async fn execute_query_with_caches(
+    caches: Option<&Tier1Caches>,
+    expose_internal_errors: ExposeInternalErrors,
+    http_context: &HttpContext,
+    schema: &Schema<GDS>,
+    metadata: &Arc<metadata_resolve::Metadata>,
+    session: &Session,
+    request_headers: &http::HeaderMap,
+    request: RawRequest,
+    project_id: Option<&ProjectId>,
+) -> (Option<ast::OperationType>, GraphQLResponse) {
+    execute_query_internal_with_caches(
+        caches,
         expose_internal_errors,
         http_context,
         schema,
@@ -58,6 +88,33 @@ pub async fn execute_query_internal(
     raw_request: gql::http::RawRequest,
     project_id: Option<&ProjectId>,
 ) -> Result<(ast::OperationType, GraphQLResponse), crate::RequestError> {
+    execute_query_internal_with_caches(
+        None,
+        expose_internal_errors,
+        http_context,
+        schema,
+        metadata,
+        session,
+        request_headers,
+        raw_request,
+        project_id,
+    )
+    .await
+}
+
+/// [`execute_query_internal`], parsing and normalizing through the tier 1
+/// caches when given (`crate::tier1`).
+pub async fn execute_query_internal_with_caches(
+    caches: Option<&Tier1Caches>,
+    expose_internal_errors: ExposeInternalErrors,
+    http_context: &HttpContext,
+    schema: &gql::schema::Schema<GDS>,
+    metadata: &Arc<metadata_resolve::Metadata>,
+    session: &Session,
+    request_headers: &http::HeaderMap,
+    raw_request: gql::http::RawRequest,
+    project_id: Option<&ProjectId>,
+) -> Result<(ast::OperationType, GraphQLResponse), crate::RequestError> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -68,17 +125,15 @@ pub async fn execute_query_internal(
                 // Set GraphQL request metadata attributes on the current span
                 set_request_metadata_attributes(&raw_request, session);
                 Box::pin(async {
-                    // parse the raw request into a GQL query
-                    let query = steps::parse_query(&raw_request.query)?;
-
-                    // normalize the parsed GQL query
-                    let normalized_request = steps::normalize_request(
+                    // parse and normalize, through the tier 1 caches if given
+                    let normalized = crate::tier1::parse_and_normalize(
+                        caches,
                         schema,
                         session,
-                        query,
                         &raw_request,
                         &metadata.runtime_flags,
                     )?;
+                    let normalized_request = normalized.operation();
 
                     // generate IR
                     let ir = steps::build_ir(
@@ -86,7 +141,7 @@ pub async fn execute_query_internal(
                         metadata,
                         session,
                         request_headers,
-                        &normalized_request,
+                        normalized_request,
                     )?;
 
                     // construct a plan to execute the request
@@ -102,7 +157,7 @@ pub async fn execute_query_internal(
                     let response = tracer
                         .in_span_async("execute", display_name, SpanVisibility::User, || {
                             // Set usage analytics attributes on the current span
-                            set_usage_attributes(&normalized_request, &ir);
+                            set_usage_attributes(normalized_request, &ir);
 
                             Box::pin(async {
                                 let execute_query_result = match request_plan {

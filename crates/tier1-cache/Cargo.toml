@@ -1,0 +1,56 @@
+[package]
+name = "tier1-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The tier 1 normalized-query cache of ADR 0015, with exact keys"
+
+[lib]
+bench = false
+
+[features]
+# The off variant of the benchmarks (`--features tier1-cache/off` on the
+# engine): every request takes the uncached path. A build-time switch only.
+off = []
+
+# Instruction counts of normalization uncached, of the cache's hit path and of
+# its miss overhead, for the pull-request gate (`cargo xtask bench-gate`).
+# Every bench target named `iai_*` is in the gate.
+[[bench]]
+name = "iai_tier1"
+harness = false
+
+# dhat: the heap size of a normalized operation per byte of query text (the
+# weigher's ratio), and the resident size of the cache filled to its bound.
+[[bench]]
+name = "tier1_memory"
+harness = false
+
+[dependencies]
+graphql-schema = { path = "../graphql/schema" }
+lang-graphql = { path = "../graphql/lang-graphql" }
+
+foldhash = "0.1"
+moka = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# The property test drives the frontend's cached parse and normalize, which
+# depends on this crate; cargo allows the cycle for dev-dependencies.
+graphql-frontend = { path = "../graphql/frontend" }
+# Session and Identity; renamed here so the code does not spell the crate's
+# upstream name (brand-allowlist.toml).
+authn-core = { package = "hasura-authn-core", path = "../auth/hasura-authn-core" }
+jsonpath = { path = "../utils/jsonpath" }
+metadata-resolve = { path = "../metadata-resolve" }
+open-dds = { path = "../open-dds" }
+
+dhat = "0.3"
+iai-callgrind = { workspace = true }
+json_value_merge = { workspace = true }
+mimalloc = { workspace = true }
+rand = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate and rowset-writer crates to the workspace, pins iai-callgrind for the instruction-count gate and turns on serde_json's raw_value feature for responses written by rowset-writer
+# MokeQL modified this upstream file: adds the xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer
 [workspace]
 resolver = "2"
 
@@ -27,6 +27,7 @@ members = [
   "crates/plugins/*",
   "crates/query-usage-analytics",
   "crates/rowset-writer",
+  "crates/tier1-cache",
   "crates/utils/*",
   "xtask",
 ]
@@ -131,6 +132,9 @@ lexical-core = "1"
 log = "0.4"
 mimalloc = "0.1"
 mockito = { version = "~1.7", default-features = false } # v1.5+ depends on http v1
+# Pinned exactly, with no async runtime parts and no quanta: the tier 1 caches
+# (ADR 0015, crates/tier1-cache).
+moka = { version = "=0.12.16", default-features = false, features = ["sync"] }
 nonempty = { version = "0.12", features = ["serialize"] }
 oas3 = "0.21.0"
 openssl = "0.10"

@@ -38,8 +38,8 @@ reason = "The upstream changelog, kept unchanged as history (spec 08, Phase A: m
 reason = "Third-party dependencies (spec 08): git dependencies and container images published under the upstream organisation, the lockfiles, and links to and references of the NDC specification, a third-party protocol published there"
 
 [allow.files]
-# 33: the mcp crate lists hasura-authn-core among its dependencies (#95; phase B renames the crate).
-"Cargo.lock" = 33
+# 34: the mcp crate (#95) and tier1-cache, for its tests (#85), list hasura-authn-core among their dependencies (phase B renames the crate).
+"Cargo.lock" = 34
 "Cargo.toml" = 4
 "crates/custom-connector-ndc-v01/Cargo.lock" = 1
 "crates/custom-connector-ndc-v01/Cargo.toml" = 1
@@ -103,6 +103,10 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/graphql/frontend/src/lib.rs" = 1
 "crates/graphql/frontend/src/query.rs" = 1
 "crates/graphql/frontend/src/steps.rs" = 1
+# The tier 1 caches (ADR 0015, #85); the code under crates/tier1-cache imports
+# the auth core crate renamed.
+"crates/graphql/frontend/src/tier1.rs" = 1
+"crates/tier1-cache/Cargo.toml" = 2
 "crates/graphql/graphql-ws/Cargo.toml" = 4
 "crates/graphql/graphql-ws/src/protocol/init.rs" = 2
 "crates/graphql/graphql-ws/src/protocol/subscribe.rs" = 1

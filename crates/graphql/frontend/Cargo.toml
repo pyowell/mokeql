@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds rowset-writer, which writes GraphQL responses (ADR 0014 step 1), and the process-response-differential feature the tests use to check it against the old code
+# MokeQL modified this upstream file: adds rowset-writer, which writes GraphQL responses (ADR 0014 step 1), and the process-response-differential feature the tests use to check it against the old code; depends on tier1-cache for the tier 1 caches on the GraphQL path (ADR 0015)
 [package]
 name = "graphql-frontend"
 version.workspace = true
@@ -32,6 +32,7 @@ open-dds = { path = "../../open-dds" }
 plan-types = { path = "../../plan-types" }
 query-usage-analytics = { path = "../../query-usage-analytics" }
 rowset-writer = { path = "../../rowset-writer" }
+tier1-cache = { path = "../../tier1-cache" }
 tracing-util = { path = "../../utils/tracing-util" }
 metadata-resolve = {path = "../../metadata-resolve" }
 
