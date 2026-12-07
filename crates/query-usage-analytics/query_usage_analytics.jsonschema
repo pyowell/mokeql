@@ -257,7 +257,7 @@
       "type": "string"
     },
     "ModelName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelName",
       "title": "ModelName",
       "description": "The name of data model.",
       "type": "string",
@@ -278,7 +278,7 @@
       }
     },
     "CommandName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandName",
       "title": "CommandName",
       "description": "The name of a command.",
       "type": "string",
@@ -310,7 +310,7 @@
       }
     },
     "FieldName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldName",
       "title": "FieldName",
       "description": "The name of a field in a user-defined object type.",
       "type": "string",
@@ -331,7 +331,7 @@
       }
     },
     "CustomTypeName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CustomTypeName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CustomTypeName",
       "title": "CustomTypeName",
       "description": "The name of a user-defined type.",
       "type": "string",
@@ -436,7 +436,7 @@
       }
     },
     "RelationshipName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipName",
       "title": "RelationshipName",
       "description": "The name of the GraphQL relationship field.",
       "type": "string",
@@ -576,7 +576,7 @@
       ]
     },
     "ArgumentName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ArgumentName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ArgumentName",
       "title": "ArgumentName",
       "description": "The name of an argument.",
       "type": "string",

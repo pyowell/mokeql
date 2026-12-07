@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: depends on mokeql-brand for the default JWT claims namespace
 [package]
 name = "hasura-authn"
 version.workspace = true
@@ -12,6 +13,7 @@ hasura-authn-jwt = { path = "../hasura-authn-jwt" }
 hasura-authn-noauth = { path = "../hasura-authn-noauth" }
 hasura-authn-webhook = { path = "../hasura-authn-webhook" }
 jsonpath = { path = "../../utils/jsonpath" }
+mokeql-brand = { path = "../../mokeql-brand" }
 open-dds = { path = "../../open-dds" }
 opendds-derive = { path = "../../utils/opendds-derive" }
 tracing-util = { path = "../../utils/tracing-util" }

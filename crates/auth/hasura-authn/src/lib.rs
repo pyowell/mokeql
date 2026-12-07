@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand
 use std::{fmt::Display, str::FromStr};
 
 use all_or_list::AllOrList;
@@ -120,7 +121,7 @@ impl AuthConfigV4 {
                                     "claimsConfig": {
                                         "namespace": {
                                             "claimsFormat": "Json",
-                                            "location": "/claims.jwt.hasura.io"
+                                            "location": format!("/{}", mokeql_brand::JWT_DEFAULT_NAMESPACE)
                                         }
                                     },
                                     "tokenLocation": {

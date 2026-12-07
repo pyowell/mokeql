@@ -15,7 +15,7 @@
   ],
   "definitions": {
     "AdditionalHttpHeaders": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AdditionalHttpHeaders",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AdditionalHttpHeaders",
       "title": "AdditionalHttpHeaders",
       "description": "Key value map of HTTP headers to be forwarded in the headers argument of a data connector request.",
       "type": "object",
@@ -24,7 +24,7 @@
       }
     },
     "AggregatableFieldDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregatableFieldDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregatableFieldDefinition",
       "title": "AggregatableFieldDefinition",
       "description": "Definition of an aggregatable field on an object type",
       "type": "object",
@@ -60,7 +60,7 @@
       "additionalProperties": false
     },
     "AggregateCountDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregateCountDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregateCountDefinition",
       "title": "AggregateCountDefinition",
       "description": "Definition of a count aggregation function",
       "type": "object",
@@ -94,7 +94,7 @@
       "additionalProperties": false
     },
     "AggregateExpressionGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregateExpressionGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregateExpressionGraphQlDefinition",
       "title": "AggregateExpressionGraphQlDefinition",
       "description": "The definition of how an aggregate expression should appear in the GraphQL API.",
       "examples": [
@@ -130,14 +130,14 @@
       "additionalProperties": false
     },
     "AggregateExpressionName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregateExpressionName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregateExpressionName",
       "title": "AggregateExpressionName",
       "description": "The name of an aggregate expression.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "AggregateExpressionV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregateExpressionV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregateExpressionV1",
       "title": "AggregateExpressionV1",
       "description": "Definition of how to aggregate over a particular operand type",
       "type": "object",
@@ -206,7 +206,7 @@
       "additionalProperties": false
     },
     "AggregateFunctionMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregateFunctionMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregateFunctionMapping",
       "title": "AggregateFunctionMapping",
       "description": "Definition of how to map the aggregation function to a function in the data connector",
       "type": "object",
@@ -226,7 +226,7 @@
       "additionalProperties": false
     },
     "AggregateGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregateGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregateGraphqlConfig",
       "title": "AggregateGraphqlConfig",
       "description": "Configuration for the GraphQL schema for aggregates.",
       "type": "object",
@@ -264,7 +264,7 @@
       "additionalProperties": false
     },
     "AggregateOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregateOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregateOperand",
       "title": "AggregateOperand",
       "description": "Definition of an aggregate expression's operand",
       "oneOf": [
@@ -299,7 +299,7 @@
       ]
     },
     "AggregationFunctionDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregationFunctionDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregationFunctionDefinition",
       "title": "AggregationFunctionDefinition",
       "description": "Definition of an aggregation function",
       "type": "object",
@@ -330,7 +330,7 @@
       "additionalProperties": false
     },
     "AggregationFunctionMappings": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregationFunctionMappings",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregationFunctionMappings",
       "title": "AggregationFunctionMappings",
       "description": "Mapping of aggregation functions to their matching aggregation functions in the data connector.",
       "type": "object",
@@ -339,14 +339,14 @@
       }
     },
     "AggregationFunctionName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AggregationFunctionName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AggregationFunctionName",
       "title": "AggregationFunctionName",
       "description": "The name of an aggregation function.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "Allow": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Allow",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Allow",
       "title": "Allow",
       "description": "Allow access if the condition evaluates to `true`",
       "type": "object",
@@ -365,7 +365,7 @@
       "additionalProperties": false
     },
     "AllowRelationalOperations": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AllowRelationalOperations",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AllowRelationalOperations",
       "title": "AllowRelationalOperations",
       "description": "Allow these relational operations if the condition evaluates to `true`",
       "type": "object",
@@ -393,7 +393,7 @@
       "additionalProperties": false
     },
     "ApolloFederationObjectKey": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ApolloFederationObjectKey",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ApolloFederationObjectKey",
       "title": "ApolloFederationObjectKey",
       "description": "The definition of a key for an apollo federation object.",
       "type": "object",
@@ -411,7 +411,7 @@
       "additionalProperties": false
     },
     "ArgumentDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ArgumentDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ArgumentDefinition",
       "title": "ArgumentDefinition",
       "description": "The definition of an argument for a field, command, or model.",
       "type": "object",
@@ -436,7 +436,7 @@
       "additionalProperties": false
     },
     "ArgumentMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ArgumentMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ArgumentMapping",
       "title": "ArgumentMapping",
       "description": "Mapping of a comand or model argument name to the corresponding argument name used in the data connector. The key of this object is the argument name used in the command or model and the value is the argument name used in the data connector.",
       "type": "object",
@@ -445,7 +445,7 @@
       }
     },
     "ArgumentMappingTarget": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ArgumentMappingTarget",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ArgumentMappingTarget",
       "title": "ArgumentMappingTarget",
       "description": "An argument target for a relationship mapping.",
       "type": "object",
@@ -460,14 +460,14 @@
       "additionalProperties": false
     },
     "ArgumentName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ArgumentName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ArgumentName",
       "title": "ArgumentName",
       "description": "The name of an argument.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "ArgumentPreset": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ArgumentPreset",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ArgumentPreset",
       "title": "ArgumentPreset",
       "description": "Preset value for an argument",
       "type": "object",
@@ -496,7 +496,7 @@
       "additionalProperties": false
     },
     "ArgumentsInputGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ArgumentsInputGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ArgumentsInputGraphqlConfig",
       "title": "ArgumentsInputGraphqlConfig",
       "description": "Configuration for the arguments input.",
       "type": "object",
@@ -516,7 +516,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionComparableField": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionComparableField",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionComparableField",
       "title": "BooleanExpressionComparableField",
       "description": "Comparison configuration definition for a field that can be used for a comparison",
       "type": "object",
@@ -545,7 +545,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionComparableRelationship": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionComparableRelationship",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionComparableRelationship",
       "title": "BooleanExpressionComparableRelationship",
       "description": "Definition of a relationship that can be used for a comparison",
       "type": "object",
@@ -576,7 +576,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionIsNull": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionIsNull",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionIsNull",
       "title": "BooleanExpressionIsNull",
       "description": "Configuration for is_null in boolean expressions",
       "type": "object",
@@ -591,7 +591,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionLogicalOperators": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionLogicalOperators",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionLogicalOperators",
       "title": "BooleanExpressionLogicalOperators",
       "description": "Configuration for logical operators in boolean expressions",
       "type": "object",
@@ -606,7 +606,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionObjectOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionObjectOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionObjectOperand",
       "title": "BooleanExpressionObjectOperand",
       "description": "Definition of an object type representing a boolean expression on an OpenDD object type.",
       "type": "object",
@@ -642,7 +642,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionOperand",
       "title": "BooleanExpressionOperand",
       "description": "Configuration for object or scalar boolean expression",
       "oneOf": [
@@ -677,7 +677,7 @@
       ]
     },
     "BooleanExpressionScalarOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionScalarOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionScalarOperand",
       "title": "BooleanExpressionScalarOperand",
       "description": "Definition of a scalar type representing a boolean expression on an OpenDD scalar type.",
       "type": "object",
@@ -713,7 +713,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionTypeGraphQlConfiguration": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionTypeGraphQlConfiguration",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionTypeGraphQlConfiguration",
       "title": "BooleanExpressionTypeGraphQlConfiguration",
       "description": "GraphQL configuration of an OpenDD boolean expression type.",
       "type": "object",
@@ -733,7 +733,7 @@
       "additionalProperties": false
     },
     "BooleanExpressionTypeV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionTypeV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionTypeV1",
       "title": "BooleanExpressionTypeV1",
       "description": "Definition of a type representing a boolean expression on an OpenDD object type.",
       "type": "object",
@@ -791,13 +791,13 @@
       "additionalProperties": false
     },
     "CollectionName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CollectionName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CollectionName",
       "title": "CollectionName",
       "description": "The name of a collection in a data connector.",
       "type": "string"
     },
     "ColumnFieldMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ColumnFieldMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ColumnFieldMapping",
       "title": "ColumnFieldMapping",
       "description": "The target column in a data connector object that a source field maps to.",
       "type": "object",
@@ -828,7 +828,7 @@
       "additionalProperties": false
     },
     "CommandAuthorizationRule": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandAuthorizationRule",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandAuthorizationRule",
       "title": "CommandAuthorizationRule",
       "description": "A rule that determines which commands and argument presets are available to a user",
       "oneOf": [
@@ -871,7 +871,7 @@
       ]
     },
     "CommandGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandGraphQlDefinition",
       "title": "CommandGraphQlDefinition",
       "description": "The definition of how a command should appear in the GraphQL API.",
       "examples": [
@@ -917,14 +917,14 @@
       "additionalProperties": false
     },
     "CommandName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandName",
       "title": "CommandName",
       "description": "The name of a command.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "CommandPermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandPermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandPermission",
       "title": "CommandPermission",
       "description": "Defines the permissions for a role for a command.",
       "examples": [
@@ -971,7 +971,7 @@
       "additionalProperties": false
     },
     "CommandPermissionOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandPermissionOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandPermissionOperand",
       "title": "CommandPermissionOperand",
       "description": "Configuration for role-based command permissions",
       "oneOf": [
@@ -1012,7 +1012,7 @@
       ]
     },
     "CommandPermissionsV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandPermissionsV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandPermissionsV1",
       "title": "CommandPermissionsV1",
       "description": "Definition of permissions for an OpenDD command.",
       "type": "object",
@@ -1040,7 +1040,7 @@
       "additionalProperties": false
     },
     "CommandPermissionsV2": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandPermissionsV2",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandPermissionsV2",
       "title": "CommandPermissionsV2",
       "description": "Definition of permissions for an OpenDD command.",
       "type": "object",
@@ -1069,7 +1069,7 @@
       "additionalProperties": false
     },
     "CommandRelationshipTarget": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandRelationshipTarget",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandRelationshipTarget",
       "title": "CommandRelationshipTarget",
       "description": "The target command for a relationship.",
       "type": "object",
@@ -1097,7 +1097,7 @@
       "additionalProperties": false
     },
     "CommandSource": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandSource",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandSource",
       "title": "CommandSource",
       "description": "Description of how a command maps to a particular data connector",
       "examples": [
@@ -1144,7 +1144,7 @@
       "additionalProperties": false
     },
     "CommandV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CommandV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CommandV1",
       "title": "CommandV1",
       "description": "Definition of an OpenDD Command, which is a custom operation that can take arguments and returns an output. The semantics of a command are opaque to OpenDD.",
       "type": "object",
@@ -1210,7 +1210,7 @@
       "additionalProperties": false
     },
     "ComparableField": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ComparableField",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ComparableField",
       "title": "ComparableField",
       "description": "A field of an object type that can be used for comparison when evaluating a boolean expression.",
       "type": "object",
@@ -1229,7 +1229,7 @@
       "additionalProperties": false
     },
     "Comparison": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Comparison",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Comparison",
       "title": "Comparison",
       "description": "A left and right value for comparison",
       "type": "object",
@@ -1248,7 +1248,7 @@
       "additionalProperties": false
     },
     "ComparisonOperator": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ComparisonOperator",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ComparisonOperator",
       "title": "ComparisonOperator",
       "description": "Definition of a comparison operator for a scalar type",
       "type": "object",
@@ -1277,7 +1277,7 @@
       "additionalProperties": false
     },
     "Condition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Condition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Condition",
       "title": "Condition",
       "description": "A boolean expression used to determine if a rules-based permission should be applied.",
       "oneOf": [
@@ -1420,14 +1420,14 @@
       ]
     },
     "CustomTypeName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/CustomTypeName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/CustomTypeName",
       "title": "CustomTypeName",
       "description": "The name of a user-defined type.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "DataConnectorAggregationFunctionMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorAggregationFunctionMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorAggregationFunctionMapping",
       "title": "DataConnectorAggregationFunctionMapping",
       "description": "Definition of how to map an aggregate expression's aggregation functions to data connector aggregation functions.",
       "type": "object",
@@ -1465,19 +1465,19 @@
       "additionalProperties": false
     },
     "DataConnectorAggregationFunctionName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorAggregationFunctionName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorAggregationFunctionName",
       "title": "DataConnectorAggregationFunctionName",
       "description": "The name of an aggregation function in a data connector",
       "type": "string"
     },
     "DataConnectorArgumentName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorArgumentName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorArgumentName",
       "title": "DataConnectorArgumentName",
       "description": "The name of an argument as defined by a data connector.",
       "type": "string"
     },
     "DataConnectorArgumentPreset": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorArgumentPreset",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorArgumentPreset",
       "title": "DataConnectorArgumentPreset",
       "description": "An argument preset that can be applied to all functions/procedures of a connector",
       "type": "object",
@@ -1496,7 +1496,7 @@
       "additionalProperties": false
     },
     "DataConnectorArgumentPresetValue": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorArgumentPresetValue",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorArgumentPresetValue",
       "title": "DataConnectorArgumentPresetValue",
       "description": "The value of a data connector argument preset.",
       "type": "object",
@@ -1516,13 +1516,13 @@
       "additionalProperties": false
     },
     "DataConnectorColumnName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorColumnName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorColumnName",
       "title": "DataConnectorColumnName",
       "description": "The name of a column in a data connector.",
       "type": "string"
     },
     "DataConnectorCommand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorCommand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorCommand",
       "title": "DataConnectorCommand",
       "oneOf": [
         {
@@ -1556,7 +1556,7 @@
       ]
     },
     "DataConnectorLinkV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorLinkV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorLinkV1",
       "title": "DataConnectorLinkV1",
       "description": "Definition of a data connector - version 1.",
       "type": "object",
@@ -1622,20 +1622,20 @@
       "additionalProperties": false
     },
     "DataConnectorName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorName",
       "title": "DataConnectorName",
       "description": "The name of a data connector.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "DataConnectorObjectType": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorObjectType",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorObjectType",
       "title": "DataConnectorObjectType",
       "description": "The name of an object type in a data connector.",
       "type": "string"
     },
     "DataConnectorOperatorMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorOperatorMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorOperatorMapping",
       "title": "DataConnectorOperatorMapping",
       "description": "Mapping between OpenDD operator names and the names used in the data connector schema",
       "type": "object",
@@ -1673,13 +1673,13 @@
       "additionalProperties": false
     },
     "DataConnectorOperatorName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorOperatorName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorOperatorName",
       "title": "DataConnectorOperatorName",
       "description": "The name of an operator in a data connector.",
       "type": "string"
     },
     "DataConnectorScalarGraphQLConfiguration": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorScalarGraphQLConfiguration",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorScalarGraphQLConfiguration",
       "title": "DataConnectorScalarGraphQLConfiguration",
       "description": "GraphQL configuration of a data connector scalar",
       "type": "object",
@@ -1698,7 +1698,7 @@
       "additionalProperties": false
     },
     "DataConnectorScalarRepresentationV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorScalarRepresentationV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorScalarRepresentationV1",
       "title": "DataConnectorScalarRepresentationV1",
       "description": "The representation of a data connector scalar in terms of Open DD types. Deprecated in favour of `BooleanExpressionType`.",
       "examples": [
@@ -1757,13 +1757,13 @@
       "additionalProperties": false
     },
     "DataConnectorScalarType": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorScalarType",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorScalarType",
       "title": "DataConnectorScalarType",
       "description": "The name of a scalar type in a data connector.",
       "type": "string"
     },
     "DataConnectorTypeMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorTypeMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorTypeMapping",
       "title": "DataConnectorTypeMapping",
       "description": "This defines the mapping of the fields of an object type to the corresponding columns of an object type in a data connector.",
       "type": "object",
@@ -1790,7 +1790,7 @@
       "additionalProperties": false
     },
     "DataConnectorUrlV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorUrlV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorUrlV1",
       "title": "DataConnectorUrlV1",
       "description": "A URL to access a data connector. This can be a single URL or a pair of read and write URLs.",
       "oneOf": [
@@ -1821,7 +1821,7 @@
       ]
     },
     "Deny": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Deny",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Deny",
       "title": "Deny",
       "description": "Deny access if the condition evaluates to `true`",
       "type": "object",
@@ -1836,7 +1836,7 @@
       "additionalProperties": false
     },
     "DenyRelationalOperations": {
-      "$id": "https://hasura.io/jsonschemas/metadata/DenyRelationalOperations",
+      "$id": "https://mokeql.example/jsonschemas/metadata/DenyRelationalOperations",
       "title": "DenyRelationalOperations",
       "description": "Deny these relational operations if the condition evaluates to `true`",
       "type": "object",
@@ -1858,7 +1858,7 @@
       "additionalProperties": false
     },
     "Deprecated": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Deprecated",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Deprecated",
       "title": "Deprecated",
       "description": "OpenDd configuration to indicate whether an object type field, relationship, model root field or command root field is deprecated.",
       "type": "object",
@@ -1874,7 +1874,7 @@
       "additionalProperties": false
     },
     "EnableAllOrSpecific_for_OperatorName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/EnableAllOrSpecific_for_OperatorName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/EnableAllOrSpecific_for_OperatorName",
       "title": "EnableAllOrSpecific",
       "description": "Enable all or specific values.",
       "oneOf": [
@@ -1908,7 +1908,7 @@
       ]
     },
     "EnableAllOrSpecific_for_OrderByDirection": {
-      "$id": "https://hasura.io/jsonschemas/metadata/EnableAllOrSpecific_for_OrderByDirection",
+      "$id": "https://mokeql.example/jsonschemas/metadata/EnableAllOrSpecific_for_OrderByDirection",
       "title": "EnableAllOrSpecific",
       "description": "Enable all or specific values.",
       "oneOf": [
@@ -1942,7 +1942,7 @@
       ]
     },
     "EnvironmentValue": {
-      "$id": "https://hasura.io/jsonschemas/EnvironmentValue",
+      "$id": "https://mokeql.example/jsonschemas/EnvironmentValue",
       "title": "EnvironmentValue",
       "description": "Either a literal string or a reference to a Hasura secret",
       "oneOf": [
@@ -1973,7 +1973,7 @@
       ]
     },
     "FieldAccess": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldAccess",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldAccess",
       "title": "RelationshipSourceFieldAccess",
       "description": "A field access in a relationship mapping.",
       "type": "object",
@@ -1988,7 +1988,7 @@
       "additionalProperties": false
     },
     "FieldArgumentDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldArgumentDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldArgumentDefinition",
       "title": "FieldArgumentDefinition",
       "description": "The definition of an argument for a field in a user-defined object type.",
       "type": "object",
@@ -2013,7 +2013,7 @@
       "additionalProperties": false
     },
     "FieldComparisonPredicate": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldComparisonPredicate",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldComparisonPredicate",
       "title": "FieldComparisonPredicate",
       "description": "Field comparison predicate filters objects based on a field value.",
       "type": "object",
@@ -2051,7 +2051,7 @@
       "additionalProperties": false
     },
     "FieldDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldDefinition",
       "title": "ObjectFieldDefinition",
       "description": "The definition of a field in a user-defined object type.",
       "type": "object",
@@ -2106,7 +2106,7 @@
       "additionalProperties": false
     },
     "FieldIsNullPredicate": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldIsNullPredicate",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldIsNullPredicate",
       "title": "FieldIsNullPredicate",
       "description": "Predicate to check if the given field is null.",
       "type": "object",
@@ -2126,7 +2126,7 @@
       "additionalProperties": false
     },
     "FieldMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldMapping",
       "title": "FieldMapping",
       "oneOf": [
         {
@@ -2145,7 +2145,7 @@
       ]
     },
     "FieldMappings": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldMappings",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldMappings",
       "title": "FieldMappings",
       "description": "Mapping of object fields to their source columns in the data connector.",
       "type": "object",
@@ -2154,14 +2154,14 @@
       }
     },
     "FieldName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldName",
       "title": "FieldName",
       "description": "The name of a field in a user-defined object type.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "FieldPreset": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FieldPreset",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FieldPreset",
       "title": "FieldPreset",
       "description": "Preset value for a field",
       "type": "object",
@@ -2190,7 +2190,7 @@
       "additionalProperties": false
     },
     "Fields": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Fields",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Fields",
       "title": "Fields",
       "description": "A list of fields to allow/deny when the condition evaluates to `true`",
       "type": "object",
@@ -2218,7 +2218,7 @@
       "additionalProperties": false
     },
     "Filter": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Filter",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Filter",
       "title": "Filter",
       "description": "A filter that applies when the condition evaluates to `true`",
       "type": "object",
@@ -2243,7 +2243,7 @@
       "additionalProperties": false
     },
     "FilterInputGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FilterInputGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FilterInputGraphqlConfig",
       "title": "FilterInputGraphqlConfig",
       "description": "Configuration for the filter operation.",
       "type": "object",
@@ -2272,7 +2272,7 @@
       "additionalProperties": false
     },
     "FilterInputOperatorNames": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FilterInputOperatorNames",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FilterInputOperatorNames",
       "title": "FilterInputOperatorNames",
       "description": "The names of built-in filter operators.",
       "type": "object",
@@ -2319,19 +2319,19 @@
       "additionalProperties": false
     },
     "FunctionName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/FunctionName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/FunctionName",
       "title": "FunctionName",
       "description": "The name of a function backing the command.",
       "type": "string"
     },
     "GraphQlFieldName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/GraphQlFieldName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/GraphQlFieldName",
       "title": "GraphQlFieldName",
       "description": "The name of a GraphQL object field.",
       "type": "string"
     },
     "GraphQlRootFieldKind": {
-      "$id": "https://hasura.io/jsonschemas/metadata/GraphQlRootFieldKind",
+      "$id": "https://mokeql.example/jsonschemas/metadata/GraphQlRootFieldKind",
       "title": "GraphQlRootFieldKind",
       "type": "string",
       "enum": [
@@ -2340,13 +2340,13 @@
       ]
     },
     "GraphQlTypeName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/GraphQlTypeName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/GraphQlTypeName",
       "title": "GraphQlTypeName",
       "description": "The name of a GraphQL type.",
       "type": "string"
     },
     "GraphqlApolloFederationConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/GraphqlApolloFederationConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlApolloFederationConfig",
       "title": "GraphqlApolloFederationConfig",
       "description": "Configuration for the GraphQL schema of Hasura features for Apollo Federation.",
       "type": "object",
@@ -2362,7 +2362,7 @@
       "additionalProperties": false
     },
     "GraphqlConfigV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/GraphqlConfigV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlConfigV1",
       "title": "GraphqlConfigV1",
       "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) Hasura provides 2. What features should be enabled/disabled across the subgraphs",
       "type": "object",
@@ -2401,7 +2401,7 @@
       "additionalProperties": false
     },
     "HttpHeaders": {
-      "$id": "https://hasura.io/jsonschemas/metadata/HttpHeaders",
+      "$id": "https://mokeql.example/jsonschemas/metadata/HttpHeaders",
       "title": "HttpHeaders",
       "description": "Key value map of HTTP headers to be sent with an HTTP request. The key is the header name and the value is a potential reference to an environment variable.",
       "type": "object",
@@ -2410,7 +2410,7 @@
       }
     },
     "HttpHeadersPreset": {
-      "$id": "https://hasura.io/jsonschemas/metadata/HttpHeadersPreset",
+      "$id": "https://mokeql.example/jsonschemas/metadata/HttpHeadersPreset",
       "title": "HttpHeadersPreset",
       "description": "Configuration of what HTTP request headers should be forwarded to a data connector.",
       "type": "object",
@@ -2438,7 +2438,7 @@
       "additionalProperties": false
     },
     "InbuiltType": {
-      "$id": "https://hasura.io/jsonschemas/metadata/InbuiltType",
+      "$id": "https://mokeql.example/jsonschemas/metadata/InbuiltType",
       "title": "InbuiltType",
       "description": "An inbuilt primitive OpenDD type.",
       "type": "string",
@@ -2451,7 +2451,7 @@
       ]
     },
     "InputTypeFieldPreset": {
-      "$id": "https://hasura.io/jsonschemas/metadata/InputTypeFieldPreset",
+      "$id": "https://mokeql.example/jsonschemas/metadata/InputTypeFieldPreset",
       "title": "InputTypeFieldPreset",
       "description": "A preset value for a field that applies when the condition evaluates to `true`",
       "type": "object",
@@ -2480,14 +2480,14 @@
       "additionalProperties": false
     },
     "LeafConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LeafConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LeafConfig",
       "title": "LeafConfig",
       "description": "Leaf Configuration.",
       "type": "object",
       "additionalProperties": false
     },
     "LifecyclePluginHookHeadersConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePluginHookHeadersConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePluginHookHeadersConfig",
       "title": "LifecyclePluginHookHeadersConfig",
       "description": "Configuration for a lifecycle plugin hook headers.",
       "type": "object",
@@ -2515,7 +2515,7 @@
       "additionalProperties": false
     },
     "LifecyclePluginHookV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePluginHookV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePluginHookV1",
       "title": "LifecyclePluginHookV1",
       "description": "Definition of a lifecycle plugin hook - version 1.",
       "oneOf": [
@@ -2738,7 +2738,7 @@
       ]
     },
     "LifecyclePreNdcRequestPluginHookConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreNdcRequestPluginHookConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreNdcRequestPluginHookConfig",
       "title": "LifecyclePreNdcRequestPluginHookConfig",
       "description": "config for pre-ndc-request hook Configuration for a lifecycle plugin hook.",
       "type": "object",
@@ -2758,7 +2758,7 @@
       "additionalProperties": false
     },
     "LifecyclePreNdcRequestPluginHookConfigRequest": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreNdcRequestPluginHookConfigRequest",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreNdcRequestPluginHookConfigRequest",
       "title": "LifecyclePreNdcRequestPluginHookConfigRequest",
       "description": "Configuration for a lifecycle plugin hook request.",
       "type": "object",
@@ -2810,7 +2810,7 @@
       "additionalProperties": false
     },
     "LifecyclePreNdcResponsePluginHookConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreNdcResponsePluginHookConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreNdcResponsePluginHookConfig",
       "title": "LifecyclePreNdcResponsePluginHookConfig",
       "description": "Configuration for a lifecycle plugin hook.",
       "type": "object",
@@ -2830,7 +2830,7 @@
       "additionalProperties": false
     },
     "LifecyclePreNdcResponsePluginHookConfigRequest": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreNdcResponsePluginHookConfigRequest",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreNdcResponsePluginHookConfigRequest",
       "title": "LifecyclePreNdcResponsePluginHookConfigRequest",
       "description": "Configuration for a lifecycle plugin hook request.",
       "type": "object",
@@ -2883,7 +2883,7 @@
       "additionalProperties": false
     },
     "LifecyclePreParsePluginHookConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreParsePluginHookConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreParsePluginHookConfig",
       "title": "LifecyclePreParsePluginHookConfig",
       "description": "Configuration for a lifecycle plugin hook.",
       "type": "object",
@@ -2903,7 +2903,7 @@
       "additionalProperties": false
     },
     "LifecyclePreParsePluginHookConfigRequest": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreParsePluginHookConfigRequest",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreParsePluginHookConfigRequest",
       "title": "LifecyclePreParsePluginHookConfigRequest",
       "description": "Configuration for a lifecycle plugin hook request.",
       "type": "object",
@@ -2945,7 +2945,7 @@
       "additionalProperties": false
     },
     "LifecyclePreResponsePluginHookConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreResponsePluginHookConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreResponsePluginHookConfig",
       "title": "LifecyclePreResponsePluginHookConfig",
       "description": "Configuration for a lifecycle plugin hook.",
       "type": "object",
@@ -2977,7 +2977,7 @@
       "additionalProperties": false
     },
     "LifecyclePreResponsePluginHookConfigRequest": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreResponsePluginHookConfigRequest",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreResponsePluginHookConfigRequest",
       "title": "LifecyclePreResponsePluginHookConfigRequest",
       "description": "Configuration for a lifecycle plugin hook request.",
       "type": "object",
@@ -3030,7 +3030,7 @@
       "additionalProperties": false
     },
     "LifecyclePreResponsePluginHookMode": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreResponsePluginHookMode",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreResponsePluginHookMode",
       "title": "LifecyclePreResponsePluginHookMode",
       "description": "Configuration for the mode of the plugin hook (synchronous or asynchronous)",
       "oneOf": [
@@ -3080,7 +3080,7 @@
       ]
     },
     "LifecyclePreRoutePluginHookConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreRoutePluginHookConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreRoutePluginHookConfig",
       "title": "LifecyclePreRoutePluginHookConfig",
       "description": "Configuration for a lifecycle plugin hook.",
       "type": "object",
@@ -3125,7 +3125,7 @@
       "additionalProperties": false
     },
     "LifecyclePreRoutePluginHookConfigRequest": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreRoutePluginHookConfigRequest",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreRoutePluginHookConfigRequest",
       "title": "LifecyclePreRoutePluginHookConfigRequest",
       "description": "Configuration for a lifecycle plugin hook request.",
       "type": "object",
@@ -3160,7 +3160,7 @@
       "additionalProperties": false
     },
     "LifecyclePreRoutePluginHookConfigRequestMethod": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreRoutePluginHookConfigRequestMethod",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreRoutePluginHookConfigRequestMethod",
       "title": "LifecyclePreRoutePluginHookConfigRequestMethods",
       "description": "Configuration for the method for the pre-route plugin hook HTTP requests.",
       "type": "string",
@@ -3170,7 +3170,7 @@
       ]
     },
     "LifecyclePreRoutePluginHookConfigResponse": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreRoutePluginHookConfigResponse",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreRoutePluginHookConfigResponse",
       "title": "LifecyclePreRoutePluginHookConfigResponse",
       "description": "Configuration for a lifecycle plugin hook response.",
       "type": "object",
@@ -3190,7 +3190,7 @@
       "additionalProperties": false
     },
     "LifecyclePreRoutePluginHookIncomingHTTPMethod": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePreRoutePluginHookIncomingHTTPMethod",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePreRoutePluginHookIncomingHTTPMethod",
       "title": "RequestMethod",
       "description": "Possible HTTP Request Methods for the incoming requests handled by the pre-route plugin hook.",
       "type": "string",
@@ -3203,7 +3203,7 @@
       ]
     },
     "LimitInputGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/LimitInputGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/LimitInputGraphqlConfig",
       "title": "LimitInputGraphqlConfig",
       "description": "Configuration for the limit operation.",
       "type": "object",
@@ -3223,7 +3223,7 @@
       "additionalProperties": false
     },
     "ModelAggregateGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelAggregateGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelAggregateGraphQlDefinition",
       "title": "ModelAggregateGraphQlDefinition",
       "description": "The definition of the GraphQL API for aggregating over a model.",
       "type": "object",
@@ -3272,7 +3272,7 @@
       "additionalProperties": false
     },
     "ModelApolloFederationConfiguration": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelApolloFederationConfiguration",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelApolloFederationConfiguration",
       "title": "ModelApolloFederationConfiguration",
       "description": "Apollo Federation configuration for a model.",
       "type": "object",
@@ -3288,7 +3288,7 @@
       "additionalProperties": false
     },
     "ModelAuthorizationRule": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelAuthorizationRule",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelAuthorizationRule",
       "title": "ModelAuthorizationRule",
       "description": "A rule that determines which model and argument presets are available to a user",
       "oneOf": [
@@ -3367,7 +3367,7 @@
       ]
     },
     "ModelGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelGraphQlDefinition",
       "title": "ModelGraphQlDefinition",
       "description": "The definition of how a model appears in the GraphQL API.",
       "examples": [
@@ -3474,7 +3474,7 @@
       "additionalProperties": false
     },
     "ModelGraphQlDefinitionV2": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelGraphQlDefinitionV2",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelGraphQlDefinitionV2",
       "title": "ModelGraphQlDefinitionV2",
       "description": "The definition of how a model appears in the GraphQL API. Note: ModelGraphQlDefinitionV2 removed the `order_by_expression_type` property. See rfcs/open-dd-expression-type-changes.md.",
       "examples": [
@@ -3569,14 +3569,14 @@
       "additionalProperties": false
     },
     "ModelName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelName",
       "title": "ModelName",
       "description": "The name of data model.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "ModelPermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelPermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelPermission",
       "title": "ModelPermission",
       "description": "Defines the permissions for an OpenDD model.",
       "examples": [
@@ -3664,7 +3664,7 @@
       "additionalProperties": false
     },
     "ModelPermissionOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelPermissionOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelPermissionOperand",
       "title": "ModelPermissionOperand",
       "description": "Configuration for role-based model permissions",
       "oneOf": [
@@ -3705,7 +3705,7 @@
       ]
     },
     "ModelPermissionsV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelPermissionsV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelPermissionsV1",
       "title": "ModelPermissionsV1",
       "description": "Definition of permissions for an OpenDD model.",
       "type": "object",
@@ -3733,7 +3733,7 @@
       "additionalProperties": false
     },
     "ModelPermissionsV2": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelPermissionsV2",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelPermissionsV2",
       "title": "ModelPermissionsV2",
       "description": "Definition of permissions for an OpenDD model.",
       "type": "object",
@@ -3762,7 +3762,7 @@
       "additionalProperties": false
     },
     "ModelPredicate": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelPredicate",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelPredicate",
       "title": "ModelPredicate",
       "description": "A predicate that can be used to restrict the objects returned when querying a model.",
       "examples": [
@@ -3926,7 +3926,7 @@
       ]
     },
     "ModelRelationshipTarget": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelRelationshipTarget",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelRelationshipTarget",
       "title": "ModelRelationshipTarget",
       "description": "The target model for a relationship.",
       "type": "object",
@@ -3974,7 +3974,7 @@
       "additionalProperties": false
     },
     "ModelRelationshipTargetAggregate": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelRelationshipTargetAggregate",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelRelationshipTargetAggregate",
       "title": "ModelRelationshipTargetAggregate",
       "description": "Which aggregate expression to use to aggregate the array relationship.",
       "type": "object",
@@ -4001,7 +4001,7 @@
       "additionalProperties": false
     },
     "ModelSource": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelSource",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelSource",
       "title": "ModelSource",
       "description": "Description of how a model maps to a particular data connector",
       "examples": [
@@ -4045,7 +4045,7 @@
       "additionalProperties": false
     },
     "ModelV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelV1",
       "title": "ModelV1",
       "description": "The definition of a data model. A data model is a collection of objects of a particular type. Models can support one or more CRUD operations.",
       "type": "object",
@@ -4159,7 +4159,7 @@
       "additionalProperties": false
     },
     "ModelV2": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ModelV2",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ModelV2",
       "title": "ModelV2",
       "description": "The definition of a data model. A data model is a collection of objects of a particular type. Models can support one or more CRUD operations. ModelV2 implements the changes described in rfcs/open-dd-expression-type-changes.md.",
       "type": "object",
@@ -4276,7 +4276,7 @@
       "additionalProperties": false
     },
     "MutationGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/MutationGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/MutationGraphqlConfig",
       "title": "MutationGraphqlConfig",
       "description": "Configuration for the GraphQL schema of Hasura features for mutations.",
       "type": "object",
@@ -4296,7 +4296,7 @@
       "additionalProperties": false
     },
     "NamespacedObjects": {
-      "$id": "https://hasura.io/jsonschemas/metadata/NamespacedObjects",
+      "$id": "https://mokeql.example/jsonschemas/metadata/NamespacedObjects",
       "title": "NamespacedObjects",
       "description": "A collection of objects that are related to each other.",
       "type": "object",
@@ -4318,7 +4318,7 @@
       "additionalProperties": false
     },
     "NestedFieldPredicate": {
-      "$id": "https://hasura.io/jsonschemas/metadata/NestedFieldPredicate",
+      "$id": "https://mokeql.example/jsonschemas/metadata/NestedFieldPredicate",
       "title": "NestedFieldPredicate",
       "description": "Nested field predicate filters objects of a source model based on a predicate on the nested field.",
       "type": "object",
@@ -4357,7 +4357,7 @@
       ]
     },
     "ObjectAggregateOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ObjectAggregateOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ObjectAggregateOperand",
       "title": "ObjectAggregateOperand",
       "description": "Definition of an aggregate over an object-typed operand",
       "type": "object",
@@ -4385,7 +4385,7 @@
       "additionalProperties": false
     },
     "ObjectApolloFederationConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ObjectApolloFederationConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ObjectApolloFederationConfig",
       "title": "ObjectApolloFederationConfig",
       "description": "Configuration for apollo federation related types and directives.",
       "type": "object",
@@ -4403,7 +4403,7 @@
       "additionalProperties": false
     },
     "ObjectBooleanExpressionTypeGraphQlConfiguration": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ObjectBooleanExpressionTypeGraphQlConfiguration",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ObjectBooleanExpressionTypeGraphQlConfiguration",
       "title": "ObjectBooleanExpressionTypeGraphQlConfiguration",
       "description": "GraphQL configuration of an Open DD boolean expression type.",
       "type": "object",
@@ -4423,7 +4423,7 @@
       "additionalProperties": false
     },
     "ObjectBooleanExpressionTypeV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ObjectBooleanExpressionTypeV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ObjectBooleanExpressionTypeV1",
       "title": "ObjectBooleanExpressionTypeV1",
       "description": "Definition of a type representing a boolean expression on an Open DD object type. Deprecated in favour of `BooleanExpressionType`.",
       "type": "object",
@@ -4489,7 +4489,7 @@
       "additionalProperties": false
     },
     "ObjectTypeGraphQLConfiguration": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ObjectTypeGraphQLConfiguration",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ObjectTypeGraphQLConfiguration",
       "title": "ObjectTypeGraphQLConfiguration",
       "description": "GraphQL configuration of an Open DD object type.",
       "type": "object",
@@ -4531,7 +4531,7 @@
       "additionalProperties": false
     },
     "ObjectTypeV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ObjectTypeV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ObjectTypeV1",
       "title": "ObjectTypeV1",
       "description": "Definition of a user-defined Open DD object type.",
       "type": "object",
@@ -4595,7 +4595,7 @@
       "additionalProperties": false
     },
     "OffsetInputGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OffsetInputGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OffsetInputGraphqlConfig",
       "title": "OffsetInputGraphqlConfig",
       "description": "Configuration for the offset operation.",
       "type": "object",
@@ -4615,7 +4615,7 @@
       "additionalProperties": false
     },
     "OnPluginFailure": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OnPluginFailure",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OnPluginFailure",
       "title": "OnPluginFailure",
       "description": "Configuration for the on-plugin-failure behavior of the plugin hook.",
       "oneOf": [
@@ -4636,7 +4636,7 @@
       ]
     },
     "OpenDdFlags": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdFlags",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdFlags",
       "title": "OpenDdFlags",
       "description": "Flags to configure the OpenDD metadata build.",
       "type": "object",
@@ -4825,12 +4825,12 @@
       "additionalProperties": false
     },
     "OpenDdMetadataWithVersion": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdMetadataWithVersion",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdMetadataWithVersion",
       "title": "OpenDdMetadataWithVersion",
       "description": "Metadata with versioning.",
       "oneOf": [
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/OpenDdMetadataV1",
+          "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdMetadataV1",
           "title": "OpenDdMetadataV1",
           "description": "The v1 metadata.",
           "type": "object",
@@ -4863,7 +4863,7 @@
           "additionalProperties": false
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/OpenDdMetadataV2",
+          "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdMetadataV2",
           "title": "OpenDdMetadataV2",
           "description": "The v2 metadata.",
           "type": "object",
@@ -4906,7 +4906,7 @@
           "additionalProperties": false
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/OpenDdMetadataV3",
+          "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdMetadataV3",
           "title": "OpenDdMetadataV3",
           "description": "The v3 metadata.",
           "type": "object",
@@ -4941,13 +4941,13 @@
       ]
     },
     "OpenDdSessionVariable": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSessionVariable",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdSessionVariable",
       "title": "OpenDdSessionVariable",
       "description": "Used to represent the name of a session variable, like \"x-mokeql-role\".",
       "type": "string"
     },
     "OpenDdSubgraph": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSubgraph",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdSubgraph",
       "title": "OpenDdSubgraph",
       "description": "A subgraph is a collection of objects that belong to the same data domain.",
       "type": "object",
@@ -4970,11 +4970,11 @@
       "additionalProperties": false
     },
     "OpenDdSubgraphObject": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSubgraphObject",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdSubgraphObject",
       "title": "OpenDdSubgraphObject",
       "oneOf": [
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorLink",
+          "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorLink",
           "title": "DataConnectorLink",
           "description": "Definition of a data connector, used to bring in sources of data and connect them to OpenDD models and commands.",
           "examples": [
@@ -5042,7 +5042,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/GraphqlConfig",
+          "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlConfig",
           "title": "GraphqlConfig",
           "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) Hasura provides 2. What features should be enabled/disabled across the subgraphs",
           "oneOf": [
@@ -5075,7 +5075,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/ObjectType",
+          "$id": "https://mokeql.example/jsonschemas/metadata/ObjectType",
           "title": "ObjectType",
           "description": "Definition of a user-defined Open DD object type.",
           "examples": [
@@ -5180,7 +5180,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/ScalarType",
+          "$id": "https://mokeql.example/jsonschemas/metadata/ScalarType",
           "title": "ScalarType",
           "description": "Definition of a user-defined scalar type that that has opaque semantics.",
           "examples": [
@@ -5224,7 +5224,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/ObjectBooleanExpressionType",
+          "$id": "https://mokeql.example/jsonschemas/metadata/ObjectBooleanExpressionType",
           "title": "ObjectBooleanExpressionType",
           "description": "Definition of a type representing a boolean expression on an Open DD object type.",
           "examples": [
@@ -5292,7 +5292,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/BooleanExpressionType",
+          "$id": "https://mokeql.example/jsonschemas/metadata/BooleanExpressionType",
           "title": "BooleanExpressionType",
           "description": "Definition of a type representing a boolean expression on an OpenDD type.",
           "examples": [
@@ -5368,7 +5368,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpression",
+          "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpression",
           "title": "OrderByExpression",
           "description": "Definition of an order by expression on an OpenDD type.",
           "examples": [
@@ -5458,7 +5458,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/DataConnectorScalarRepresentation",
+          "$id": "https://mokeql.example/jsonschemas/metadata/DataConnectorScalarRepresentation",
           "title": "DataConnectorScalarRepresentation",
           "description": "The representation of a data connector scalar in terms of Open DD types",
           "oneOf": [
@@ -5491,7 +5491,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/AggregateExpression",
+          "$id": "https://mokeql.example/jsonschemas/metadata/AggregateExpression",
           "title": "AggregateExpression",
           "description": "Definition of an aggregate expression on an OpenDD type.",
           "examples": [
@@ -5548,7 +5548,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/Model",
+          "$id": "https://mokeql.example/jsonschemas/metadata/Model",
           "title": "Model",
           "description": "The definition of a data model. A data model is a collection of objects of a particular type. Models can support one or more CRUD operations.",
           "examples": [
@@ -5665,7 +5665,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/Command",
+          "$id": "https://mokeql.example/jsonschemas/metadata/Command",
           "title": "Command",
           "description": "The definition of a command. A command is a user-defined operation which can take arguments and returns an output. The semantics of a command are opaque to the Open DD specification.",
           "examples": [
@@ -5721,7 +5721,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/Relationship",
+          "$id": "https://mokeql.example/jsonschemas/metadata/Relationship",
           "title": "Relationship",
           "description": "Definition of a relationship on an OpenDD type which allows it to be extended with related models or commands.",
           "examples": [
@@ -5790,7 +5790,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/TypePermissions",
+          "$id": "https://mokeql.example/jsonschemas/metadata/TypePermissions",
           "title": "TypePermissions",
           "description": "Definition of permissions for an OpenDD type.",
           "examples": [
@@ -5966,7 +5966,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/ModelPermissions",
+          "$id": "https://mokeql.example/jsonschemas/metadata/ModelPermissions",
           "title": "ModelPermissions",
           "description": "Definition of permissions for an OpenDD model.",
           "examples": [
@@ -6192,7 +6192,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/CommandPermissions",
+          "$id": "https://mokeql.example/jsonschemas/metadata/CommandPermissions",
           "title": "CommandPermissions",
           "description": "Definition of permissions for an OpenDD command.",
           "examples": [
@@ -6323,7 +6323,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/LifecyclePluginHook",
+          "$id": "https://mokeql.example/jsonschemas/metadata/LifecyclePluginHook",
           "title": "LifecyclePluginHook",
           "description": "Definition of a lifecycle plugin hook.",
           "examples": [
@@ -6385,7 +6385,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/View",
+          "$id": "https://mokeql.example/jsonschemas/metadata/View",
           "title": "View",
           "description": "Definition of a SQL view that can be created in the data layer",
           "examples": [
@@ -6429,7 +6429,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/ViewPermissions",
+          "$id": "https://mokeql.example/jsonschemas/metadata/ViewPermissions",
           "title": "ViewPermissions",
           "description": "Definition of permissions for an OpenDD view.",
           "oneOf": [
@@ -6464,7 +6464,7 @@
       ]
     },
     "OpenDdSupergraph": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSupergraph",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdSupergraph",
       "title": "OpenDdSupergraph",
       "description": "A collection of objects that apply to the entire supergraph.",
       "type": "object",
@@ -6480,11 +6480,11 @@
       "additionalProperties": false
     },
     "OpenDdSupergraphObject": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSupergraphObject",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdSupergraphObject",
       "title": "OpenDdSupergraphObject",
       "oneOf": [
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/GraphqlConfig",
+          "$id": "https://mokeql.example/jsonschemas/metadata/GraphqlConfig",
           "title": "GraphqlConfig",
           "description": "GraphqlConfig object tells us two things:\n\n1. How the Graphql schema should look like for the features (`where`, `order_by` etc) Hasura provides 2. What features should be enabled/disabled across the subgraphs",
           "oneOf": [
@@ -6517,7 +6517,7 @@
           ]
         },
         {
-          "$id": "https://hasura.io/jsonschemas/metadata/SqlSchemaAlias",
+          "$id": "https://mokeql.example/jsonschemas/metadata/SqlSchemaAlias",
           "title": "SqlSchemaAlias",
           "description": "Configuration for mapping a subgraph to a specific SQL catalog and schema. By default, models in a subgraph are exposed in the SQL interface as `default.<subgraph_name>.<model_name>`. A `SqlSchemaAlias` overrides this so that the models appear under a different catalog and/or schema name.",
           "examples": [
@@ -6563,13 +6563,13 @@
       ]
     },
     "OperatorName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OperatorName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OperatorName",
       "title": "OperatorName",
       "description": "The name of an operator",
       "type": "string"
     },
     "OrderByDirection": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByDirection",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByDirection",
       "title": "OrderByDirection",
       "description": "Sort direction.",
       "oneOf": [
@@ -6590,7 +6590,7 @@
       ]
     },
     "OrderByDirection2": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByDirection2",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByDirection2",
       "title": "OrderByDirection",
       "type": "string",
       "enum": [
@@ -6599,7 +6599,7 @@
       ]
     },
     "OrderByDirectionValues": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByDirectionValues",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByDirectionValues",
       "title": "OrderByDirectionValues",
       "description": "The names of the direction parameters.",
       "type": "object",
@@ -6628,7 +6628,7 @@
       "additionalProperties": false
     },
     "OrderByEnumTypeName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByEnumTypeName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByEnumTypeName",
       "title": "OrderByEnumTypeName",
       "description": "Type name for a sort directions enum, with the given set of possible directions.",
       "type": "object",
@@ -6650,7 +6650,7 @@
       "additionalProperties": false
     },
     "OrderByExpressionGraphQlConfiguration": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionGraphQlConfiguration",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionGraphQlConfiguration",
       "title": "OrderByExpressionGraphQlConfiguration",
       "description": "GraphQL configuration settings for a type representing an order by expression on an OpenDD type.",
       "type": "object",
@@ -6665,14 +6665,14 @@
       "additionalProperties": false
     },
     "OrderByExpressionName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionName",
       "title": "OrderByExpressionName",
       "description": "The name of an order by expression.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "OrderByExpressionObjectOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionObjectOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionObjectOperand",
       "title": "OrderByExpressionObjectOperand",
       "description": "Definition of an type representing an order by expression on an OpenDD object type.",
       "type": "object",
@@ -6708,7 +6708,7 @@
       "additionalProperties": false
     },
     "OrderByExpressionOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionOperand",
       "title": "OrderByExpressionOperand",
       "description": "Configuration for object or scalar order by expression",
       "oneOf": [
@@ -6743,7 +6743,7 @@
       ]
     },
     "OrderByExpressionOrderableField": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionOrderableField",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionOrderableField",
       "title": "OrderByExpressionOrderableField",
       "description": "Definition of a field in a type representing an order by expression on an OpenDD type.",
       "type": "object",
@@ -6767,7 +6767,7 @@
       "additionalProperties": false
     },
     "OrderByExpressionOrderableRelationship": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionOrderableRelationship",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionOrderableRelationship",
       "title": "OrderByExpressionOrderableRelationship",
       "description": "Definition of a relationship in a type representing an order by expression on an OpenDD type.",
       "type": "object",
@@ -6798,7 +6798,7 @@
       "additionalProperties": false
     },
     "OrderByExpressionScalarOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionScalarOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionScalarOperand",
       "title": "OrderByExpressionScalarOperand",
       "description": "Definition of a type representing an order by expression on an OpenDD scalar type.",
       "type": "object",
@@ -6827,7 +6827,7 @@
       "additionalProperties": false
     },
     "OrderByExpressionV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByExpressionV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByExpressionV1",
       "title": "OrderByExpressionV1",
       "description": "Definition of a type representing an order by expression on an OpenDD type.",
       "type": "object",
@@ -6874,7 +6874,7 @@
       "additionalProperties": false
     },
     "OrderByInputGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderByInputGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderByInputGraphqlConfig",
       "title": "OrderByInputGraphqlConfig",
       "description": "Configuration for the sort operation.",
       "type": "object",
@@ -6910,7 +6910,7 @@
       "additionalProperties": false
     },
     "OrderableField": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OrderableField",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OrderableField",
       "title": "OrderableField",
       "description": "A field that can be used to order the objects in a model.",
       "type": "object",
@@ -6929,7 +6929,7 @@
       "additionalProperties": false
     },
     "PreRouteRequestConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/PreRouteRequestConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/PreRouteRequestConfig",
       "title": "PreRouteRequestConfig",
       "description": "Configuration for the raw request body for the pre-route plugin hook HTTP requests.",
       "type": "object",
@@ -6982,7 +6982,7 @@
       "additionalProperties": false
     },
     "PresetArgument": {
-      "$id": "https://hasura.io/jsonschemas/metadata/PresetArgument",
+      "$id": "https://mokeql.example/jsonschemas/metadata/PresetArgument",
       "title": "PresetArgument",
       "description": "A preset value for an argument that applies when the condition evaluates to `true`",
       "type": "object",
@@ -7011,13 +7011,13 @@
       "additionalProperties": false
     },
     "ProcedureName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ProcedureName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ProcedureName",
       "title": "ProcedureName",
       "description": "The name of a procedure backing the command.",
       "type": "string"
     },
     "QueryGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/QueryGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/QueryGraphqlConfig",
       "title": "QueryGraphqlConfig",
       "description": "Configuration for the GraphQL schema of Hasura features for queries. `None` means disable the feature.",
       "type": "object",
@@ -7103,7 +7103,7 @@
       "additionalProperties": false
     },
     "RawRequestConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RawRequestConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RawRequestConfig",
       "title": "RawRequestConfig",
       "description": "Configuration for the raw request.",
       "type": "object",
@@ -7134,7 +7134,7 @@
       "additionalProperties": false
     },
     "ReadWriteUrls": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ReadWriteUrls",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ReadWriteUrls",
       "title": "ReadWriteUrls",
       "description": "A pair of URLs to access a data connector, one for reading and one for writing.",
       "type": "object",
@@ -7153,21 +7153,21 @@
       "additionalProperties": false
     },
     "RelationalDeletePermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationalDeletePermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationalDeletePermission",
       "title": "RelationalDeletePermission",
       "description": "Defines the permissions for relational delete operations on a model for a role. If null, the role is not allowed to perform relational deletes on this model. This is only applicable for data connectors that support relational operations.",
       "type": "object",
       "additionalProperties": false
     },
     "RelationalInsertPermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationalInsertPermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationalInsertPermission",
       "title": "RelationalInsertPermission",
       "description": "Defines the permissions for relational insert operations on a model for a role. If null, the role is not allowed to perform relational inserts on this model. This is only applicable for data connectors that support relational operations.",
       "type": "object",
       "additionalProperties": false
     },
     "RelationalOperation": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationalOperation",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationalOperation",
       "title": "RelationalOperation",
       "description": "An operation on a model",
       "type": "string",
@@ -7178,14 +7178,14 @@
       ]
     },
     "RelationalUpdatePermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationalUpdatePermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationalUpdatePermission",
       "title": "RelationalUpdatePermission",
       "description": "Defines the permissions for relational update operations on a model for a role. If null, the role is not allowed to perform relational updates on this model. This is only applicable for data connectors that support relational operations.",
       "type": "object",
       "additionalProperties": false
     },
     "RelationshipGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipGraphQlDefinition",
       "title": "RelationshipGraphQlDefinition",
       "description": "The definition of how a relationship appears in the GraphQL API",
       "type": "object",
@@ -7205,7 +7205,7 @@
       "additionalProperties": false
     },
     "RelationshipMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipMapping",
       "title": "RelationshipMapping",
       "description": "Definition of a how a particular field in the source maps to a target field or argument.",
       "examples": [
@@ -7252,7 +7252,7 @@
       "additionalProperties": false
     },
     "RelationshipMappingSource": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipMappingSource",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipMappingSource",
       "title": "RelationshipMappingSource",
       "description": "The source configuration for a relationship mapping.",
       "oneOf": [
@@ -7288,7 +7288,7 @@
       ]
     },
     "RelationshipMappingTarget": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipMappingTarget",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipMappingTarget",
       "title": "RelationshipMappingTarget",
       "description": "The target configuration for a relationship mapping.",
       "oneOf": [
@@ -7324,14 +7324,14 @@
       ]
     },
     "RelationshipName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipName",
       "title": "RelationshipName",
       "description": "The name of the GraphQL relationship field.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "RelationshipPredicate": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipPredicate",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipPredicate",
       "title": "RelationshipPredicate",
       "description": "Relationship predicate filters objects of a source model based on a predicate on the related model.",
       "type": "object",
@@ -7362,7 +7362,7 @@
       "additionalProperties": false
     },
     "RelationshipTarget": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipTarget",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipTarget",
       "title": "RelationshipTarget",
       "description": "The target for a relationship.",
       "examples": [
@@ -7402,7 +7402,7 @@
       ]
     },
     "RelationshipType": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipType",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipType",
       "title": "RelationshipType",
       "description": "Type of the relationship.",
       "oneOf": [
@@ -7423,7 +7423,7 @@
       ]
     },
     "RelationshipV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/RelationshipV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/RelationshipV1",
       "title": "RelationshipV1",
       "description": "Definition of a relationship on an OpenDD type which allows it to be extended with related models or commands.",
       "type": "object",
@@ -7498,7 +7498,7 @@
       "additionalProperties": false
     },
     "ResponseHeaders": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ResponseHeaders",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ResponseHeaders",
       "title": "ResponseHeaders",
       "description": "Configuration of what HTTP response headers should be forwarded from a data connector to the client in HTTP response.",
       "type": "object",
@@ -7535,12 +7535,12 @@
       "additionalProperties": false
     },
     "Role": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Role",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Role",
       "title": "Role",
       "type": "string"
     },
     "ScalarAggregateOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ScalarAggregateOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ScalarAggregateOperand",
       "title": "ScalarAggregateOperand",
       "description": "Definition of an aggregate over a scalar-typed operand",
       "type": "object",
@@ -7576,7 +7576,7 @@
       "additionalProperties": false
     },
     "ScalarTypeGraphQLConfiguration": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ScalarTypeGraphQLConfiguration",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ScalarTypeGraphQLConfiguration",
       "title": "ScalarTypeGraphQLConfiguration",
       "description": "GraphQL configuration of an Open DD scalar type",
       "type": "object",
@@ -7596,7 +7596,7 @@
       "additionalProperties": false
     },
     "ScalarTypeV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ScalarTypeV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ScalarTypeV1",
       "title": "ScalarTypeV1",
       "description": "Definition of a user-defined scalar type that that has opaque semantics.",
       "type": "object",
@@ -7634,7 +7634,7 @@
       "additionalProperties": false
     },
     "SelectManyGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SelectManyGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SelectManyGraphQlDefinition",
       "title": "SelectManyGraphQlDefinition",
       "description": "The definition of the GraphQL API for selecting rows from a model.",
       "type": "object",
@@ -7683,7 +7683,7 @@
       "additionalProperties": false
     },
     "SelectPermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SelectPermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SelectPermission",
       "title": "SelectPermission",
       "description": "Defines the permissions for selecting a model for a role.",
       "type": "object",
@@ -7716,7 +7716,7 @@
       "additionalProperties": false
     },
     "SelectUniqueGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SelectUniqueGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SelectUniqueGraphQlDefinition",
       "title": "SelectUniqueGraphQlDefinition",
       "description": "The definition of the GraphQL API for selecting a unique row/object from a model.",
       "type": "object",
@@ -7773,13 +7773,13 @@
       "additionalProperties": false
     },
     "SqlCatalogName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SqlCatalogName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SqlCatalogName",
       "title": "SqlCatalogName",
       "description": "The name of a SQL catalog.",
       "type": "string"
     },
     "SqlSchemaAliasV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SqlSchemaAliasV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SqlSchemaAliasV1",
       "title": "SqlSchemaAliasV1",
       "description": "Maps all models and views in a subgraph to a given SQL catalog and schema.\n\nFor example, with `catalog: \"shelf\"` and `schema: \"default\"`, a model named `Foo` in the mapped subgraph would be queryable as `shelf.default.Foo` as well as `default.<subgraph>.Foo`.",
       "type": "object",
@@ -7814,13 +7814,13 @@
       "additionalProperties": false
     },
     "SqlSchemaName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SqlSchemaName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SqlSchemaName",
       "title": "SqlSchemaName",
       "description": "The name of a SQL schema.",
       "type": "string"
     },
     "SubscriptionGraphQlDefinition": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SubscriptionGraphQlDefinition",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SubscriptionGraphQlDefinition",
       "title": "SubscriptionGraphQlDefinition",
       "description": "The definition of the GraphQL API for enabling subscription on query root fields.",
       "type": "object",
@@ -7865,7 +7865,7 @@
       "additionalProperties": false
     },
     "SubscriptionGraphqlConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SubscriptionGraphqlConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SubscriptionGraphqlConfig",
       "title": "SubscriptionGraphqlConfig",
       "description": "Configuration for the GraphQL schema of Hasura features for subscriptions.",
       "type": "object",
@@ -7885,7 +7885,7 @@
       "additionalProperties": false
     },
     "TypeAuthorizationRule": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypeAuthorizationRule",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypeAuthorizationRule",
       "title": "TypeAuthorizationRule",
       "description": "A rule that determines which fields of a type are available to a user",
       "oneOf": [
@@ -7928,7 +7928,7 @@
       ]
     },
     "TypeInputPermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypeInputPermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypeInputPermission",
       "title": "TypeInputPermission",
       "description": "Permissions for a type for a particular role when used in an input context.",
       "type": "object",
@@ -7945,7 +7945,7 @@
       "additionalProperties": false
     },
     "TypeName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypeName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypeName",
       "title": "TypeName",
       "anyOf": [
         {
@@ -7957,7 +7957,7 @@
       ]
     },
     "TypeOutputPermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypeOutputPermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypeOutputPermission",
       "title": "TypeOutputPermission",
       "description": "Permissions for a type for a particular role when used in an output context.",
       "type": "object",
@@ -7977,7 +7977,7 @@
       "additionalProperties": false
     },
     "TypePermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypePermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypePermission",
       "title": "TypePermission",
       "description": "Defines permissions for a particular role for a type.",
       "examples": [
@@ -8040,7 +8040,7 @@
       "additionalProperties": false
     },
     "TypePermissionOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypePermissionOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypePermissionOperand",
       "title": "TypePermissionOperand",
       "description": "Configuration for type permissions",
       "oneOf": [
@@ -8081,7 +8081,7 @@
       ]
     },
     "TypePermissionsV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypePermissionsV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypePermissionsV1",
       "title": "TypePermissionsV1",
       "description": "Definition of permissions for an OpenDD type.",
       "type": "object",
@@ -8109,7 +8109,7 @@
       "additionalProperties": false
     },
     "TypePermissionsV2": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypePermissionsV2",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypePermissionsV2",
       "title": "TypePermissionsV1",
       "description": "Definition of permissions for an OpenDD type.",
       "type": "object",
@@ -8138,13 +8138,13 @@
       "additionalProperties": false
     },
     "TypeReference": {
-      "$id": "https://hasura.io/jsonschemas/metadata/TypeReference",
+      "$id": "https://mokeql.example/jsonschemas/metadata/TypeReference",
       "title": "TypeReference",
       "description": "A reference to an Open DD type including nullable values and arrays.\nSuffix '!' to indicate a non-nullable reference, and wrap in '[]' to indicate an array.\nEg: '[String!]!' is a non-nullable array of non-nullable strings.",
       "type": "string"
     },
     "ValueExpression": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ValueExpression",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ValueExpression",
       "title": "ValueExpression",
       "description": "An expression which evaluates to a value that can be used in permissions and various presets.",
       "oneOf": [
@@ -8188,7 +8188,7 @@
       ]
     },
     "ValueExpressionOrPredicate": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ValueExpressionOrPredicate",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ValueExpressionOrPredicate",
       "title": "ValueExpressionOrPredicate",
       "description": "An expression which evaluates to a value that can be used in permissions and various presets.",
       "oneOf": [
@@ -8245,7 +8245,7 @@
       ]
     },
     "VersionedSchemaAndCapabilities": {
-      "$id": "https://hasura.io/jsonschemas/metadata/VersionedSchemaAndCapabilities",
+      "$id": "https://mokeql.example/jsonschemas/metadata/VersionedSchemaAndCapabilities",
       "title": "VersionedSchemaAndCapabilities",
       "description": "Versioned schema and capabilities for a data connector.",
       "oneOf": [
@@ -8302,7 +8302,7 @@
       ]
     },
     "ViewAuthorizationRule": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ViewAuthorizationRule",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ViewAuthorizationRule",
       "title": "ViewAuthorizationRule",
       "description": "A rule that determines whether a view is accessible to a user",
       "oneOf": [
@@ -8333,14 +8333,14 @@
       ]
     },
     "ViewName": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ViewName",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ViewName",
       "title": "ViewName",
       "description": "The name of a SQL view.",
       "type": "string",
       "pattern": "^[_a-zA-Z][_a-zA-Z0-9]*$"
     },
     "ViewPermission": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ViewPermission",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ViewPermission",
       "title": "ViewPermission",
       "description": "Defines the permissions for a view for a role.",
       "type": "object",
@@ -8365,7 +8365,7 @@
       "additionalProperties": false
     },
     "ViewPermissionOperand": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ViewPermissionOperand",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ViewPermissionOperand",
       "title": "ViewPermissionOperand",
       "description": "Configuration for view permissions",
       "oneOf": [
@@ -8406,7 +8406,7 @@
       ]
     },
     "ViewPermissionsV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ViewPermissionsV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ViewPermissionsV1",
       "title": "ViewPermissionsV1",
       "description": "Definition of permissions for an OpenDD view.",
       "type": "object",
@@ -8435,7 +8435,7 @@
       "additionalProperties": false
     },
     "ViewV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/ViewV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/ViewV1",
       "title": "ViewV1",
       "description": "Definition of a SQL view that can be created in the data layer",
       "type": "object",

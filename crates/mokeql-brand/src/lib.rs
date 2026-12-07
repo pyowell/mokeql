@@ -16,6 +16,11 @@
 //! One constant is not a MokeQL name: `UPSTREAM_NAME_PREFIX`, upstream's
 //! spelling of the prefix, kept here so that MokeQL can recognize it (#15) and
 //! the rest of the code never spells it.
+//!
+//! Names under MokeQL's domain (the default JWT claims namespace and the JSON
+//! Schema `$id` URLs, #17) are built from one `domain!` literal. No domain is
+//! chosen yet (#33): when one is, only that literal changes, and the generated
+//! JSON Schemas are regenerated.
 
 /// The product name, as users see it.
 pub const PRODUCT_NAME: &str = "MokeQL";
@@ -49,6 +54,33 @@ pub const NAME_PREFIX: &str = "x-mokeql-";
 /// the metadata build warns when permissions read a session variable with it
 /// (#15), and the metadata converter rewrites it to [`NAME_PREFIX`].
 pub const UPSTREAM_NAME_PREFIX: &str = "x-hasura-";
+
+/// MokeQL's domain, as a literal so `concat!` can build the constants below.
+macro_rules! domain {
+    () => {
+        "mokeql.example" // PLACEHOLDER: domain not chosen, see #33
+    };
+}
+
+/// The key of the JWT claim object holding the role claims in the example
+/// JWT auth config (`claimsConfig.namespace.location`), and in the tests'
+/// tokens. A token that keeps its claims elsewhere needs that location set.
+pub const JWT_DEFAULT_NAMESPACE: &str = concat!("claims.jwt.", domain!());
+
+/// The base of the `$id` of every OpenDD metadata JSON Schema definition; the
+/// definition's name follows it.
+pub const SCHEMA_ID_BASE: &str = concat!("https://", domain!(), "/jsonschemas/metadata/");
+
+/// The `$id` of the OpenDD metadata JSON Schema definition named `name`:
+/// `SCHEMA_ID_BASE` followed by the name.
+pub fn schema_id(name: &str) -> String {
+    format!("{SCHEMA_ID_BASE}{name}")
+}
+
+/// The `$id` of the `EnvironmentValue` JSON Schema definition, which sits
+/// beside the metadata definitions rather than under `SCHEMA_ID_BASE`.
+pub const ENVIRONMENT_VALUE_SCHEMA_ID: &str =
+    concat!("https://", domain!(), "/jsonschemas/EnvironmentValue");
 
 #[cfg(test)]
 mod tests {
@@ -92,5 +124,29 @@ mod tests {
             assert_eq!(prefix, prefix.to_lowercase(), "{prefix}");
         }
         assert_ne!(NAME_PREFIX, UPSTREAM_NAME_PREFIX);
+    }
+
+    /// The domain names are built on the domain: the claims namespace is one
+    /// JSON pointer token (no `/` or `~` to escape), and the schema base
+    /// ends in `/` so a definition's name follows it.
+    #[test]
+    fn domain_names_are_built_on_the_domain() {
+        const DOMAIN: &str = domain!();
+        assert_eq!(DOMAIN, DOMAIN.to_lowercase());
+        assert!(!DOMAIN.contains(['/', '~', ' ']), "{DOMAIN}");
+
+        assert_eq!(JWT_DEFAULT_NAMESPACE, format!("claims.jwt.{DOMAIN}"));
+        assert_eq!(
+            SCHEMA_ID_BASE,
+            format!("https://{DOMAIN}/jsonschemas/metadata/")
+        );
+        assert_eq!(
+            ENVIRONMENT_VALUE_SCHEMA_ID,
+            format!("https://{DOMAIN}/jsonschemas/EnvironmentValue")
+        );
+        assert_eq!(
+            schema_id("Model"),
+            format!("https://{DOMAIN}/jsonschemas/metadata/Model")
+        );
     }
 }

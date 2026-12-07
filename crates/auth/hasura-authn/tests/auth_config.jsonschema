@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://hasura.io/jsonschemas/metadata/AuthConfig",
+  "$id": "https://mokeql.example/jsonschemas/metadata/AuthConfig",
   "title": "AuthConfig",
   "description": "Definition of the authentication configuration used by the API server.",
   "oneOf": [
@@ -89,7 +89,7 @@
   ],
   "definitions": {
     "AuthConfigV1": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthConfigV1",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthConfigV1",
       "title": "AuthConfigV1",
       "description": "Definition of the authentication configuration v1, used by the API server.",
       "type": "object",
@@ -114,12 +114,12 @@
       "additionalProperties": false
     },
     "Role": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Role",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Role",
       "title": "Role",
       "type": "string"
     },
     "AuthModeConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthModeConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthModeConfig",
       "title": "AuthModeConfig",
       "description": "The configuration for the authentication mode to use - webhook, JWT or NoAuth.",
       "oneOf": [
@@ -162,7 +162,7 @@
       ]
     },
     "AuthHookConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthHookConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthHookConfig",
       "title": "AuthHookConfig",
       "description": "The configuration of the authentication webhook.",
       "examples": [
@@ -194,7 +194,7 @@
       "additionalProperties": false
     },
     "AuthHookMethod": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthHookMethod",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthHookMethod",
       "title": "AuthHookMethod",
       "type": "string",
       "enum": [
@@ -203,7 +203,7 @@
       ]
     },
     "JWTConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTConfig",
       "title": "JWTConfig",
       "description": "JWT config according to which the incoming JWT will be verified and decoded to extract the session variable claims.",
       "examples": [
@@ -214,7 +214,7 @@
           "claimsConfig": {
             "namespace": {
               "claimsFormat": "Json",
-              "location": "/claims.jwt.hasura.io"
+              "location": "/claims.jwt.mokeql.example"
             }
           },
           "tokenLocation": {
@@ -292,7 +292,7 @@
       "additionalProperties": false
     },
     "JWTClaimsConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsConfig",
       "title": "JWTClaimsConfig",
       "description": "Config to describe how/where the engine should look for the claims within the decoded token.",
       "oneOf": [
@@ -323,7 +323,7 @@
       ]
     },
     "JWTClaimsMap": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsMap",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMap",
       "title": "JWTClaimsMap",
       "description": "Can be used when Hasura claims are not all present in the single object, but individual claims are provided a JSON pointer within the decoded JWT and optionally a default value.",
       "type": "object",
@@ -354,7 +354,7 @@
       }
     },
     "JWTClaimsMappingEntry_for_Role": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsMappingEntry_for_Role",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingEntry_for_Role",
       "title": "JWTClaimsMappingEntry",
       "oneOf": [
         {
@@ -386,13 +386,13 @@
       ]
     },
     "OpenDdSessionVariable": {
-      "$id": "https://hasura.io/jsonschemas/metadata/OpenDdSessionVariable",
+      "$id": "https://mokeql.example/jsonschemas/metadata/OpenDdSessionVariable",
       "title": "OpenDdSessionVariable",
       "description": "Used to represent the name of a session variable, like \"x-mokeql-role\".",
       "type": "string"
     },
     "JWTClaimsMappingPathEntry_for_Role": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_Role",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_Role",
       "title": "JWTClaimsMappingPathEntry",
       "description": "Entry to lookup the Hasura claims at the specified JSON Pointer",
       "type": "object",
@@ -420,7 +420,7 @@
       "additionalProperties": false
     },
     "JWTClaimsMappingEntry_for_Array_of_Role": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsMappingEntry_for_Array_of_Role",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingEntry_for_Array_of_Role",
       "title": "JWTClaimsMappingEntry",
       "oneOf": [
         {
@@ -455,7 +455,7 @@
       ]
     },
     "JWTClaimsMappingPathEntry_for_Array_of_Role": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_Array_of_Role",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_Array_of_Role",
       "title": "JWTClaimsMappingPathEntry",
       "description": "Entry to lookup the Hasura claims at the specified JSON Pointer",
       "type": "object",
@@ -482,7 +482,7 @@
       "additionalProperties": false
     },
     "JWTClaimsMappingEntry_for_SessionVariableValue": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsMappingEntry_for_SessionVariableValue",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingEntry_for_SessionVariableValue",
       "title": "JWTClaimsMappingEntry",
       "oneOf": [
         {
@@ -517,7 +517,7 @@
       "description": "JSON value of a session variable"
     },
     "JWTClaimsMappingPathEntry_for_SessionVariableValue": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_SessionVariableValue",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsMappingPathEntry_for_SessionVariableValue",
       "title": "JWTClaimsMappingPathEntry",
       "description": "Entry to lookup the Hasura claims at the specified JSON Pointer",
       "type": "object",
@@ -545,7 +545,7 @@
       "additionalProperties": false
     },
     "JWTClaimsNamespace": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsNamespace",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsNamespace",
       "title": "JWTClaimsNamespace",
       "description": "Used when all of the Hasura claims are present in a single object within the decoded JWT.",
       "type": "object",
@@ -571,7 +571,7 @@
       "additionalProperties": false
     },
     "JWTClaimsFormat": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTClaimsFormat",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTClaimsFormat",
       "title": "JWTClaimsFormat",
       "oneOf": [
         {
@@ -591,7 +591,7 @@
       ]
     },
     "JWTTokenLocation": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTTokenLocation",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTTokenLocation",
       "title": "JWTTokenLocation",
       "description": "Source of the Authorization token",
       "oneOf": [
@@ -657,7 +657,7 @@
       ]
     },
     "JWTKey": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTKey",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTKey",
       "title": "JWTKey",
       "description": "JWT key configuration according to which the incoming JWT will be decoded.",
       "oneOf": [
@@ -691,7 +691,7 @@
       ]
     },
     "JWTKeyConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/JWTKeyConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTKeyConfig",
       "title": "JWTKeyConfig",
       "description": "JWT Secret config according to which the incoming JWT will be decoded.",
       "type": "object",
@@ -720,7 +720,7 @@
       "additionalProperties": false
     },
     "Algorithm": {
-      "$id": "https://hasura.io/jsonschemas/metadata/Algorithm",
+      "$id": "https://mokeql.example/jsonschemas/metadata/Algorithm",
       "title": "JWTAlgorithm",
       "description": "The algorithm used to decode the JWT.",
       "oneOf": [
@@ -811,7 +811,7 @@
       ]
     },
     "EnvironmentValue": {
-      "$id": "https://hasura.io/jsonschemas/EnvironmentValue",
+      "$id": "https://mokeql.example/jsonschemas/EnvironmentValue",
       "title": "EnvironmentValue",
       "description": "Either a literal string or a reference to a Hasura secret",
       "oneOf": [
@@ -842,7 +842,7 @@
       ]
     },
     "NoAuthConfig": {
-      "$id": "https://hasura.io/jsonschemas/metadata/NoAuthConfig",
+      "$id": "https://mokeql.example/jsonschemas/metadata/NoAuthConfig",
       "title": "NoAuthConfig",
       "description": "Configuration used when running engine without authentication",
       "examples": [
@@ -879,7 +879,7 @@
       "additionalProperties": false
     },
     "AuthConfigV2": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthConfigV2",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthConfigV2",
       "title": "AuthConfigV2",
       "description": "Definition of the authentication configuration v2, used by the API server.",
       "type": "object",
@@ -894,7 +894,7 @@
       "additionalProperties": false
     },
     "AuthConfigV3": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthConfigV3",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthConfigV3",
       "title": "AuthConfigV3",
       "description": "Definition of the authentication configuration v3, used by the API server.",
       "type": "object",
@@ -909,7 +909,7 @@
       "additionalProperties": false
     },
     "AuthModeConfigV3": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthModeConfigV3",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthModeConfigV3",
       "title": "AuthModeConfigV3",
       "description": "The configuration for the authentication mode to use - webhook, JWT or NoAuth.",
       "oneOf": [
@@ -952,7 +952,7 @@
       ]
     },
     "AuthHookConfigV3": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthHookConfigV3",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthHookConfigV3",
       "title": "AuthHookConfigV3",
       "description": "The configuration of the authentication webhook.",
       "examples": [
@@ -1093,7 +1093,7 @@
       ]
     },
     "AuthHookConfigV3GETHeaders": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthHookConfigV3GETHeaders",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthHookConfigV3GETHeaders",
       "title": "AuthHookConfigV3GETHeaders",
       "description": "The configuration for the headers to be sent to the GET auth hook.",
       "examples": [
@@ -1125,7 +1125,7 @@
       "additionalProperties": false
     },
     "AuthHookConfigV3Headers": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthHookConfigV3Headers",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthHookConfigV3Headers",
       "title": "AuthHookConfigV3Headers",
       "description": "The configuration for the headers to be sent to the auth hook.",
       "examples": [
@@ -1162,7 +1162,7 @@
       "additionalProperties": false
     },
     "AllOrList_for_String": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AllOrList_for_String",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AllOrList_for_String",
       "title": "AllOrList",
       "description": "A list of items or a wildcard.",
       "examples": [
@@ -1181,7 +1181,7 @@
       ]
     },
     "All": {
-      "$id": "https://hasura.io/jsonschemas/metadata/All",
+      "$id": "https://mokeql.example/jsonschemas/metadata/All",
       "title": "All",
       "description": "Wildcard: match all items",
       "type": "string",
@@ -1190,7 +1190,7 @@
       ]
     },
     "AuthHookConfigV3POSTHeaders": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthHookConfigV3POSTHeaders",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthHookConfigV3POSTHeaders",
       "title": "AuthHookConfigV3POSTHeaders",
       "description": "The configuration for the headers and body to be sent to the POST auth hook.",
       "examples": [
@@ -1241,7 +1241,7 @@
       "additionalProperties": false
     },
     "AuthHookConfigV3Body": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthHookConfigV3Body",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthHookConfigV3Body",
       "title": "AuthHookConfigV3Body",
       "description": "The configuration for the body to be sent to the POST auth hook.",
       "examples": [
@@ -1272,7 +1272,7 @@
       "additionalProperties": false
     },
     "AuthConfigV4": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AuthConfigV4",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AuthConfigV4",
       "title": "AuthConfigV4",
       "description": "Definition of the authentication configuration v4, used by the API server.",
       "type": "object",
@@ -1306,7 +1306,7 @@
       "additionalProperties": false
     },
     "AlternativeMode": {
-      "$id": "https://hasura.io/jsonschemas/metadata/AlternativeMode",
+      "$id": "https://mokeql.example/jsonschemas/metadata/AlternativeMode",
       "title": "AlternativeMode",
       "description": "Alternative Authentication Modes",
       "type": "object",
@@ -1325,7 +1325,7 @@
       "additionalProperties": false
     },
     "SessionVariableToTraceAttributeMapping": {
-      "$id": "https://hasura.io/jsonschemas/metadata/SessionVariableToTraceAttributeMapping",
+      "$id": "https://mokeql.example/jsonschemas/metadata/SessionVariableToTraceAttributeMapping",
       "title": "SessionVariableToTraceAttributeMapping",
       "description": "Mapping of a session variable to a trace attribute. The session variable value from the authenticated identity will be propagated as a trace attribute to downstream services.",
       "type": "object",

@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand
 use std::collections::BTreeSet;
 
 use chrono::NaiveDate;
@@ -80,10 +81,7 @@ impl schemars::JsonSchema for CompatibilityDate {
 
         schemars::schema::SchemaObject {
             metadata: Some(Box::new(schemars::schema::Metadata {
-                id: Some(format!(
-                    "https://hasura.io/jsonschemas/metadata/{}",
-                    Self::schema_name()
-                )),
+                id: Some(mokeql_brand::schema_id(&Self::schema_name())),
                 title: Some(Self::schema_name()),
                 description: Some("Any backwards incompatible changes made to Hasura DDN after this date won't impact the metadata".to_owned()),
                 ..Default::default()

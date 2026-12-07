@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: JSON Schema $id URLs use the base from mokeql-brand
 use core::fmt;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -316,10 +317,7 @@ impl JsonSchema for OpenDdFlags {
 
         schema::Schema::Object(schema::SchemaObject {
             metadata: Some(Box::new(schema::Metadata {
-                id: Some(format!(
-                    "https://hasura.io/jsonschemas/metadata/{}",
-                    Self::schema_name()
-                )),
+                id: Some(mokeql_brand::schema_id(&Self::schema_name())),
                 title: Some(Self::schema_name()),
                 description: Some("Flags to configure the OpenDD metadata build.".to_owned()),
                 ..Default::default()
