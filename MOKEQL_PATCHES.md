@@ -23,13 +23,13 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims |
 | `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims |
 | `crates/auth/hasura-authn-noauth/src/lib.rs` | the example noAuth config sets an x-mokeql-* session variable |
-| `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role |
+| `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql |
 | `crates/auth/hasura-authn/Cargo.toml` | depends on mokeql-brand for the default JWT claims namespace |
-| `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-* |
+| `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql |
 | `crates/compatibility/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand; the schema description names the MokeQL engine, from mokeql-brand |
 | `crates/compatibility/src/config.rs` | schema descriptions name the MokeQL engine |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand |
 | `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand |
 | `crates/engine/src/cors.rs` | exposes Server-Timing to cross-origin clients |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |

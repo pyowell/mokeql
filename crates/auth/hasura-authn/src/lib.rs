@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*
+// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql
 use std::{fmt::Display, str::FromStr};
 
 use all_or_list::AllOrList;
@@ -107,7 +107,7 @@ impl AuthConfigV4 {
                                 "headers": {
                                     "forward": ["Authorization"],
                                     "additional": {
-                                        "user-agent": "hasura-ddn"
+                                        "user-agent": "mokeql"
                                     }
                                 }
                             }
@@ -172,7 +172,7 @@ impl AuthConfigV3 {
                                 "headers": {
                                     "forward": ["Authorization"],
                                     "additional": {
-                                        "user-agent": "hasura-ddn"
+                                        "user-agent": "mokeql"
                                     }
                                 }
                             }
