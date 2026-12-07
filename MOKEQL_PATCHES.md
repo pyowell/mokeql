@@ -22,9 +22,10 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names |
 | `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace |
 | `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand |
+| `crates/auth/hasura-authn-noauth/src/lib.rs` | the example noAuth config sets an x-mokeql-* session variable |
 | `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role |
 | `crates/auth/hasura-authn/Cargo.toml` | depends on mokeql-brand for the default JWT claims namespace |
-| `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand |
+| `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-* |
 | `crates/compatibility/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql |
@@ -48,7 +49,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/open-dds/Cargo.toml` | depends on mokeql-brand for the role session variable name |
 | `crates/open-dds/src/flags.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/open-dds/src/lib.rs` | JSON Schema $id URLs from mokeql-brand, and a test that the metadata schema names no other |
-| `crates/open-dds/src/permissions.rs` | JSON Schema $id URLs use the base from mokeql-brand |
+| `crates/open-dds/src/permissions.rs` | JSON Schema $id URLs use the base from mokeql-brand, and the examples use x-mokeql-* session variables |
 | `crates/open-dds/src/session_variables.rs` | the role session variable is x-mokeql-role, from mokeql-brand |
 | `crates/open-dds/src/traits.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/utils/opendds-derive/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
@@ -58,11 +59,13 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build; cooks the engine binary under its name, mokeql |
 | `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |
 | `docker-compose.yaml` | builds the NDC v0.1 custom connector from this repository instead of pulling an image; says the engine service runs the mokeql binary |
+| `docs/roles-and-annotations.md` | x-mokeql-* session variables, and links to this repository instead of the old upstream one |
 | `flake.nix` | builds, packages and runs the engine binary as mokeql (crate engine) |
 | `justfile` | drops services and compose files this repository lacks, so just test runs on boat, and builds every custom connector image here; runs the engine binary as mokeql |
 | `pre-ndc-request-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
 | `pre-ndc-response-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
 | `pre-parse-plugin-example.Dockerfile` | copies the xtask workspace crate into the build |
+| `rfcs/support-for-multiple-auth-configs.md` | the auth mode header and session variables use their x-mokeql-* names |
 
 ## Upstream files that cannot carry the notice
 
@@ -314,3 +317,16 @@ They may differ from upstream without a notice; the rule is `NO_NOTICE` in `xtas
 | `crates/metadata-resolve/tests/passing/type_permissions/v2/rules_based/resolved.snap` | Session variables read by permissions renamed to x-mokeql-* (#15), which the new metadata build warning asks for: a JSON fixture or generated test output, which cannot hold a comment. |
 | `crates/open-dds/metadata.jsonschema` | JSON Schema $id URLs moved to MokeQL's domain (#17): a generated test output, which cannot hold a comment. |
 | `crates/query-usage-analytics/query_usage_analytics.jsonschema` | JSON Schema $id URLs moved to MokeQL's domain (#17): a generated test output, which cannot hold a comment. |
+| `crates/open-dds/examples/reference.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
+| `static/auth/auth_config.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
+| `static/auth/auth_config_v4.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
+| `static/auth/noauth_config_v3.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
+| `static/metadata.json` | Example session variables renamed to x-mokeql-* (#22): example metadata or auth config in JSON, which cannot hold a comment. |
+
+## Upstream files moved
+
+They live at a new path; the rule is `MOVED` in `xtask/src/patches.rs`. A moved file that differs from upstream's carries the notice too, and is listed above.
+
+| Upstream path | Path in MokeQL | Why it moved |
+|---|---|---|
+| `changelog.md` | `UPSTREAM-CHANGELOG.md` | Upstream's changelog, kept unchanged as history under a name that says whose it is (docs/spec/08-rebranding.md, phase A, docs and examples; #22). |

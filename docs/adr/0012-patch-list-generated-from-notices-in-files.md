@@ -48,3 +48,4 @@ One comment line within a file's first 10 lines (after a `#!` line or front matt
 
 - [As built: `cargo xtask patches` and the first marked files](0012/as-built/4-xtask-patches.md)
 - [As built: `NO_NOTICE` rules in groups, a ticket's list in a module of its own](0012/as-built/14-no-notice-groups.md)
+- [As built: an upstream file the spec moves is listed in `MOVED`, not refused as a deletion](0012/as-built/22-moved-upstream-files.md)

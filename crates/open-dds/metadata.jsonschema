@@ -935,7 +935,7 @@
             {
               "argument": "user_id",
               "value": {
-                "session_variable": "x-hasura-user_id"
+                "session_variable": "x-mokeql-user_id"
               }
             }
           ]
@@ -3588,7 +3588,7 @@
                 "field": "author_id",
                 "operator": "_eq",
                 "value": {
-                  "sessionVariable": "x-hasura-user-id"
+                  "sessionVariable": "x-mokeql-user-id"
                 }
               }
             },
@@ -3771,7 +3771,7 @@
             "field": "author_id",
             "operator": "_eq",
             "value": {
-              "sessionVariable": "x-hasura-user-id"
+              "sessionVariable": "x-mokeql-user-id"
             }
           }
         },
@@ -3783,7 +3783,7 @@
                 "field": "id",
                 "operator": "_eq",
                 "value": {
-                  "sessionVariable": "x-hasura-user-id"
+                  "sessionVariable": "x-mokeql-user-id"
                 }
               }
             }
@@ -3796,7 +3796,7 @@
                 "field": "author_id",
                 "operator": "_eq",
                 "value": {
-                  "sessionVariable": "x-hasura-user-id"
+                  "sessionVariable": "x-mokeql-user-id"
                 }
               }
             },
@@ -3817,7 +3817,7 @@
               "field": "author_id",
               "operator": "_eq",
               "value": {
-                "sessionVariable": "x-hasura-user-id"
+                "sessionVariable": "x-mokeql-user-id"
               }
             }
           }
@@ -5864,7 +5864,7 @@
                         "condition": {
                           "contains": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": [
@@ -5891,7 +5891,7 @@
                         "condition": {
                           "contains": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": [
@@ -5990,7 +5990,7 @@
                           "field": "author_id",
                           "operator": "_eq",
                           "value": {
-                            "sessionVariable": "x-hasura-user-id"
+                            "sessionVariable": "x-mokeql-user-id"
                           }
                         }
                       }
@@ -6022,7 +6022,7 @@
                               "field": "id",
                               "operator": "_eq",
                               "value": {
-                                "sessionVariable": "x-hasura-user-id"
+                                "sessionVariable": "x-mokeql-user-id"
                               }
                             }
                           }
@@ -6045,7 +6045,7 @@
                         "condition": {
                           "contains": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": [
@@ -6062,7 +6062,7 @@
                         "condition": {
                           "equal": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": "user_with_preset_movie_id"
@@ -6091,7 +6091,7 @@
                         "condition": {
                           "contains": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": [
@@ -6108,7 +6108,7 @@
                         "condition": {
                           "equal": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": "object_relationship_user"
@@ -6225,7 +6225,7 @@
                         "condition": {
                           "contains": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": [
@@ -6241,7 +6241,7 @@
                         "condition": {
                           "equal": {
                             "left": {
-                              "sessionVariable": "x-hasura-role"
+                              "sessionVariable": "x-mokeql-role"
                             },
                             "right": {
                               "literal": "filter_user"
@@ -7994,7 +7994,7 @@
               {
                 "field": "author_id",
                 "value": {
-                  "sessionVariable": "x-hasura-user-id"
+                  "sessionVariable": "x-mokeql-user-id"
                 }
               }
             ]

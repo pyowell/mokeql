@@ -6,7 +6,8 @@
 //! (Notice lines in this file stay below its first lines, so the check never
 //! mistakes this file for a noticed upstream file.)
 //!
-//! Fixture paths: `src/lib.rs`, `README.md`, `Cargo.toml`, `Cargo.lock`.
+//! Fixture paths: `src/lib.rs`, `README.md`, `Cargo.toml`, `Cargo.lock`, and
+//! `changelog.md` for the moved-file rule.
 //!
 
 use std::fs;
@@ -141,7 +142,16 @@ fn assert_fails_with(output: &Output, needles: &[&str]) {
 /// `Cargo.lock` edited (it cannot carry one), a file of MokeQL's own, the
 /// recorded base and the generated patch list.
 fn main_built_on_upstream() -> Repo {
+    main_built_on_upstream_with(&[], &[])
+}
+
+/// `main_built_on_upstream`, with more files in the upstream commit, and
+/// `main` moving some of them (`git mv from to`).
+fn main_built_on_upstream_with(upstream_files: &[(&str, &str)], moves: &[(&str, &str)]) -> Repo {
     let repo = Repo::new();
+    for (path, content) in upstream_files {
+        repo.write(path, content);
+    }
     repo.write("Cargo.toml", "[workspace]\nmembers = [\"src\"]\n");
     repo.write("Cargo.lock", "# generated\nversion = 4\n");
     repo.write("README.md", "# Engine\n\nUpstream's README.\n");
@@ -159,6 +169,9 @@ fn main_built_on_upstream() -> Repo {
     );
     repo.write("Cargo.lock", "# generated\nversion = 4\n[[package]]\n");
     repo.write("crates/mcp/src/lib.rs", "pub fn serve() {}\n");
+    for (from, to) in moves {
+        repo.git(&["mv", from, to]);
+    }
     assert_passes(&repo.xtask(&["patches"]));
     repo.commit("MokeQL on top of upstream");
     repo
@@ -341,6 +354,88 @@ fn deleting_an_upstream_file_fails() {
     assert_fails_with(
         &repo.xtask(&["patches", "--check"]),
         &["`README.md`: an upstream file is deleted"],
+    );
+}
+
+/// `main_built_on_upstream`, but upstream also has `changelog.md`, which
+/// `main` moves to `UPSTREAM-CHANGELOG.md`, as `MOVED` in
+/// xtask/src/patches.rs records (spec 08).
+fn main_with_upstream_changelog() -> Repo {
+    main_built_on_upstream_with(
+        &[("changelog.md", "# Changelog\n\n## v1\n\n- First release.\n")],
+        &[("changelog.md", "UPSTREAM-CHANGELOG.md")],
+    )
+}
+
+#[test]
+fn moving_an_upstream_file_to_its_recorded_path_passes_and_is_listed() {
+    let repo = main_with_upstream_changelog();
+
+    assert_passes(&repo.xtask(&["patches", "--check"]));
+    let list = repo.read("MOKEQL_PATCHES.md");
+    assert!(
+        list.contains("| `changelog.md` | `UPSTREAM-CHANGELOG.md` |"),
+        "{list}"
+    );
+}
+
+#[test]
+fn moving_an_upstream_file_anywhere_else_fails_naming_its_recorded_path() {
+    let repo = main_with_upstream_changelog();
+    repo.git(&["mv", "UPSTREAM-CHANGELOG.md", "HISTORY.md"]);
+    repo.commit("move the upstream changelog elsewhere");
+
+    assert_fails_with(
+        &repo.xtask(&["patches", "--check"]),
+        &[
+            "`changelog.md` is moved to `UPSTREAM-CHANGELOG.md` by `MOVED`",
+            "`UPSTREAM-CHANGELOG.md` is missing",
+        ],
+    );
+}
+
+/// Otherwise the patch list would record a move that never happened.
+#[test]
+fn a_recorded_move_that_was_not_made_fails() {
+    let repo = main_with_upstream_changelog();
+    let still_there = "`changelog.md` is moved to `UPSTREAM-CHANGELOG.md` by `MOVED` in \
+                       xtask/src/patches.rs, but is still at its upstream path";
+
+    repo.write("changelog.md", &repo.read("UPSTREAM-CHANGELOG.md"));
+    assert_fails_with(&repo.xtask(&["patches", "--check"]), &[still_there]);
+
+    repo.git(&["rm", "-q", "UPSTREAM-CHANGELOG.md"]);
+    assert_fails_with(&repo.xtask(&["patches", "--check"]), &[still_there]);
+}
+
+#[test]
+fn editing_a_moved_upstream_file_needs_the_notice() {
+    let repo = main_with_upstream_changelog();
+    repo.write(
+        "UPSTREAM-CHANGELOG.md",
+        "# Changelog\n\n## v1\n\n- First release, renamed.\n",
+    );
+    repo.commit("edit the moved upstream changelog");
+
+    assert_fails_with(
+        &repo.xtask(&["patches", "--check"]),
+        &[
+            "`UPSTREAM-CHANGELOG.md` differs from upstream's `changelog.md` but lacks the MokeQL notice",
+            "<!-- MokeQL modified this upstream file: <one-line reason> -->",
+        ],
+    );
+
+    let notice = "<!-- MokeQL modified this upstream file: renames the first release -->";
+    repo.write(
+        "UPSTREAM-CHANGELOG.md",
+        &format!("{notice}\n# Changelog\n\n## v1\n\n- First release, renamed.\n"),
+    );
+    assert_passes(&repo.xtask(&["patches"]));
+    assert_passes(&repo.xtask(&["patches", "--check"]));
+    let list = repo.read("MOKEQL_PATCHES.md");
+    assert!(
+        list.contains("| `UPSTREAM-CHANGELOG.md` | renames the first release |"),
+        "{list}"
     );
 }
 

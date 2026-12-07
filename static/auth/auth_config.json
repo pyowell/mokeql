@@ -6,7 +6,7 @@
       "noAuth": {
         "role": "admin",
         "sessionVariables": {
-          "x-hasura-user-id": "1"
+          "x-mokeql-user-id": "1"
         }
       }
     }

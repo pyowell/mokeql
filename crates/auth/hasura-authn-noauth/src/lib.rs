@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the example noAuth config sets an x-mokeql-* session variable
 use hasura_authn_core::{JsonSessionVariableValue, Role, SessionVariableName};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,7 @@ impl NoAuthConfig {
             {
                 "role": "admin",
                 "sessionVariables": {
-                    "x-hasura-user-id": "100"
+                    "x-mokeql-user-id": "100"
                 }
             }
         })

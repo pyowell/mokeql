@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand
+// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*
 use std::{fmt::Display, str::FromStr};
 
 use all_or_list::AllOrList;
@@ -85,7 +85,7 @@ pub struct AuthConfigV4 {
 #[serde(deny_unknown_fields)]
 #[schemars(title = "SessionVariableToTraceAttributeMapping")]
 pub struct SessionVariableToTraceAttributeMapping {
-    /// The session variable name (e.g. "x-hasura-tenant-id").
+    /// The session variable name (e.g. "x-mokeql-tenant-id").
     pub session_variable: SessionVariableName,
     /// The trace attribute key to use when propagating this value
     /// (e.g. "tenant-id").

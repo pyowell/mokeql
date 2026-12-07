@@ -849,7 +849,7 @@
         {
           "role": "admin",
           "sessionVariables": {
-            "x-hasura-user-id": "100"
+            "x-mokeql-user-id": "100"
           }
         }
       ],
@@ -1335,7 +1335,7 @@
       ],
       "properties": {
         "sessionVariable": {
-          "description": "The session variable name (e.g. \"x-hasura-tenant-id\").",
+          "description": "The session variable name (e.g. \"x-mokeql-tenant-id\").",
           "allOf": [
             {
               "$ref": "#/definitions/OpenDdSessionVariable"

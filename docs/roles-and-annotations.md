@@ -1,5 +1,7 @@
 # Roles / namespaces / annotations in `v3-engine`
 
+<!-- MokeQL modified this upstream file: x-mokeql-* session variables, and links to this repository instead of the old upstream one -->
+
 In V2 we created a schema per role.
 
 In V3 we create one big schema at build time, where some nodes are annotated
@@ -47,7 +49,7 @@ argument, we can preset the value for certain roles.
 
 For instance, we might want a `user-1` role to only be able to delete
 themselves, so we'd preset `user_id` with
-`{ "sessionVariable": "x-hasura-user-id" }`.
+`{ "sessionVariable": "x-mokeql-user-id" }`.
 
 Previous to this change, when building the schema for the Command, we'd use
 `builder.allow_all_namespaced` to create it, like
@@ -63,7 +65,7 @@ pseudo-Rust):
 let role_annotations = HashMap::new();
 
 role_annotations.insert("user-1", Some(ArgumentPresets { "user_id":
-"x-hasura-role-id" }));
+"x-mokeql-role-id" }));
 
 role_annotations.insert("admin", None);
 
@@ -111,7 +113,7 @@ Everything before here happens at "compile time" for the engine, so we do it all
 once at startup and it remains static for the lifetime of the application.
 
 At some point we are going to need to
-[serve a request](https://github.com/hasura/v3-engine/blob/main/engine/src/execute.rs#L170)
+[serve a request](../crates/graphql/frontend/src/query.rs)
 though. The steps are as follows:
 
 - Receive request
@@ -128,8 +130,9 @@ current role can't see.
 
 Generally the helpful place for our annotations is in generating IR
 (intermediate representation, compiler fans). For our commands change, we can
-look up the `ArgumentPresets` we stored earlier like
-[this](https://github.com/hasura/v3-engine/pull/340/files#diff-f01744b02938317df22c7bc991717ae20a397f623c387332f103a30d1c0d2dc9R104).
+look up the `ArgumentPresets` we stored earlier (the annotation types are
+`NamespaceAnnotation` in
+[`crates/graphql/schema/src/types.rs`](../crates/graphql/schema/src/types.rs)):
 
 ```rust
 match field_call.info.namespaced {

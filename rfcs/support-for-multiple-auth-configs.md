@@ -1,5 +1,7 @@
 # Multiple Auth Configs RFC
 
+<!-- MokeQL modified this upstream file: the auth mode header and session variables use their x-mokeql-* names -->
+
 ### Motivation
 
 There are instances where it may be useful to have multiple different
@@ -9,7 +11,7 @@ Webhook & JWT authentication enabled.
 ### Proposal
 
 Add a field for alternative_modes into the AuthConfig, and allow a user to pass
-the Hasura Engine a additional header `X-Hasura-Auth-Mode` to specify a
+the engine a additional header `X-MokeQL-Auth-Mode` to specify a
 alternative authentication mode.
 
 The AuthConfig structure becomes:
@@ -31,7 +33,7 @@ alternative Auth Mode other than the default mode is desired.
 
 This header could _potentially_ be configurable, (and in the code implementation
 in this branch it was made configurable) however it might be better to hard-code
-it to `X-Hasura-Auth-Mode`. This was made configurable in the ServerOptions.
+it to `X-MokeQL-Auth-Mode`. This was made configurable in the ServerOptions.
 
 ```rust
 #[allow(clippy::struct_excessive_bools)] // booleans are pretty useful here
@@ -41,13 +43,13 @@ struct ServerOptions {
     /// ...
     ///
     /// The name of the header used to specify the auth mode when using alternative Auth Modes.
-    /// Defaults to "X-Hasura-Auth-Mode" if not specified.
-    #[arg(long, env = "AUTH_MODE_HEADER", default_value = "X-Hasura-Auth-Mode")]
+    /// Defaults to "X-MokeQL-Auth-Mode" if not specified.
+    #[arg(long, env = "AUTH_MODE_HEADER", default_value = "X-MokeQL-Auth-Mode")]
     auth_mode_header: String,
 }
 ```
 
-When a request is made, if the user passes an `X-Hasura-Auth-Mode`, that
+When a request is made, if the user passes an `X-MokeQL-Auth-Mode`, that
 Auth-Mode is used from the alternativeModes.
 
 Example:
@@ -62,7 +64,7 @@ The V3 Auth Config can currently be set like this for NoAuth:
       "noAuth": {
         "role": "admin",
         "sessionVariables": {
-          "x-hasura-user-id": "1"
+          "x-mokeql-user-id": "1"
         }
       }
     }
@@ -80,7 +82,7 @@ Imagine being able to specify multiple Auth-Configs like so:
       "noAuth": {
         "role": "admin",
         "sessionVariables": {
-          "x-hasura-user-id": "1"
+          "x-mokeql-user-id": "1"
         }
       }
     },
@@ -91,7 +93,7 @@ Imagine being able to specify multiple Auth-Configs like so:
           "noAuth": {
             "role": "admin",
             "sessionVariables": {
-              "x-hasura-user-id": "2"
+              "x-mokeql-user-id": "2"
             }
           }
         }
@@ -111,7 +113,7 @@ Imagine being able to specify multiple Auth-Configs like so:
 ```
 
 When sending a request, the Authentication Middleware will check for a specified
-`X-Hasura-Auth-Mode` header and if it is found it will use that auth mode.
+`X-MokeQL-Auth-Mode` header and if it is found it will use that auth mode.
 Otherwise it will use the "default" mode specified.
 
 ```rust
@@ -191,7 +193,7 @@ pub async fn authenticate(
 }
 ```
 
-For example, if nothing is passed for the `X-Hasura-Auth-Mode` and a request is
+For example, if nothing is passed for the `X-MokeQL-Auth-Mode` and a request is
 sent it will use the default mode. If the header is set to `user2` it will use
 the alternative mode for `user2`. Etc.
 
