@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: skips attribute formatting on unsampled spans and adds SpanGuard for the response write
+// MokeQL modified this upstream file: skips attribute formatting on unsampled spans, adds SpanGuard for the response write, and times stage spans for Server-Timing
 use std::borrow::Cow;
 use std::future::Future;
 use std::pin::Pin;
@@ -12,6 +12,7 @@ use opentelemetry::trace::{
 use opentelemetry::{Context, Key};
 use opentelemetry_http::HeaderExtractor;
 
+use crate::server_timing::{StageTimer, stage_index};
 use crate::traceable::{ErrorVisibility, Traceable, TraceableError};
 
 pub static GLOBAL_TRACER_NAME: &str = "engine-tracing-util";
@@ -263,6 +264,7 @@ impl Tracer {
 
     /// Runs the given closure `f` in a new span with the given `name`, and sets a visibility attribute
     /// on the span based on `visibility` and sets the span's error attributes based on the result of the closure.
+    /// A stage span (`server_timing::STAGES`) is also timed for the `Server-Timing` header.
     pub fn in_span<R, F>(
         &self,
         name: &'static str,
@@ -275,7 +277,9 @@ impl Tracer {
         R: Traceable,
     {
         self.tracer.in_span(name, |cx| {
+            let timer = StageTimer::start(stage_index(name), &cx);
             let result = f();
+            drop(timer);
             set_attribute_on_span(
                 &cx.span(),
                 AttributeVisibility::Default,
@@ -333,6 +337,7 @@ impl Tracer {
 
     /// Runs the given closure `f` asynchronously in a new span with the given `name`, and sets a visibility attribute
     /// on the span based on `visibility` and sets the span's error attributes based on the result of the closure.
+    /// A stage span (`server_timing::STAGES`) is also timed for the `Server-Timing` header.
     #[allow(clippy::needless_lifetimes)]
     pub async fn in_span_async<'a, R, F, N>(
         &'a self,
@@ -348,10 +353,14 @@ impl Tracer {
         R: Traceable,
         N: Into<Cow<'static, str>>,
     {
+        let name = name.into();
+        let stage = stage_index(&name);
         self.tracer
             .in_span(name, |cx| {
+                let timer = StageTimer::start(stage, &cx);
                 async move {
                     let result = f().await;
+                    drop(timer);
                     get_active_span(|span| {
                         set_attribute_on_span(
                             &span,

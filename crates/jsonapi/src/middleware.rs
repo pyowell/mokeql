@@ -1,6 +1,7 @@
+// MokeQL modified this upstream file: sends Server-Timing with the stage durations on every JSON:API response
 use axum::{extract::State, http::Request, middleware::Next, response::IntoResponse};
 use axum_core::body::Body;
-use tracing_util::{SpanVisibility, TraceableHttpResponse};
+use tracing_util::{SpanVisibility, TraceableHttpResponse, with_server_timing};
 
 use crate::endpoint::EndPoint;
 use crate::types::JsonApiHttpError;
@@ -23,7 +24,7 @@ pub async fn jsonapi_request_tracing_middleware(
             &request.headers().clone(),
             || {
                 Box::pin(async move {
-                    let response = next.run(request).await;
+                    let response = with_server_timing(next.run(request)).await;
                     TraceableHttpResponse::new(response, path)
                 })
             },

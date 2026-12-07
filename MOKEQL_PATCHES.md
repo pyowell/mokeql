@@ -29,8 +29,9 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql |
 | `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version |
+| `crates/engine/src/cors.rs` | exposes Server-Timing to cross-origin clients |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
-| `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span |
+| `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql |
 | `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget |
 | `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
@@ -40,6 +41,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/graphql/frontend/src/types.rs` | adds the assemble_response span of the latency budget |
 | `crates/graphql/graphql-ws/tests/common.rs` | clients select the role with x-mokeql-role |
 | `crates/graphql/graphql-ws/tests/mod.rs` | clients select the role with x-mokeql-role |
+| `crates/jsonapi/src/middleware.rs` | sends Server-Timing with the stage durations on every JSON:API response |
 | `crates/metadata-resolve/Cargo.toml` | adds the iai_metadata_resolve instruction-count bench for the pull-request gate, and depends on mokeql-brand for the session variable prefixes |
 | `crates/metadata-resolve/src/stages/mod.rs` | warns when permissions read a session variable with the old upstream prefix (old_session_variables) |
 | `crates/metadata-resolve/src/types/warning.rs` | adds the warning for permissions that read a session variable with the old upstream prefix |
@@ -51,8 +53,8 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/open-dds/src/traits.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/utils/opendds-derive/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/utils/opendds-derive/src/container.rs` | JSON Schema $id URLs use the base from mokeql-brand |
-| `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard |
-| `crates/utils/tracing-util/src/tracer.rs` | skips attribute formatting on unsampled spans and adds SpanGuard for the response write |
+| `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard and the Server-Timing header |
+| `crates/utils/tracing-util/src/tracer.rs` | skips attribute formatting on unsampled spans, adds SpanGuard for the response write, and times stage spans for Server-Timing |
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build; cooks the engine binary under its name, mokeql |
 | `dev-auth-webhook.Dockerfile` | copies the xtask workspace crate into the build |
 | `docker-compose.yaml` | builds the NDC v0.1 custom connector from this repository instead of pulling an image; says the engine service runs the mokeql binary |
