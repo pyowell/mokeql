@@ -12,6 +12,10 @@
 //! descriptions use). Where a site can only take a string literal (a serde
 //! `rename`), the literal stays at the site and a test there asserts it equals
 //! the constant.
+//!
+//! One constant is not a MokeQL name: `UPSTREAM_NAME_PREFIX`, upstream's
+//! spelling of the prefix, kept here so that MokeQL can recognize it (#15) and
+//! the rest of the code never spells it.
 
 /// The product name, as users see it.
 pub const PRODUCT_NAME: &str = "MokeQL";
@@ -37,6 +41,15 @@ pub const AUTH_MODE_HEADER: &str = "X-MokeQL-Auth-Mode";
 /// `http::HeaderName::from_static` requires.
 pub const CONNECTOR_NAME_HEADER: &str = "x-mokeql-connector-name";
 
+/// The prefix of every name above (of the auth mode header once lowered, as
+/// HTTP compares header names), and of the session variables clients send.
+pub const NAME_PREFIX: &str = "x-mokeql-";
+
+/// Upstream's spelling of [`NAME_PREFIX`]. The engine accepts no name with it;
+/// the metadata build warns when permissions read a session variable with it
+/// (#15), and the metadata converter rewrites it to [`NAME_PREFIX`].
+pub const UPSTREAM_NAME_PREFIX: &str = "x-hasura-";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -52,6 +65,7 @@ mod tests {
             CONNECTOR_NAME_HEADER,
         ] {
             assert!(name.starts_with("x-mokeql-"), "{name}");
+            assert!(name.starts_with(NAME_PREFIX), "{name}");
             assert_eq!(name, name.to_lowercase(), "{name}");
         }
     }
@@ -64,5 +78,19 @@ mod tests {
             AUTH_MODE_HEADER.to_lowercase().starts_with("x-mokeql-"),
             "{AUTH_MODE_HEADER}"
         );
+    }
+
+    /// Both prefixes are lower case and end in a dash, so swapping one for
+    /// the other keeps the rest of a name.
+    #[test]
+    fn prefixes_are_lower_case_and_end_in_a_dash() {
+        for prefix in [NAME_PREFIX, UPSTREAM_NAME_PREFIX] {
+            assert!(
+                prefix.starts_with("x-") && prefix.ends_with('-'),
+                "{prefix}"
+            );
+            assert_eq!(prefix, prefix.to_lowercase(), "{prefix}");
+        }
+        assert_ne!(NAME_PREFIX, UPSTREAM_NAME_PREFIX);
     }
 }

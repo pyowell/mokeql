@@ -70,7 +70,7 @@
                             "field": "AlbumId",
                             "operator": "_eq",
                             "value": {
-                              "sessionVariable": "x-hasura-album-id"
+                              "sessionVariable": "x-mokeql-album-id"
                             }
                           }
                         }

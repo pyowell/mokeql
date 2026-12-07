@@ -1056,7 +1056,7 @@ input_file: crates/metadata-resolve/tests/passing/model_permissions/nullable_pre
                                 value: SessionVariable(
                                     SessionVariableReference {
                                         name: SessionVariableName(
-                                            "x-hasura-album-id",
+                                            "x-mokeql-album-id",
                                         ),
                                         passed_as_json: true,
                                         disallow_unknown_fields: false,
@@ -1139,7 +1139,7 @@ input_file: crates/metadata-resolve/tests/passing/model_permissions/nullable_pre
                                                     value: SessionVariable(
                                                         SessionVariableReference {
                                                             name: SessionVariableName(
-                                                                "x-hasura-album-id",
+                                                                "x-mokeql-album-id",
                                                             ),
                                                             passed_as_json: true,
                                                             disallow_unknown_fields: false,

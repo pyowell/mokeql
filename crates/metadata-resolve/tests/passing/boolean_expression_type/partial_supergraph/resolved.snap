@@ -1366,7 +1366,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                                 value: SessionVariable(
                                     SessionVariableReference {
                                         name: SessionVariableName(
-                                            "x-hasura-user-id",
+                                            "x-mokeql-user-id",
                                         ),
                                         passed_as_json: false,
                                         disallow_unknown_fields: false,
@@ -1451,7 +1451,7 @@ input_file: crates/metadata-resolve/tests/passing/boolean_expression_type/partia
                                             value: SessionVariable(
                                                 SessionVariableReference {
                                                     name: SessionVariableName(
-                                                        "x-hasura-user-id",
+                                                        "x-mokeql-user-id",
                                                     ),
                                                     passed_as_json: false,
                                                     disallow_unknown_fields: false,

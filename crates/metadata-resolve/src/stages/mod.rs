@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: warns when permissions read a session variable with the old upstream prefix (old_session_variables)
 pub mod aggregate_boolean_expressions;
 pub mod aggregates;
 pub mod apollo;
@@ -14,6 +15,7 @@ pub mod models;
 pub mod models_graphql;
 pub mod object_relationships;
 pub mod object_types;
+pub mod old_session_variables;
 pub mod order_by_expressions;
 pub mod plugins;
 pub mod relationships;
@@ -349,6 +351,14 @@ fn resolve_internal(
         permissions: views_with_permissions,
     } = view_permissions::resolve(&metadata_accessor, &views, &mut conditions)
         .map_err(flatten_multiple_errors)?;
+
+    // Permissions that read a session variable with upstream's prefix, which
+    // clients no longer send
+    all_issues.extend(
+        old_session_variables::resolve(&metadata_accessor)
+            .into_iter()
+            .map(Warning::from),
+    );
 
     let roles = roles::resolve(
         &object_types_with_relationships,

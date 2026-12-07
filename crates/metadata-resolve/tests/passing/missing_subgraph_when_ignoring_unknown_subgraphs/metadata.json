@@ -2010,7 +2010,7 @@
                       "field": "author_id",
                       "operator": "_eq",
                       "value": {
-                        "sessionVariable": "x-hasura-user-id"
+                        "sessionVariable": "x-mokeql-user-id"
                       }
                     }
                   }

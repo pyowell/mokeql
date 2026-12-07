@@ -41,7 +41,7 @@
                     "condition": {
                       "equal": {
                         "left": {
-                          "sessionVariable": "x-hasura-role"
+                          "sessionVariable": "x-mokeql-role"
                         },
                         "right": {
                           "literal": "admin"
