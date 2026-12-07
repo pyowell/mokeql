@@ -34,6 +34,7 @@ criterion = { workspace = true }
 mimalloc = { workspace = true }
 ndc-models = { workspace = true }
 reqwest = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true }
 
 [lints]

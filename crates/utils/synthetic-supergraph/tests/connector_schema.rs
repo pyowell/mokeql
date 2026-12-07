@@ -1,12 +1,14 @@
 //! The schema and capabilities a generated data connector link claims are a
 //! subset of what the custom connector itself reports, so the copy in the
-//! generator cannot drift from the connector unnoticed.
+//! generator cannot drift from the connector unnoticed. Both permission
+//! shapes write the same link.
 
 use serde_json::Value;
-use synthetic_supergraph::{DEFAULT_CONNECTOR_URL, Shape, generate};
+use synthetic_supergraph::{DEFAULT_CONNECTOR_URL, Permissions, Shape, generate};
 
-fn link_schema() -> Value {
-    let supergraph = generate(&Shape::new(2, 1).unwrap(), DEFAULT_CONNECTOR_URL);
+fn link_schema(permissions: Permissions) -> Value {
+    let shape = Shape::new(2, 1).unwrap().with_permissions(permissions);
+    let supergraph = generate(&shape, DEFAULT_CONNECTOR_URL);
     let link = supergraph["subgraphs"][0]["objects"]
         .as_array()
         .unwrap()
@@ -34,38 +36,59 @@ fn assert_subset(ours: &Value, theirs: &Value, path: &str) {
 
 #[test]
 fn the_link_schema_is_a_subset_of_the_connectors() {
-    let ours = &link_schema()["schema"];
     let theirs = serde_json::to_value(custom_connector::schema::get_schema()).unwrap();
+    for permissions in Permissions::ALL {
+        let ours = &link_schema(permissions)["schema"];
+        let at = |path: &str| format!("{permissions}: {path}");
 
-    assert_subset(
-        &ours["scalar_types"],
-        &theirs["scalar_types"],
-        "scalar_types",
-    );
-    assert_subset(
-        &ours["object_types"],
-        &theirs["object_types"],
-        "object_types",
-    );
-    let collections = ours["collections"].as_array().unwrap();
-    assert!(!collections.is_empty());
-    for collection in collections {
-        let name = &collection["name"];
-        let their_collection = theirs["collections"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|their_collection| their_collection["name"] == *name)
-            .unwrap_or_else(|| panic!("the connector has no collection {name}"));
-        assert_subset(collection, their_collection, &format!("collections.{name}"));
+        assert_subset(
+            &ours["scalar_types"],
+            &theirs["scalar_types"],
+            &at("scalar_types"),
+        );
+        assert_subset(
+            &ours["object_types"],
+            &theirs["object_types"],
+            &at("object_types"),
+        );
+        let collections = ours["collections"].as_array().unwrap();
+        assert!(!collections.is_empty());
+        for collection in collections {
+            let name = &collection["name"];
+            let their_collection = theirs["collections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|their_collection| their_collection["name"] == *name)
+                .unwrap_or_else(|| panic!("the connector has no collection {name}"));
+            assert_subset(
+                collection,
+                their_collection,
+                &at(&format!("collections.{name}")),
+            );
+        }
     }
 }
 
 #[test]
 fn the_link_capabilities_are_a_subset_of_the_connectors() {
-    let ours = &link_schema()["capabilities"]["capabilities"];
     let mut state = custom_connector::state::init_app_state().unwrap();
     state.enable_relationship_support = true;
     let theirs = serde_json::to_value(custom_connector::schema::get_capabilities(&state)).unwrap();
-    assert_subset(ours, &theirs["capabilities"], "capabilities");
+    for permissions in Permissions::ALL {
+        let ours = &link_schema(permissions)["capabilities"]["capabilities"];
+        assert_subset(
+            ours,
+            &theirs["capabilities"],
+            &format!("{permissions}: capabilities"),
+        );
+    }
+}
+
+#[test]
+fn both_permission_shapes_write_the_same_link() {
+    assert_eq!(
+        link_schema(Permissions::Heavy),
+        link_schema(Permissions::Light)
+    );
 }

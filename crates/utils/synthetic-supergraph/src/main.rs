@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use synthetic_supergraph::{DEFAULT_CONNECTOR_URL, PRESETS, Shape};
+use synthetic_supergraph::{DEFAULT_CONNECTOR_URL, Permissions, Shape, presets};
 
 /// Write deterministic synthetic OpenDD supergraphs. With no `--models` and
 /// `--roles`, writes every benchmark preset (50, 500 and 2,000 models, each
@@ -36,19 +36,25 @@ struct Args {
     /// `--models`).
     #[arg(long, requires = "models")]
     roles: Option<usize>,
+
+    /// The permission shape: `heavy` (an actor model's row filter crosses a
+    /// relationship; the stress case) or `light` (row filters on the model's
+    /// own columns only, written as `supergraph-<M>m-<R>r-light.json`).
+    #[arg(long, default_value_t = Permissions::Heavy)]
+    permissions: Permissions,
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
     let shapes = match (args.models, args.roles) {
         (Some(models), Some(roles)) => match Shape::new(models, roles) {
-            Ok(shape) => vec![shape],
+            Ok(shape) => vec![shape.with_permissions(args.permissions)],
             Err(error) => {
                 eprintln!("synthetic-supergraph: {error}");
                 return ExitCode::from(2);
             }
         },
-        _ => PRESETS.to_vec(),
+        _ => presets(args.permissions).to_vec(),
     };
     for shape in &shapes {
         match synthetic_supergraph::write(&args.out, shape, &args.connector_url) {
