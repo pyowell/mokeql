@@ -1,8 +1,12 @@
 //! Time of one tool-call decode: the MCP twin of the reference query
 //! `albums_artist_50` (`query_albums` with `fields`, `order_by`, `limit: 50`
 //! and an `include` of `Artist`), from the argument bytes to a `QueryRequest`
-//! and its output shape. Part of the "MCP layer, its own time" budget of
-//! ADR 0017 (20 µs p50, 60 µs p99).
+//! and its output shape (`mcp_decode/albums_artist_50`), and the whole
+//! `decode` span of its `tools/call`: the MCP headers, the body read with the
+//! protocol checks, and the call from the decoded-call cache, which every
+//! iteration after the first hits (`mcp_read_call_hit/albums_artist_50`).
+//! Part of the "MCP layer, its own time" budget of ADR 0017 (20 µs p50,
+//! 60 µs p99).
 //!
 //! ```text
 //! .github/boat/run cargo bench --locked -p mcp --bench decode
@@ -35,6 +39,18 @@ fn bench_decode(c: &mut Criterion) {
                 )
                 .expect("the tool exists")
                 .expect("the call decodes")
+        });
+    });
+    let headers = common::headers();
+    c.bench_function("mcp_read_call_hit/albums_artist_50", |b| {
+        b.iter(|| {
+            let read = catalog.read_tools_call(
+                black_box(&role),
+                black_box(&headers),
+                black_box(common::BODY),
+            );
+            assert!(read.decoded());
+            read
         });
     });
 }

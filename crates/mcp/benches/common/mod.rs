@@ -57,3 +57,24 @@ pub fn chinook_catalog() -> Catalog {
     let (catalog, _) = Catalog::new(&metadata, &McpSettings::default());
     catalog
 }
+
+/// The whole `tools/call` body of the reference call, as the latency harness
+/// sends it (`albums_artist_50_mcp` of `workloads/mcp_twins.json`, members in
+/// that file's order).
+pub const BODY: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_albums","arguments":{"fields":["AlbumId","Title"],"order_by":[{"field":"AlbumId","direction":"asc"}],"limit":50,"include":{"Artist":{"fields":["ArtistId","Name"]}}},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+
+/// The request headers of the reference call: the harness's, and the MCP
+/// headers it adds.
+pub fn headers() -> http::HeaderMap {
+    let mut headers = http::HeaderMap::new();
+    for (name, value) in [
+        ("content-type", "application/json"),
+        ("accept", "application/json, text/event-stream"),
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/call"),
+        ("mcp-name", TOOL),
+    ] {
+        headers.insert(name, http::HeaderValue::from_static(value));
+    }
+    headers
+}

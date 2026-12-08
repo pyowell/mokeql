@@ -129,8 +129,21 @@ impl CompiledTool {
     /// Decodes the call's `arguments` object into a `QueryRequest` and its output
     /// shape (or, for `list_models` and `describe_model`, the prebuilt result),
     /// checking the guardrails on the way.
+    ///
+    /// The bytes are read as a `str` once checked as UTF-8: read as bytes,
+    /// each string would be checked again as it is read (a tenth of the
+    /// decode's instructions, #142). Bytes that are not UTF-8 get serde_json's
+    /// own error for them.
     pub(crate) fn decode(&self, arguments: &[u8]) -> Result<Decoded, ToolError> {
-        let mut deserializer = serde_json::Deserializer::from_slice(arguments);
+        let Ok(text) = std::str::from_utf8(arguments) else {
+            return Err(
+                serde_json::from_slice::<de::IgnoredAny>(arguments).map_or_else(
+                    |error| json_error(&error),
+                    |_| ToolError::new("invalid UTF-8"),
+                ),
+            );
+        };
+        let mut deserializer = serde_json::Deserializer::from_str(text);
         let decoded = ArgumentsSeed(self)
             .deserialize(&mut deserializer)
             .map_err(|error| json_error(&error))?;
@@ -310,7 +323,7 @@ impl Call {
             );
             if let Some(shape) = shape.as_mut() {
                 shape.push((
-                    name.to_string(),
+                    name.as_str().to_owned(),
                     FieldSource::Relationship {
                         column: name.as_str().into(),
                         shape: OutputShape::object(sub_shape),
@@ -394,7 +407,10 @@ fn select_fields(
             }),
         );
         if let Some(shape) = shape.as_mut() {
-            shape.push((name.to_string(), FieldSource::Column(name.as_str().into())));
+            shape.push((
+                name.as_str().to_owned(),
+                FieldSource::Column(name.as_str().into()),
+            ));
         }
     };
     match chosen {

@@ -29,7 +29,9 @@ name = "catalog_build"
 harness = false
 
 # Instruction counts of decoding the MCP twin of the reference query
-# (`albums_artist_50`) into a `QueryRequest`, for the pull-request gate.
+# (`albums_artist_50`) into a `QueryRequest` (`decode`), and of the whole
+# `decode` span of its `tools/call` body (`read_call`: uncached, and a miss and
+# a hit of the decoded-call cache), for the pull-request gate.
 [[bench]]
 name = "iai_mcp_decode"
 harness = false
@@ -56,16 +58,24 @@ open-dds = { path = "../open-dds" }
 plan = { path = "../plan" }
 plan-types = { path = "../plan-types" }
 rowset-writer = { path = "../rowset-writer" }
+# Only `tier1_cache::ENABLED`: the `tier1-cache/off` build turns the
+# decoded-call cache off with the other tier 1 caches. It adds no crate to
+# this one's build: `execute` already depends on its dependencies.
+tier1-cache = { path = "../tier1-cache" }
 tracing-util = { path = "../utils/tracing-util" }
 
 axum = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
+# The decoded-call cache hashes its keys with foldhash, as tier1-cache does.
+foldhash = "0.1"
 futures-util = { workspace = true }
 http = { workspace = true }
 # A prebuilt reply is sent as chunks, so its body is never copied.
 http-body = "1"
 indexmap = { workspace = true }
+# The decoded-call cache (ADR 0015's rules: moka, a byte weigher).
+moka = { workspace = true }
 ndc-models = { workspace = true }
 serde = { workspace = true }
 # `raw_value`: the request id is copied verbatim from the body, and `params`

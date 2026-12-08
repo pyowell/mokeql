@@ -3968,6 +3968,7 @@ dependencies = [
  "engine",
  "engine-types",
  "execute",
+ "foldhash 0.1.5",
  "futures-util",
  "hasura-authn-core",
  "http",
@@ -3979,6 +3980,7 @@ dependencies = [
  "metadata-resolve",
  "mimalloc",
  "mokeql-brand",
+ "moka",
  "ndc-models 0.2.12",
  "open-dds",
  "plan",
@@ -3989,6 +3991,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "synthetic-supergraph",
+ "tier1-cache",
  "tokio",
  "tracing-util",
 ]

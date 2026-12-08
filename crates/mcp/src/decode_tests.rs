@@ -1260,3 +1260,6 @@ fn the_reference_call_decodes_to_the_reference_query() {
         .plan(&Role::new("admin"), &call.request)
         .expect("the reference call plans");
 }
+
+#[path = "decoded_calls_tests.rs"]
+mod decoded_calls;

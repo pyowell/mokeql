@@ -2,6 +2,7 @@
 //! steps 4 to 8) and `dispatch`, which knows only JSON-RPC.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::response::Response;
@@ -11,12 +12,14 @@ use engine_types::MiddlewareError;
 use hasura_authn_core::Session;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG};
 use http::{HeaderMap, HeaderValue, StatusCode};
+use open_dds::permissions::Role;
 use serde_json::json;
 use serde_json::value::RawValue;
 
-use crate::call::{self, CallBody};
+use crate::call::{self, CallBody, CallTool};
 use crate::catalog::{Catalog, Prebuilt, RoleCatalog};
 use crate::decode::{Decoded, ToolError};
+use crate::decoded_calls::DecodedCalls;
 use crate::jsonrpc::{
     Envelope, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
     PARSE_ERROR, PROTOCOL_VERSION, Params, RpcError, SUPPORTED_VERSIONS,
@@ -125,7 +128,7 @@ async fn call_response(
             "decode",
             "Decode the tool call",
             tracing_util::SpanVisibility::User,
-            || tracing_util::Successful::new(read_call(catalog, mcp_headers, body)),
+            || tracing_util::Successful::new(read_call(catalog, &catalog.calls, mcp_headers, body)),
         )
         .into_inner();
     match read {
@@ -135,7 +138,7 @@ async fn call_response(
             reply_error(request.id, &RpcError::new(INVALID_PARAMS, "Unknown tool"))
         }
         Ok(Some((request, Some((tool, call))))) => {
-            let reply = match *call {
+            let reply = match call {
                 Err(error) => call::error_result(request.id, error.message()),
                 Ok(call) => {
                     call::call_tool(
@@ -218,24 +221,30 @@ impl<'a> Rejection<'a> {
 }
 
 /// A listed tool and its decoded arguments (or why they were refused).
-type ToolCall<'a> = (&'a CompiledTool, Box<Result<Decoded, ToolError>>);
+type ToolCall<'a> = (&'a CompiledTool, Result<Arc<Decoded>, ToolError>);
+
+/// What [`read_call`] gives: the request and its tool call, `None` for a
+/// notification, or the rejection.
+#[allow(clippy::type_complexity)]
+type ReadCall<'a> = Result<Option<(Request<'a>, Option<ToolCall<'a>>)>, Rejection<'a>>;
 
 /// Steps 4 to 6 for `tools/call`, with the call decoded: in one pass over the
-/// body with the seed of the tool `Mcp-Name` names, or, when that pass fails or
-/// names no listed tool, through the generic path and then the tool named in
-/// the body (whose name the checks made equal to `Mcp-Name`). `None` for a
+/// body for the tool `Mcp-Name` names, its arguments from the role's
+/// decoded-call cache or decoded, or, when that pass fails or names no listed
+/// tool, through the generic path and then the tool named in the body (whose
+/// name the checks made equal to `Mcp-Name`), decoded uncached. `None` for a
 /// notification; a request with no tool names no listed tool.
-#[allow(clippy::type_complexity)]
 fn read_call<'a>(
     catalog: &'a RoleCatalog,
+    calls: &DecodedCalls,
     mcp_headers: &McpHeaders<'a>,
     body: &'a [u8],
-) -> Result<Option<(Request<'a>, Option<ToolCall<'a>>)>, Rejection<'a>> {
-    if let Some(tool) = mcp_headers
+) -> ReadCall<'a> {
+    if let Some((index, _, tool)) = mcp_headers
         .name
         .and_then(mcp_name)
-        .and_then(|name| catalog.tools.get(&*name))
-        && let Some(call_body) = call::decode_body(body, tool)
+        .and_then(|name| catalog.tools.get_full(&*name))
+        && let Some(call_body) = call::decode_body(body, CallTool { tool, index, calls })
     {
         let read = read_request(mcp_headers, body, |_| Ok(call_body))?;
         return Ok(read.map(|(request, call)| (request, call.map(|call| (tool, call)))));
@@ -253,9 +262,74 @@ fn read_call<'a>(
                 .and_then(|params| serde_json::from_str::<Arguments>(params.get()).ok())
                 .and_then(|params| params.arguments)
                 .map_or(&b"{}"[..], |arguments| arguments.get().as_bytes());
-            (tool, Box::new(tool.decode(arguments)))
+            (tool, tool.decode(arguments).map(Arc::new))
         });
     Ok(Some((request, call)))
+}
+
+/// What the `decode` span of a `tools/call` read: the body, checked and
+/// decoded. Open for the decode benches (`iai_mcp_decode`'s `read_call`), and
+/// dropped by them only after the count, as a request keeps it until its
+/// reply is written.
+#[doc(hidden)]
+pub struct ToolsCallRead<'a>(ReadCall<'a>);
+
+impl ToolsCallRead<'_> {
+    /// Whether the body passed every check and its arguments decoded.
+    pub fn decoded(&self) -> bool {
+        self.decoded_call().is_some()
+    }
+
+    /// The decoded call, when the body passed every check and its arguments decoded.
+    #[cfg(test)]
+    pub(crate) fn call(&self) -> Option<Arc<Decoded>> {
+        self.decoded_call().cloned()
+    }
+
+    fn decoded_call(&self) -> Option<&Arc<Decoded>> {
+        match &self.0 {
+            Ok(Some((_, Some((_, Ok(call)))))) => Some(call),
+            _ => None,
+        }
+    }
+}
+
+impl Catalog {
+    /// The `decode` span of `tools/call` for `role`: the MCP headers found, then
+    /// [`read_call`]. ADR 0016's internal seam, open for the decode benches; not
+    /// part of the engine's interface.
+    #[doc(hidden)]
+    pub fn read_tools_call<'a>(
+        &'a self,
+        role: &Role,
+        headers: &'a HeaderMap,
+        body: &'a [u8],
+    ) -> ToolsCallRead<'a> {
+        let catalog = self.role(role);
+        ToolsCallRead(read_call(
+            catalog,
+            &catalog.calls,
+            &McpHeaders::find(headers),
+            body,
+        ))
+    }
+
+    /// [`Self::read_tools_call`] with no decoded-call cache: the uncached
+    /// read, which the decode benches compare a hit and a miss with.
+    #[doc(hidden)]
+    pub fn read_tools_call_uncached<'a>(
+        &'a self,
+        role: &Role,
+        headers: &'a HeaderMap,
+        body: &'a [u8],
+    ) -> ToolsCallRead<'a> {
+        ToolsCallRead(read_call(
+            self.role(role),
+            &DecodedCalls::uncached(),
+            &McpHeaders::find(headers),
+            body,
+        ))
+    }
 }
 
 /// `params.arguments` of a tool call the one pass did not decode.
@@ -322,7 +396,7 @@ impl<'a> ReadBody<'a> for Envelope<'a> {
 }
 
 impl<'a> ReadBody<'a> for CallBody<'a> {
-    type Extra = Option<Box<Result<Decoded, ToolError>>>;
+    type Extra = Option<Result<Arc<Decoded>, ToolError>>;
     fn jsonrpc(&self) -> Option<&str> {
         self.jsonrpc.as_deref()
     }
@@ -342,7 +416,7 @@ impl<'a> ReadBody<'a> for CallBody<'a> {
                     name: params.name,
                     uri: params.uri,
                 },
-                Some(Box::new(params.call)),
+                Some(params.call),
             ),
         })
     }
