@@ -287,6 +287,17 @@
               "$ref": "#/definitions/JWTKey"
             }
           ]
+        },
+        "verifiedTokenCache": {
+          "description": "The cache of verified tokens. Absent: on, with its defaults.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/JWTVerifiedTokenCacheConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -840,6 +851,40 @@
           "additionalProperties": false
         }
       ]
+    },
+    "JWTVerifiedTokenCacheConfig": {
+      "$id": "https://mokeql.example/jsonschemas/metadata/JWTVerifiedTokenCacheConfig",
+      "title": "JWTVerifiedTokenCacheConfig",
+      "description": "Settings of the cache of verified tokens. With the cache on, a token that verified is served from memory, without its signature check, for at most `maxLifetime` seconds or until its `exp`, whichever is earlier. That is also the longest a token whose user was disabled, or whose signing key was revoked without a change to the configured key or key set, stays accepted. Tokens without `exp` and tokens that fail are never cached.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether verified tokens are cached. Default: true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "maxLifetime": {
+          "description": "The longest time, in seconds, a verified token is served from the cache. Default: 30.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "maxBytes": {
+          "description": "The cap, in bytes, on the weighed size of the cached tokens of this JWT mode. Past it the least useful entries are evicted. Default: 33554432 (32 MiB).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
     },
     "NoAuthConfig": {
       "$id": "https://mokeql.example/jsonschemas/metadata/NoAuthConfig",

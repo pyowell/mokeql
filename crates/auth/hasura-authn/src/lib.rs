@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql
+// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3)
 use std::{fmt::Display, str::FromStr};
 
 use all_or_list::AllOrList;
@@ -359,6 +359,7 @@ pub fn resolve_auth_config(
     let warnings = validate_auth_config(&auth_config)?;
     let warnings = auth_config_warnings_as_error_by_compatibility(flags, warnings)?;
     let auth_config_flags = resolve_auth_config_flags(flags);
+    prepare_jwt_modes(&auth_config);
     Ok((
         ResolvedAuthConfig {
             auth_config,
@@ -366,6 +367,32 @@ pub fn resolve_auth_config(
         },
         warnings,
     ))
+}
+
+/// Builds each JWT mode's decoding key and caches once, at config load, so
+/// no request builds them (ADR 0020, section 3).
+fn prepare_jwt_modes(auth_config: &AuthConfig) {
+    let v1_v2_jwt = |mode: &AuthModeConfig| {
+        if let AuthModeConfig::Jwt(jwt_config) = mode {
+            jwt_config.prepare();
+        }
+    };
+    let v3_jwt = |mode: &AuthModeConfigV3| {
+        if let AuthModeConfigV3::Jwt(jwt_config) = mode {
+            jwt_config.prepare();
+        }
+    };
+    match auth_config {
+        AuthConfig::V1(config) => v1_v2_jwt(&config.mode),
+        AuthConfig::V2(config) => v1_v2_jwt(&config.mode),
+        AuthConfig::V3(config) => v3_jwt(&config.mode),
+        AuthConfig::V4(config) => {
+            v3_jwt(&config.mode);
+            for alternative in config.alternative_modes.iter().flatten() {
+                v3_jwt(&alternative.config);
+            }
+        }
+    }
 }
 
 fn resolve_auth_config_flags(flags: &open_dds::flags::OpenDdFlags) -> AuthConfigFlags {
