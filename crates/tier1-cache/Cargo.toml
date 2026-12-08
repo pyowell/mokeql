@@ -3,7 +3,7 @@ name = "tier1-cache"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The tier 1 normalized-query cache of ADR 0015, with exact keys"
+description = "The tier 1 normalized-query cache of ADR 0015, with exact keys, and the persisted-query store of ADR 0019"
 
 [lib]
 bench = false
@@ -34,6 +34,7 @@ foldhash = "0.1"
 moka = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 # The property test drives the frontend's cached parse and normalize, which

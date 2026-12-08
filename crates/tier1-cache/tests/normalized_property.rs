@@ -21,6 +21,12 @@
 //! requires that the corpus has cases where the two roles' uncached
 //! operations differ, and cases where only the variable values differ and
 //! the operations differ too.
+//!
+//! ADR 0019's test 4 runs the same cases by id (`ids_share_an_entry_only_within_a_role`):
+//! every id-form entry equals the uncached operation, two roles never share one, and a
+//! request sent by id alone after another role registered the text gets its own role's
+//! operation. A key without the role would fail the cases where the role changes the
+//! operation, which the corpus is again required to have.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -28,7 +34,9 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use authn_core::{Identity, Role, Session, SessionVariableName, SessionVariableValue};
-use graphql_frontend::{NormalizedRequest, parse_and_normalize};
+use graphql_frontend::{
+    NormalizedRequest, PersistedQueryNotFound, parse_and_normalize, parse_and_normalize_request,
+};
 use graphql_schema::GDS;
 use lang_graphql::ast::common::Name;
 use lang_graphql::http::RawRequest;
@@ -37,6 +45,7 @@ use lang_graphql::schema::Schema;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use serde_json::{Value, json};
+use tier1_cache::persisted::{Digest, Persisted};
 use tier1_cache::{NormalizedKey, Tier1Caches};
 
 const SEED: u64 = 85;
@@ -367,5 +376,149 @@ fn errors_are_never_cached() {
         );
     }
     caches.run_pending_tasks();
+    assert_eq!(caches.normalized_size().entries, 0);
+}
+
+impl Fixture {
+    /// Through the id path: `text` is sent with the id when `registers`, else the id alone.
+    fn by_id(
+        &self,
+        caches: &Tier1Caches,
+        session: &Session,
+        request: &RawRequest,
+        registers: bool,
+    ) -> Result<Arc<Operation<'static, GDS>>, PersistedQueryNotFound> {
+        let persisted = Persisted {
+            digest: Digest::of(&request.query),
+            registers,
+        };
+        let sent = RawRequest {
+            query: if registers {
+                request.query.clone()
+            } else {
+                String::new()
+            },
+            ..request.clone()
+        };
+        match parse_and_normalize_request(
+            Some(caches),
+            self.schema,
+            session,
+            &sent,
+            Some(persisted),
+            &self.flags,
+        ) {
+            Ok(Ok(NormalizedRequest::Cached(operation))) => Ok(operation),
+            Ok(Ok(NormalizedRequest::Uncached(_))) => panic!("caches were given"),
+            Ok(Err(not_found)) => Err(not_found),
+            Err(e) => panic!("{} failed by id: {e}", request.query),
+        }
+    }
+}
+
+const ID_CASES: usize = 2_000;
+
+#[test]
+fn ids_share_an_entry_only_within_a_role() {
+    let fixture = fixture();
+    let mut rng = StdRng::seed_from_u64(SEED + 90);
+    let mut different_roles = 0;
+    let mut roles_change_the_operation = 0;
+
+    for case in 0..ID_CASES {
+        let request = request(&mut rng);
+        let other_role = rng.random_bool(0.5);
+        let (s1, s2) = match (other_role, rng.random_bool(0.5)) {
+            (true, true) => (artist(&mut rng), genre(&mut rng)),
+            (true, false) => (genre(&mut rng), artist(&mut rng)),
+            (false, true) => (artist(&mut rng), artist(&mut rng)),
+            (false, false) => (genre(&mut rng), genre(&mut rng)),
+        };
+        let caches = Tier1Caches::new(fixture.schema);
+
+        // Nothing held yet: an id alone is not found.
+        assert_eq!(
+            fixture.by_id(&caches, &s1, &request, false).err(),
+            Some(PersistedQueryNotFound),
+            "case {case}"
+        );
+        // Session 1 registers; session 2 sends the id alone, from the store.
+        let registered = fixture.by_id(&caches, &s1, &request, true).unwrap();
+        let by_id = fixture.by_id(&caches, &s2, &request, false).unwrap();
+        let uncached1 = fixture.uncached(&s1, &request);
+        let uncached2 = fixture.uncached(&s2, &request);
+        assert_eq!(*registered, uncached1, "case {case}: registered");
+        assert_eq!(*by_id, uncached2, "case {case}: by id");
+        // The text-form entry of the same request agrees.
+        assert_eq!(
+            *fixture.cached(&caches, &s1, &request),
+            uncached1,
+            "case {case}: text"
+        );
+
+        if other_role {
+            different_roles += 1;
+            assert!(
+                !Arc::ptr_eq(&registered, &by_id),
+                "case {case}: roles shared an id-form entry"
+            );
+            if uncached1 != uncached2 {
+                roles_change_the_operation += 1;
+            }
+        } else {
+            assert!(
+                Arc::ptr_eq(&registered, &by_id),
+                "case {case}: one role did not share"
+            );
+        }
+        // Session 1 again, by id alone: a hit on its own entry.
+        let again = fixture.by_id(&caches, &s1, &request, false).unwrap();
+        assert!(Arc::ptr_eq(&again, &registered), "case {case}: not a hit");
+        caches.run_pending_tasks();
+        assert_eq!(caches.persisted_size().entries, 1, "case {case}");
+    }
+
+    assert!(different_roles > ID_CASES / 3);
+    assert!(
+        roles_change_the_operation > different_roles / 2,
+        "only {roles_change_the_operation} of {different_roles} cases with two roles normalized differently"
+    );
+}
+
+#[test]
+fn text_that_fails_is_never_stored() {
+    let fixture = fixture();
+    let s = session("artist", &[("x-mokeql-artist-id", "1")]);
+    let caches = Tier1Caches::new(fixture.schema);
+    for text in ["query { Album(", "query { NoSuchField }"] {
+        let request = RawRequest {
+            operation_name: None,
+            query: text.to_string(),
+            variables: None,
+        };
+        let persisted = Persisted {
+            digest: Digest::of(text),
+            registers: true,
+        };
+        assert!(
+            parse_and_normalize_request(
+                Some(&caches),
+                fixture.schema,
+                &s,
+                &request,
+                Some(persisted),
+                &fixture.flags
+            )
+            .is_err(),
+            "{text}"
+        );
+        assert_eq!(
+            fixture.by_id(&caches, &s, &request, false).err(),
+            Some(PersistedQueryNotFound),
+            "{text}"
+        );
+    }
+    caches.run_pending_tasks();
+    assert_eq!(caches.persisted_size().entries, 0);
     assert_eq!(caches.normalized_size().entries, 0);
 }

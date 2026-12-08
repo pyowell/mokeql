@@ -53,9 +53,24 @@ pub struct Request {
     /// workload's `endpoint`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
-    /// The GraphQL query text. A request has this or `body`, not both.
+    /// The GraphQL query text. A request has this, `query_file` or `body`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// A file holding the GraphQL query text, relative to the repository
+    /// root. Read into `query` when the workload is read, so reports carry
+    /// the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_file: Option<PathBuf>,
+    /// How a GraphQL query is sent: as text (the default), or `persisted`,
+    /// by the SHA-256 of its text alone (ADR 0019). A request sent by id that
+    /// gets `PersistedQueryNotFound` is sent again with its text, which
+    /// registers it; that sending counts as a registration, not a sample.
+    #[serde(default, skip_serializing_if = "SendAs::is_text")]
+    pub send: SendAs,
+    /// For a request sent by id: the request, sent as text with the same
+    /// query, that it is compared with run by run (its "twin").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_of: Option<String>,
     #[serde(default)]
     pub variables: Option<serde_json::Value>,
     #[serde(default)]
@@ -111,6 +126,24 @@ const MCP_METHOD: &str = "mcp-method";
 const MCP_NAME: &str = "mcp-name";
 const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+
+/// How a request's query is sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendAs {
+    /// The text, in `query`.
+    #[default]
+    Text,
+    /// The SHA-256 of the text, in `extensions.persistedQuery`, with no
+    /// `query` (the automatic persisted queries protocol, version 1).
+    Persisted,
+}
+
+impl SendAs {
+    pub fn is_text(&self) -> bool {
+        *self == Self::Text
+    }
+}
 
 /// Where a drawn variable's values come from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,16 +276,55 @@ pub struct Engine {
 }
 
 impl Workload {
-    /// Reads and checks a workload file.
+    /// Reads and checks a workload file, from the repository root (the
+    /// current directory), which its `query_file`s are relative to.
     pub fn read(path: &Path) -> anyhow::Result<Self> {
+        Self::read_in(path, Path::new("."))
+    }
+
+    /// [`Self::read`], with the repository root given.
+    pub fn read_in(path: &Path, root: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("could not read workload {}", path.display()))?;
-        let workload: Self = serde_json::from_str(&text)
+        let mut workload: Self = serde_json::from_str(&text)
             .with_context(|| format!("workload {} is not valid", path.display()))?;
         workload
-            .check()
+            .read_query_files(root)
+            .and_then(|()| workload.check())
             .with_context(|| format!("workload {} is not valid", path.display()))?;
         Ok(workload)
+    }
+
+    /// Fills in the `query` of each request that names a `query_file`.
+    fn read_query_files(&mut self, root: &Path) -> anyhow::Result<()> {
+        for request in &mut self.requests {
+            let Some(file) = &request.query_file else {
+                continue;
+            };
+            ensure!(
+                request.query.is_none(),
+                "request {} has both query and query_file",
+                request.name
+            );
+            let text = std::fs::read_to_string(root.join(file)).with_context(|| {
+                format!(
+                    "request {}: could not read {}",
+                    request.name,
+                    file.display()
+                )
+            })?;
+            request.query = Some(text);
+        }
+        Ok(())
+    }
+
+    /// The pairs of requests compared run by run: each request sent by id
+    /// with a `pair_of`, and its twin sent as text.
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        self.requests
+            .iter()
+            .filter_map(|r| Some((r.name.clone(), r.pair_of.clone()?)))
+            .collect()
     }
 
     /// Checks what serde cannot.
@@ -269,6 +341,33 @@ impl Workload {
             request
                 .check()
                 .with_context(|| format!("request {}", request.name))?;
+            if let Some(twin) = &request.pair_of {
+                ensure!(
+                    request.send == SendAs::Persisted,
+                    "request {}: only a request sent by id has a pair_of",
+                    request.name
+                );
+                let twin = self
+                    .requests
+                    .iter()
+                    .find(|r| &r.name == twin)
+                    .with_context(|| {
+                        format!("request {}: no request is called {twin}", request.name)
+                    })?;
+                ensure!(
+                    twin.send == SendAs::Text
+                        && twin.query == request.query
+                        && twin.endpoint == request.endpoint
+                        && twin.variables == request.variables
+                        && twin.operation_name == request.operation_name
+                        && twin.headers == request.headers
+                        && twin.draw.is_empty()
+                        && request.draw.is_empty(),
+                    "request {}: its pair_of {} must be the same request, without draws, sent as text",
+                    request.name,
+                    twin.name
+                );
+            }
         }
         self.twins()?;
         unique("user", self.users.iter().map(|u| u.name.as_str()))?;
@@ -424,6 +523,10 @@ impl Request {
                 "header {name} is given twice"
             );
         }
+        ensure!(
+            self.send.is_text() || self.query.is_some(),
+            "only a GraphQL query can be sent persisted"
+        );
         match (&self.query, &self.body) {
             (Some(query), None) => {
                 ensure!(!query.trim().is_empty(), "the query is empty");
@@ -855,7 +958,7 @@ mod tests {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let w = Workload::read(&path).unwrap();
+            let w = Workload::read_in(&path, &root).unwrap();
             let Some(jwt) = &w.jwt else { continue };
             count += 1;
             let stack = w
@@ -892,7 +995,7 @@ mod tests {
                 continue;
             }
             count += 1;
-            let w = Workload::read(&path).unwrap();
+            let w = Workload::read_in(&path, &root).unwrap();
             let stack = w.stack.as_ref().expect("checked-in workloads run on bench");
             let mut files = stack.engine.metadata.clone();
             files.push(stack.engine.authn_config.clone());
@@ -907,5 +1010,80 @@ mod tests {
             }
         }
         assert!(count > 0, "no workloads found");
+    }
+
+    fn with_a_pair() -> serde_json::Value {
+        let mut v = minimal();
+        v["requests"] = serde_json::json!([
+            {"name": "text", "query": "query Q { a }", "variables": {"n": 1}},
+            {"name": "by_id", "query": "query Q { a }", "variables": {"n": 1}, "send": "persisted", "pair_of": "text"}
+        ]);
+        v
+    }
+
+    #[test]
+    fn a_request_by_id_pairs_with_its_text_twin() {
+        let w = parse(with_a_pair()).unwrap();
+        assert_eq!(w.requests[0].send, SendAs::Text);
+        assert_eq!(w.requests[1].send, SendAs::Persisted);
+        assert_eq!(w.pairs(), [("by_id".to_string(), "text".to_string())]);
+        // `send` and `pair_of` are written only when set.
+        let json = serde_json::to_value(&w.requests[0]).unwrap();
+        assert!(json.get("send").is_none() && json.get("pair_of").is_none());
+        assert_eq!(
+            serde_json::to_value(&w.requests[1]).unwrap()["send"],
+            "persisted"
+        );
+    }
+
+    #[test]
+    fn pair_mistakes_are_refused() {
+        let cases: [(&str, serde_json::Value); 6] = [
+            ("/requests/1/pair_of", "nope".into()),
+            ("/requests/1/send", "text".into()),
+            ("/requests/0/send", "persisted".into()),
+            ("/requests/1/query", "query R { a }".into()),
+            ("/requests/1/variables", serde_json::json!({"n": 2})),
+            ("/requests/1/endpoint", "/other".into()),
+        ];
+        for (pointer, bad) in cases {
+            let mut v = with_a_pair();
+            let (request, field) = pointer
+                .strip_prefix("/requests/")
+                .and_then(|p| p.split_once('/'))
+                .unwrap();
+            v["requests"][request.parse::<usize>().unwrap()][field] = bad;
+            assert!(parse(v).is_err(), "{pointer} was accepted");
+        }
+        let mut v = with_a_pair();
+        v["requests"][1]["send"] = "carrier-pigeon".into();
+        assert!(parse(v).is_err());
+    }
+
+    #[test]
+    fn a_query_file_is_read_into_the_query() {
+        let dir = std::env::temp_dir().join(format!("harness-query-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("q.graphql"), "query Q { a }\n").unwrap();
+        let mut v = minimal();
+        v["requests"] = serde_json::json!([{"name": "a", "query_file": "q.graphql"}]);
+        std::fs::write(dir.join("w.json"), v.to_string()).unwrap();
+        let w = Workload::read_in(&dir.join("w.json"), &dir).unwrap();
+        assert_eq!(w.requests[0].query.as_deref(), Some("query Q { a }\n"));
+
+        v["requests"][0]["query"] = "query Q { b }".into();
+        std::fs::write(dir.join("w.json"), v.to_string()).unwrap();
+        assert!(
+            Workload::read_in(&dir.join("w.json"), &dir).is_err(),
+            "both"
+        );
+        v["requests"][0]["query_file"] = "missing.graphql".into();
+        v["requests"][0]["query"] = serde_json::Value::Null;
+        std::fs::write(dir.join("w.json"), v.to_string()).unwrap();
+        assert!(
+            Workload::read_in(&dir.join("w.json"), &dir).is_err(),
+            "missing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

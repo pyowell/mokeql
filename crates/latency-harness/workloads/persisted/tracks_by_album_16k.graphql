@@ -1,0 +1,1654 @@
+query TracksByAlbum($albumId: Int!) {
+  Track(where: {AlbumId: {_eq_opendd: $albumId}}) {
+    ...Track0
+    ...Track1
+    ...Track2
+    ...Track3
+    ...Track4
+    ...Track5
+    ...Track6
+    ...Track7
+    ...Track8
+    ...Track9
+    ...Track10
+    ...Track11
+    ...Track12
+    ...Track13
+    ...Track14
+    ...Track15
+    ...Track16
+    ...Track17
+    ...Track18
+    ...Track19
+    ...Track20
+    ...Track21
+    ...Track22
+    ...Track23
+    ...Track24
+    ...Track25
+    ...Track26
+    ...Track27
+    ...Track28
+    ...Track29
+    ...Track30
+    ...Track31
+    ...Track32
+    ...Track33
+    ...Track34
+    ...Track35
+    ...Track36
+    ...Track37
+    ...Track38
+    ...Track39
+    ...Track40
+    ...Track41
+    ...Track42
+    ...Track43
+    ...Track44
+    ...Track45
+    ...Track46
+    ...Track47
+    ...Track48
+    ...Track49
+    ...Track50
+    ...Track51
+    ...Track52
+    ...Track53
+    ...Track54
+    ...Track55
+    ...Track56
+    ...Track57
+    ...Track58
+    ...Track59
+    ...Track60
+    ...Track61
+    ...Track62
+    ...Track63
+    ...Track64
+    ...Track65
+    ...Track66
+    ...Track67
+    ...Track68
+    ...Track69
+    ...Track70
+    ...Track71
+    ...Track72
+    ...Track73
+    ...Track74
+    ...Track75
+    ...Track76
+    ...Track77
+    ...Track78
+    ...Track79
+    ...Track80
+    ...Track81
+    ...Track82
+    ...Track83
+    ...Track84
+    ...Track85
+    ...Track86
+    ...Track87
+    ...Track88
+    ...Track89
+    ...Track90
+    ...Track91
+    ...Track92
+    ...Track93
+    ...Track94
+    ...Track95
+    ...Track96
+    ...Track97
+    ...Track98
+    ...Track99
+    ...Track100
+    ...Track101
+    ...Track102
+    ...Track103
+    ...Track104
+    ...Track105
+    ...Track106
+    ...Track107
+    ...Track108
+    ...Track109
+  }
+}
+
+fragment Track0 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track1 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track2 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track3 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track4 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track5 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track6 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track7 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track8 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track9 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track10 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track11 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track12 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track13 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track14 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track15 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track16 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track17 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track18 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track19 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track20 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track21 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track22 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track23 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track24 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track25 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track26 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track27 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track28 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track29 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track30 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track31 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track32 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track33 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track34 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track35 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track36 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track37 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track38 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track39 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track40 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track41 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track42 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track43 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track44 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track45 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track46 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track47 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track48 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track49 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track50 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track51 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track52 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track53 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track54 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track55 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track56 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track57 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track58 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track59 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track60 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track61 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track62 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track63 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track64 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track65 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track66 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track67 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track68 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track69 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track70 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track71 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track72 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track73 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track74 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track75 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track76 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track77 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track78 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track79 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track80 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track81 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track82 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track83 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track84 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track85 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track86 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track87 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track88 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track89 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track90 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track91 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track92 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track93 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track94 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track95 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track96 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track97 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track98 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track99 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track100 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track101 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track102 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track103 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track104 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track105 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track106 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track107 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track108 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}
+
+fragment Track109 on Track {
+  TrackId_opendd
+  Name
+  AlbumId
+  GenreId
+  Genre {
+    Name
+  }
+  Album {
+    AlbumId
+    Title
+  }
+}

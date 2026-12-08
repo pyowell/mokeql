@@ -86,6 +86,12 @@ An AgentContext limit (max rows, required filters) that only narrows what a role
 **Tier 1 cache**:
 A cache of a pure function of the request's inputs: metadata, role, query text, operation name and variable values, and for the plan cache also session variables and forwarded headers (normalized query, plan cache, per-role schema; ADR 0015). It holds no data and cannot go stale, so it is always on, and a cache instance lives per metadata version.
 
+**Persisted query**:
+A request sent by the SHA-256 of its query text instead of the text (Apollo's automatic persisted queries protocol), which the engine looks up in its tier 1 caches; optional, for speed, never an allowlist (ADR 0019).
+
+**Persisted-query store**:
+The tier 1 cache from a persisted query's SHA-256 to its text, filled at run time by requests that send the text with its id, once that text has normalized (ADR 0019).
+
 **Result cache**:
 A cache of query results, keyed by role and session variables; off unless a model's CachePolicy turns it on.
 _Avoid_: response cache, query cache

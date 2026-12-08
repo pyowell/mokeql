@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015)
+// MokeQL modified this upstream file: exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015), and the persisted-query answer types (ADR 0019)
 mod error;
 mod execute;
 mod explain;
@@ -19,7 +19,10 @@ pub use query::{
     set_request_metadata_attributes, set_usage_attributes,
 };
 pub use steps::{build_ir, build_request_plan, generate_ir, normalize_request, parse_query};
-pub use tier1::{NormalizedRequest, parse_and_normalize};
+pub use tier1::{
+    Answer, NormalizedRequest, PersistedQueryNotFound, parse_and_normalize,
+    parse_and_normalize_request,
+};
 pub use types::{GraphQLErrors, GraphQLResponse};
 
 #[cfg(test)]

@@ -14,6 +14,10 @@
 //! 2. **Resident size at the bound.** The cache, filled past its bound with
 //!    distinct entries of the bench inputs, and the heap it then holds,
 //!    moka's own structures included.
+//! 3. **The persisted-query store** (ADR 0019), filled past its bound with
+//!    distinct texts of two lengths: the heap it holds, and per entry beyond
+//!    its text, which `STORE_ENTRY_OVERHEAD_BYTES` (with the 32-byte digest)
+//!    must cover.
 //!
 //! `cargo bench -p tier1-cache --bench tier1_memory` prints tables.
 //! dhat replaces the allocator, so this target times nothing.
@@ -37,6 +41,7 @@ use authn_core::{Identity, Role, Session};
 use graphql_schema::GDS;
 use lang_graphql::http::RawRequest;
 use support::{INPUTS, Pipeline, engine_tests, parse, pipeline, read_json, try_schema};
+use tier1_cache::persisted::{Digest, STORE_BOUND_BYTES, STORE_ENTRY_OVERHEAD_BYTES, Store};
 use tier1_cache::{
     NORMALIZED_BOUND_BYTES, NORMALIZED_BYTES_PER_TEXT_BYTE, NormalizedKey, Tier1Caches,
 };
@@ -309,6 +314,58 @@ fn at_the_bounds() {
     );
 }
 
+/// Fills the persisted-query store past its bound with texts of `len` bytes
+/// and reports the heap it holds.
+fn store_at_the_bound(len: usize) {
+    let filler = "#".repeat(len);
+    let mut texts = 0u64;
+    let (store, heap) = kept(|| {
+        let store = Store::new();
+        let mut n = 0u64;
+        loop {
+            let mut text = format!("query Q{n} {{ a }}\n{filler}");
+            text.truncate(len.max(16));
+            store.register(Digest::of(&text), Arc::from(text));
+            n += 1;
+            if n.is_multiple_of(256) {
+                store.run_pending_tasks();
+                let size = store.size();
+                if size.weighed_bytes * 10 >= STORE_BOUND_BYTES * 9 && n > size.entries * 12 / 10 {
+                    break;
+                }
+            }
+        }
+        store.run_pending_tasks();
+        texts = n;
+        store
+    });
+    let size = store.size();
+    let text_bytes = size.entries * len.max(16) as u64;
+    println!(
+        "| persisted store, {len} B texts ({texts} sent) | {} | {} | {} | {heap} | {:.2} | {:.0} |",
+        STORE_BOUND_BYTES / (1024 * 1024),
+        size.entries,
+        size.weighed_bytes,
+        heap as f64 / STORE_BOUND_BYTES as f64,
+        heap.saturating_sub(text_bytes) as f64 / size.entries.max(1) as f64,
+    );
+}
+
+/// The store at its bound, with short and long texts.
+fn the_store() {
+    println!();
+    println!(
+        "Persisted-query store at the bound (dhat; overhead in use: {STORE_ENTRY_OVERHEAD_BYTES} + 32 bytes per entry):"
+    );
+    println!(
+        "| store | bound (MiB) | entries | weighed bytes | heap bytes | heap / bound | heap per entry beyond its text |"
+    );
+    println!("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    for len in [128, 4096] {
+        store_at_the_bound(len);
+    }
+}
+
 fn main() {
     let _profiler = dhat::Profiler::builder().testing().build();
     println!(
@@ -317,4 +374,5 @@ fn main() {
     let samples = corpus();
     ratios(&samples);
     at_the_bounds();
+    the_store();
 }

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015)
+// MokeQL modified this upstream file: serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015); takes persisted queries by id (ADR 0019)
 use std::sync::Arc;
 
 use axum::{
@@ -9,8 +9,10 @@ use axum::{
 use futures_util::FutureExt;
 
 use crate::EngineState;
+use crate::middleware::persisted_rejection;
 use hasura_authn_core::Session;
 use lang_graphql as gql;
+use tier1_cache::persisted;
 use tracing_util::{SpanVisibility, Successful, set_status_on_current_span};
 
 #[allow(clippy::print_stdout)]
@@ -18,8 +20,13 @@ pub async fn handle_request(
     headers: axum::http::header::HeaderMap,
     State(state): State<EngineState>,
     Extension(session): Extension<Session>,
-    Json(request): Json<gql::http::RawRequest>,
+    Json(body): Json<persisted::Body>,
 ) -> axum::response::Response {
+    // a request sent as text runs as before; by id, see ADR 0019
+    let persisted::Resolved { request, persisted } = match persisted::resolve(body) {
+        Ok(resolved) => resolved,
+        Err(rejection) => return persisted_rejection(rejection),
+    };
     let tracer = tracing_util::global_tracer();
     let response = tracer
         .in_span_async(
@@ -29,21 +36,21 @@ pub async fn handle_request(
             || {
                 {
                     Box::pin(async move {
-                        let (_operation_type, graphql_response) =
-                            graphql_frontend::execute_query_with_caches(
-                                state.tier1.as_deref(),
-                                state.expose_internal_errors,
-                                &state.http_context,
-                                &state.graphql_state,
-                                &state.resolved_metadata,
-                                &session,
-                                &headers,
-                                request,
-                                None,
-                            )
-                            .await;
-
-                        graphql_response
+                        let answer = graphql_frontend::execute_query_with_caches(
+                            state.tier1.as_deref(),
+                            state.expose_internal_errors,
+                            &state.http_context,
+                            &state.graphql_state,
+                            &state.resolved_metadata,
+                            &session,
+                            &headers,
+                            request,
+                            persisted,
+                            None,
+                        )
+                        .await
+                        .map(|(_operation_type, graphql_response)| graphql_response);
+                        graphql_frontend::Answer::from(answer)
                     })
                 }
             },
@@ -56,6 +63,12 @@ pub async fn handle_request(
     // of `Traceable` trait for `AxumResponse` struct. The said struct just wraps the `axum::response::Response`.
     // The only way to determine the error is to inspect the status code from the `Response` struct.
     // In `/graphql` API, all responses are sent with `200` OK including errors, which leaves no way to deduce errors in the tracing middleware.
+    let response = match response {
+        graphql_frontend::Answer::Response(response) => response,
+        graphql_frontend::Answer::PersistedQueryNotFound => {
+            return persisted_rejection(persisted::Rejection::NotFound);
+        }
+    };
     set_status_on_current_span(&response);
     let response = response.inner();
     tracer

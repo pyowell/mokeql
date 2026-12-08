@@ -1,4 +1,5 @@
-//! What the in-process engine tests share (`stage_spans.rs`, `server_timing.rs`): the custom
+//! What the in-process engine tests share (`stage_spans.rs`, `server_timing.rs`,
+//! `persisted_queries.rs`): the custom
 //! connector and the engine's own routes served over TCP from the test process, on the
 //! metadata of the engine test that joins the custom connector, and a span processor that
 //! keeps every span that ends.
@@ -76,6 +77,15 @@ pub fn noauth_config() -> String {
 /// that joins the custom connector (its local Movie to Actors relationship), with the custom
 /// connector's link pointed at `connector_url`, under `auth_config`.
 pub async fn start_engine(connector_url: &str, auth_config: &str) -> SocketAddr {
+    start_engine_with(connector_url, auth_config, &[]).await
+}
+
+/// [`start_engine`], with `objects` (such as a plugin hook) added to the first subgraph.
+pub async fn start_engine_with(
+    connector_url: &str,
+    auth_config: &str,
+    objects: &[Value],
+) -> SocketAddr {
     let metadata = compose_metadata(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests"),
         &[
@@ -84,6 +94,7 @@ pub async fn start_engine(connector_url: &str, auth_config: &str) -> SocketAddr 
             "execute/common_metadata/custom_connector_v02_schema.json",
         ],
         connector_url,
+        objects,
     );
     let (resolved_metadata, auth_config) = engine::resolve_metadata(
         &metadata,
@@ -126,8 +137,8 @@ pub async fn serve(app: Router) -> SocketAddr {
 }
 
 /// The subgraphs of every file, in order, under one version, as the engine's tests compose
-/// them, with the `custom` data connector's URL replaced.
-fn compose_metadata(dir: &Path, files: &[&str], connector_url: &str) -> String {
+/// them, with the `custom` data connector's URL replaced and `objects` added to the first.
+fn compose_metadata(dir: &Path, files: &[&str], connector_url: &str, objects: &[Value]) -> String {
     let mut version = None;
     let mut subgraphs = Vec::new();
     for file in files {
@@ -140,6 +151,11 @@ fn compose_metadata(dir: &Path, files: &[&str], connector_url: &str) -> String {
         if let Some(subgraphs_of_file) = document["subgraphs"].as_array_mut() {
             subgraphs.append(subgraphs_of_file);
         }
+    }
+    if let Some(first) = subgraphs.first_mut()
+        && let Some(list) = first["objects"].as_array_mut()
+    {
+        list.extend(objects.iter().cloned());
     }
     for subgraph in &mut subgraphs {
         for object in subgraph["objects"].as_array_mut().into_iter().flatten() {

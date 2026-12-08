@@ -1,0 +1,78 @@
+{
+  "name": "persisted",
+  "description": "Persisted queries (ADR 0019, docs/adr/0019-persisted-queries-by-hash.md): the chinook workload's stack (ndc-postgres, noAuth, role admin) and profiles, with one query sent two ways at three lengths. Each pair is the same request sent as text and by the SHA-256 of its text alone (send: persisted, pair_of its text twin): chinook's tracks_by_album (126 bytes), and the same root field with its selection spread over named fragments on Track (TrackId_opendd Name AlbumId GenreId Genre { Name } Album { AlbumId Title }, repeated under new names, indented as client tooling writes it) to 16 KiB (persisted/tracks_by_album_16k.graphql, 16,486 bytes, 110 fragments) and 64 KiB (persisted/tracks_by_album_64k.graphql, 65,561 bytes, 435 fragments). Fields with the same name and arguments merge, so both long texts return the same rows. All use albumId 3. Requests go round robin, so each pair runs interleaved in one process. A request sent by id registers its text in warm-up (PersistedQueryNotFound, then the text with the id); the measured phase should have no registrations. The report gives each id request's p50 and p99 as a percentage of its twin's, per run and across runs (pairs).",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "tracks_by_album_text",
+      "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    },
+    {
+      "name": "tracks_by_album_id",
+      "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum",
+      "send": "persisted",
+      "pair_of": "tracks_by_album_text"
+    },
+    {
+      "name": "tracks_by_album_16k_text",
+      "query_file": "crates/latency-harness/workloads/persisted/tracks_by_album_16k.graphql",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    },
+    {
+      "name": "tracks_by_album_16k_id",
+      "query_file": "crates/latency-harness/workloads/persisted/tracks_by_album_16k.graphql",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum",
+      "send": "persisted",
+      "pair_of": "tracks_by_album_16k_text"
+    },
+    {
+      "name": "tracks_by_album_64k_text",
+      "query_file": "crates/latency-harness/workloads/persisted/tracks_by_album_64k.graphql",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    },
+    {
+      "name": "tracks_by_album_64k_id",
+      "query_file": "crates/latency-harness/workloads/persisted/tracks_by_album_64k.graphql",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum",
+      "send": "persisted",
+      "pair_of": "tracks_by_album_64k_text"
+    }
+  ],
+    "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" },
+    { "name": "all-cores-c1", "concurrency": 1, "engine_cores": "all" },
+    { "name": "all-cores-c8", "concurrency": 8, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}
