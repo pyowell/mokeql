@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: depends on mokeql-brand for the JWT role claim names
+# MokeQL modified this upstream file: depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies
 [package]
 name = "hasura-authn-jwt"
 version.workspace = true
@@ -7,6 +7,18 @@ license.workspace = true
 
 [lib]
 bench = false
+
+# Instruction counts of RS256 verification with 2048- and 3072-bit keys, for
+# the pull-request gate (`cargo xtask bench-gate`). Every bench target named
+# `iai_*` is in the gate.
+[[bench]]
+name = "iai_jwt_verify"
+harness = false
+
+# Wall time of the same two cases (criterion).
+[[bench]]
+name = "jwt_verify"
+harness = false
 
 [dependencies]
 engine-types = { path = "../../engine-types" }
@@ -28,7 +40,10 @@ url = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+criterion = { workspace = true }
+iai-callgrind = { workspace = true }
 jsonwebkey = { workspace = true }
+mimalloc = { workspace = true }
 mockito = { workspace = true }
 openssl = { workspace = true }
 tokio = { workspace = true }
