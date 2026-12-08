@@ -318,3 +318,74 @@ async fn the_first_failing_sibling_in_order_gives_the_error() {
     collections.sort();
     assert_eq!(collections, ["a", "b", "c", "n"]);
 }
+
+/// Left-hand rows with a local relationship `rel` whose rows carry the join key;
+/// the second row's relationship has the rows given.
+fn lhs_with_relationship(second_rows: &Value) -> rowset_writer::RawResponse {
+    let body = json!([{"rows": [
+        {KEY: 1, "rel": {"rows": [{KEY: 1}, {KEY: 2}]}},
+        {KEY: 2, "rel": {"rows": second_rows}}
+    ]}]);
+    rowset_writer::RawResponse::decode(serde_json::to_vec(&body).unwrap()).unwrap()
+}
+
+/// A remote join `a` below the local relationship `rel`.
+fn below_relationship(link: &Arc<DataConnectorLink>) -> JoinLocations {
+    locations([(
+        "rel",
+        Location {
+            join_node: JoinNode::Local(plan_types::LocationKind::LocalRelationship),
+            rest: locations([("a", remote(link, "a", JoinLocations::new()))]),
+        },
+    )])
+}
+
+#[tokio::test]
+async fn a_remote_join_below_a_local_relationship_is_recorded_for_its_rows() {
+    let (_stub, link) = start_stub(Stub::default()).await;
+    let mut rows = lhs_with_relationship(&json!([{KEY: 3}]));
+    run_joins(&mut rows, &below_relationship(&link))
+        .await
+        .unwrap();
+    assert!(!rows.joins().is_empty());
+
+    // The typed rows (JSON:API's) are upstream's: the relationship's `RowSet`
+    // parsed, each of its rows given the joined `RowSet`, and written back.
+    let joined = |key: i64| {
+        serde_json::to_value(
+            serde_json::from_value::<ndc_models::RowSet>(
+                json!({"rows": [{KEY: key, "name": format!("a-{key}")}]}),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let rel = |keys: &[i64]| {
+        serde_json::to_value(
+            serde_json::from_value::<ndc_models::RowSet>(json!({
+                "rows": keys.iter().map(|&key| json!({KEY: key, "a": joined(key)})).collect::<Vec<_>>()
+            }))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let rows = to_json(&rows);
+    assert_eq!(
+        rows[0]["rows"],
+        json!([{KEY: 1, "rel": rel(&[1, 2])}, {KEY: 2, "rel": rel(&[3])}]),
+        "{rows:#}"
+    );
+}
+
+#[tokio::test]
+async fn a_local_relationship_with_null_rows_fails_the_join_as_before() {
+    // Upstream's join failed when it met a local relationship whose rows were
+    // null on its way to the rows to join into; the join still does.
+    let (_stub, link) = start_stub(Stub::default()).await;
+    let mut rows = lhs_with_relationship(&Value::Null);
+    let error = run_joins(&mut rows, &below_relationship(&link))
+        .await
+        .unwrap_err();
+    let error = format!("{error:?}");
+    assert!(error.contains("expected row; encountered null"), "{error}");
+}

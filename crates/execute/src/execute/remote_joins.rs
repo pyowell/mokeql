@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: sibling remote join nodes fetch their right-hand sides concurrently, then merge in order; joins on raw rows (rowset_writer::RawResponse), the right-hand rows parsed (ADR 0014 step 2)
+// MokeQL modified this upstream file: sibling remote join nodes fetch their right-hand sides concurrently, then merge in order; joins on raw rows (rowset_writer::RawResponse), the right-hand rows handed to the writer as a side table (ADR 0014 step 2)
 //! Implements execution of Remote Joins
 //!
 //! # Introduction
@@ -68,10 +68,16 @@
 //!
 //! Sibling remote join nodes (those collected from the same LHS response) run
 //! steps 2 to 4 concurrently, then step 5 one by one in their original order.
+//!
+//! Step 5 does not write the RHS rows into the LHS rows: it records the RHS
+//! response, with its raw leaves, in the LHS response's side table of remote
+//! joins (`rowset_writer::Joins`), at the join's location and keyed by
+//! variable set, and the writer reads it from there (ADR 0014 step 2). Only
+//! a command's value (`__value`) still gets the RHS rows written in.
 use metadata_resolve::{Qualified, QualifiedTypeName, QualifiedTypeReference};
 use open_dds::types::CustomTypeName;
 use serde_json as json;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use tracing_util::SpanVisibility;
 
 use plan_types::{ProcessResponseAs, RemoteJoinObjectFieldMapping};
@@ -148,6 +154,7 @@ pub async fn execute_join_locations(
         let Some(FetchedJoinNode {
             variable_sets,
             location_path,
+            null_rows_on_path,
             join_node,
             remote_alias,
             target_response,
@@ -160,23 +167,35 @@ pub async fn execute_join_locations(
             "Join responses for remote query",
             SpanVisibility::Internal,
             || {
-                // from `Vec<RowSet>` create `HashMap<Argument, RowSet>`; the right-hand rows are
-                // parsed, to be written into the left-hand rows as values (#89 replaces this with a
-                // side table)
-                let rhs_response: HashMap<RemoteJoinVariableSet, ndc_models::RowSet> =
-                    variable_sets
-                        .into_iter()
-                        .zip(target_response.into_rowsets()?)
-                        .collect();
-
-                join::join_responses(
-                    &location_path,
-                    &join_node,
-                    &remote_alias,
-                    lhs_response,
-                    lhs_response_type,
-                    &rhs_response,
-                )
+                if let ProcessResponseAs::CommandResponse { .. } = lhs_response_type {
+                    // A command's value: from `Vec<RowSet>` create
+                    // `HashMap<Argument, RowSet>`, the right-hand rows parsed (with
+                    // the joins of their own sub-tree), and write them into the value.
+                    let rhs_response: HashMap<RemoteJoinVariableSet, ndc_models::RowSet> =
+                        variable_sets
+                            .into_iter()
+                            .zip(target_response.into_rowsets()?)
+                            .collect();
+                    join::join_command_responses(
+                        &location_path,
+                        &join_node,
+                        &remote_alias,
+                        lhs_response,
+                        lhs_response_type,
+                        &rhs_response,
+                    )
+                } else {
+                    // Rows: the right-hand rows go to the writer as a side table.
+                    join::record_remote_rows(
+                        &location_path,
+                        null_rows_on_path,
+                        &join_node,
+                        &remote_alias,
+                        lhs_response,
+                        variable_sets,
+                        target_response,
+                    )
+                }
             },
         )?;
     }
@@ -186,8 +205,10 @@ pub async fn execute_join_locations(
 /// A join node whose right-hand side has been fetched, with the joins of its
 /// sub-tree already done, ready to be merged into the left-hand rows.
 struct FetchedJoinNode {
-    variable_sets: HashSet<RemoteJoinVariableSet>,
+    /// In the order they were sent, which is the order of the RHS `RowSet`s.
+    variable_sets: Vec<RemoteJoinVariableSet>,
     location_path: Vec<collect::LocationInfo>,
+    null_rows_on_path: bool,
     join_node: plan_types::RemoteJoin,
     remote_alias: String,
     target_response: rowset_writer::RawResponse,
@@ -209,6 +230,7 @@ async fn fetch_join_node(
     let ExecutableJoinNode {
         variable_sets,
         location_path,
+        null_rows_on_path,
         mut join_node,
         sub_tree,
         remote_alias,
@@ -219,6 +241,9 @@ async fn fetch_join_node(
     if variable_sets.is_empty() {
         return Ok(None);
     }
+    // Fix the order once: the variables are sent in it, and the RHS `RowSet`s
+    // come back in it.
+    let variable_sets: Vec<RemoteJoinVariableSet> = variable_sets.into_iter().collect();
 
     // patch the target/RHS IR with variable values
     let foreach_variables: Vec<BTreeMap<plan_types::VariableName, json::Value>> = variable_sets
@@ -285,6 +310,7 @@ async fn fetch_join_node(
     Ok(Some(FetchedJoinNode {
         variable_sets,
         location_path,
+        null_rows_on_path,
         join_node,
         remote_alias,
         target_response,

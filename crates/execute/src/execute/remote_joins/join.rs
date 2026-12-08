@@ -1,25 +1,87 @@
-// MokeQL modified this upstream file: writes the right-hand rows into raw left-hand rows as parsed leaves (ADR 0014 step 2)
+// MokeQL modified this upstream file: records the right-hand rows in the left-hand response's side table for the writer instead of writing them into the left-hand rows; only a command's value still gets them written in (ADR 0014 step 2)
 //! Implements the join phase of Remote Joins execution
 
 use indexmap::IndexMap;
 use ndc_models::{self};
 use nonempty::NonEmpty;
 use serde_json as json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use plan_types::{FUNCTION_IR_VALUE_COLUMN_NAME, ProcessResponseAs};
-use rowset_writer::{Leaf, RawResponse, RawRow};
+use rowset_writer::{Leaf, RawResponse, RemoteRows, Through};
 
 use super::collect::LocationInfo;
 use super::{collect, error};
 use plan_types::{LocationKind, RemoteJoin, RemoteJoinVariableSet};
 
+/// Hands the RHS response to the LHS response's side table of remote joins,
+/// at the join's location and keyed by variable set, for the writer to read
+/// where the output shape reaches `remote_alias`. The LHS rows are not
+/// touched, and the RHS rows keep their raw leaves (ADR 0014 step 2, #89).
+///
+/// A row's key is its join columns' values, in the order of the variables of
+/// the variable set (a missing column is null), as `collect` made the
+/// variable sets.
+pub(crate) fn record_remote_rows(
+    location_path: &[LocationInfo],
+    null_rows_on_path: bool,
+    join_node: &RemoteJoin,
+    remote_alias: &str,
+    lhs_response: &mut RawResponse,
+    variable_sets: Vec<RemoteJoinVariableSet>,
+    rhs_response: RawResponse,
+) -> Result<(), error::FieldError> {
+    // Upstream's join failed on a local relationship with null rows on the
+    // way to the join, once it had RHS rows to join.
+    if null_rows_on_path {
+        return Err(error::FieldInternalError::InternalGeneric {
+            description: "expected row; encountered null".into(),
+        }
+        .into());
+    }
+    // The variable set's order (a `BTreeMap` by variable name), with the
+    // column each variable takes its value from.
+    let key_columns: BTreeMap<_, _> = collect::get_join_fields(join_node)
+        .into_iter()
+        .map(|join_field| {
+            (
+                join_field.variable_name,
+                join_field.source_field_alias.0.clone(),
+            )
+        })
+        .collect();
+    // In the order the variable sets were sent, which is the order of the
+    // RHS `RowSet`s.
+    let keys = variable_sets.into_iter().map(|variable_set| {
+        variable_set
+            .into_values()
+            .map(|variable| variable.value)
+            .collect()
+    });
+    let rows = RemoteRows::new(key_columns.into_values().collect(), keys, rhs_response);
+    let path: Vec<(&str, Through)> = location_path
+        .iter()
+        .map(|location| {
+            (
+                location.alias.as_str(),
+                match location.location_kind {
+                    LocationKind::LocalRelationship => Through::Relationship,
+                    LocationKind::NestedData => Through::Nested,
+                },
+            )
+        })
+        .collect();
+    lhs_response.joins_mut().insert(&path, remote_alias, rows);
+    Ok(())
+}
+
 /// Inserts values in the LHS response from values in RHS response, based on the
-/// mapping field
+/// mapping field, for a command's response: the RHS value goes into the
+/// command's value (`__value`), as upstream's join did.
 ///
 /// Lookup the argument in `rhs_response` and substitute that value in
 /// `lhs_response`
-pub(crate) fn join_responses(
+pub(crate) fn join_command_responses(
     location_path: &[LocationInfo],
     join_node: &RemoteJoin,
     remote_alias: &str,
@@ -31,35 +93,20 @@ pub(crate) fn join_responses(
     for row_set in rowsets.iter_mut() {
         if let Some(rows) = row_set.rows.as_mut() {
             for row in rows.iter_mut() {
-                // TODO: have a better interface of traversing through the
-                // response tree, especially for commands
-                let command_result_value = row.get_mut(body, FUNCTION_IR_VALUE_COLUMN_NAME);
-                match command_result_value {
-                    // it's a command response; traversing the response tree is
-                    // different
-                    Some(leaf) => {
-                        let mut row_field_value =
-                            ndc_models::RowFieldValue(leaf.cell(body).to_value()?);
-                        join_command_response(
-                            location_path,
-                            lhs_response_type,
-                            join_node,
-                            remote_alias,
-                            &mut row_field_value,
-                            rhs_response,
-                        )?;
-                        *leaf = Leaf::Value(Box::new(row_field_value.0));
-                    }
-                    None => {
-                        insert_value_into_raw_row(
-                            location_path,
-                            join_node,
-                            body,
-                            row,
-                            remote_alias,
-                            rhs_response,
-                        )?;
-                    }
+                // A command's row without its value fails in `collect`
+                // ("missing field: __value") before any join.
+                if let Some(leaf) = row.get_mut(body, FUNCTION_IR_VALUE_COLUMN_NAME) {
+                    let mut row_field_value =
+                        ndc_models::RowFieldValue(leaf.cell(body).to_value()?);
+                    join_command_response(
+                        location_path,
+                        lhs_response_type,
+                        join_node,
+                        remote_alias,
+                        &mut row_field_value,
+                        rhs_response,
+                    )?;
+                    *leaf = Leaf::Value(Box::new(row_field_value.0));
                 }
             }
         }
@@ -173,57 +220,6 @@ fn join_command_response(
         }
     }
     Ok(())
-}
-
-/// [`insert_value_into_row`] for a top-level raw row: the RHS value becomes a
-/// parsed leaf, and a nested location's column is parsed, joined into as
-/// before, and kept as a parsed leaf.
-fn insert_value_into_raw_row(
-    location_path: &[LocationInfo],
-    join_node: &RemoteJoin,
-    body: &[u8],
-    row: &mut RawRow,
-    remote_alias: &str,
-    rhs_response: &HashMap<RemoteJoinVariableSet, ndc_models::RowSet>,
-) -> Result<(), error::FieldError> {
-    match NonEmpty::from_slice(location_path) {
-        // no location path; so remote join available at this level
-        None => {
-            let join_fields = collect::get_join_fields(join_node);
-            let argument = collect::extract_raw_variable_set(&join_fields, body, row)?;
-            let rhs_value = json::to_value(rhs_response.get(&argument))?;
-            row.insert(body, remote_alias, rhs_value);
-            Ok(())
-        }
-        // if there is a location path, traverse the location path to get to
-        // nested rows, and insert value
-        Some(nonempty_path) => {
-            let (
-                LocationInfo {
-                    alias,
-                    location_kind,
-                },
-                path_tail,
-            ) = nonempty_path.split_first();
-            let leaf = row.get_mut(body, alias.as_str()).ok_or_else(|| {
-                error::FieldInternalError::InternalGeneric {
-                    // upstream's text, literally (as in `insert_value_into_row`)
-                    description: "unexpected: could not find {key} in row".into(),
-                }
-            })?;
-            let mut row_field_val = ndc_models::RowFieldValue(leaf.cell(body).to_value()?);
-            visit_location_path_and_insert_value(
-                *location_kind,
-                &mut row_field_val,
-                path_tail,
-                join_node,
-                ndc_models::FieldName::from(remote_alias),
-                rhs_response,
-            )?;
-            *leaf = Leaf::Value(Box::new(row_field_val.0));
-            Ok(())
-        }
-    }
 }
 
 /// Traverse 'LocationInfo' and insert corresponding RHS response value in a LHS

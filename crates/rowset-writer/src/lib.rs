@@ -25,6 +25,7 @@
 //! ```
 
 mod error;
+mod joins;
 #[cfg(feature = "prototype")]
 pub mod raw;
 mod raw_value;
@@ -37,6 +38,7 @@ mod write;
 mod write_response;
 
 pub use error::WriteError;
+pub use joins::{Joins, RemoteRows, Through};
 pub use rows::{Cell, Leaf, RawResponse, RawRow, RawRowSet, Span};
 pub use shape::{
     AggregateField, AggregateShape, Cardinality, CommandShape, FieldSource, GlobalIdColumn,

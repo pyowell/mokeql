@@ -231,6 +231,19 @@ impl OutputShape {
 }
 
 impl FieldSource {
+    /// The one column this source reads, for a column, a nested value, a
+    /// relationship, its aggregates or a relationship to a command.
+    pub(crate) fn column(&self) -> Option<&FieldName> {
+        match self {
+            FieldSource::Constant(_) | FieldSource::GlobalId { .. } => None,
+            FieldSource::Column(column)
+            | FieldSource::Nested { column, .. }
+            | FieldSource::Relationship { column, .. }
+            | FieldSource::Aggregates { column, .. }
+            | FieldSource::Command { column, .. } => Some(column),
+        }
+    }
+
     /// The columns this source reads from its row, in the order it reads them.
     fn columns(&self) -> impl Iterator<Item = &str> {
         let (single, many): (Option<&FieldName>, &[GlobalIdColumn]) = match self {
