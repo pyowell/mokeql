@@ -27,3 +27,4 @@ Decided Dec 6, 2026, on [#5](https://github.com/pyowell/mokeql/issues/5), as a t
 - [As built: the open loop and generated sessions in the latency harness (#134)](0013/as-built/134-open-loop-and-sessions.md)
 - [As built: MCP stages, profiles that run each request alone, and the twin row check (#104)](0013/as-built/104-mcp-stages-alone-twin-check.md)
 - [As built: shuffled request order in the latency harness (#143)](0013/as-built/143-shuffled-order.md)
+- [As built: stages of MCP list methods, a user per request, and synthetic supergraphs (#105)](0013/as-built/105-list-methods-users-synthetic.md)

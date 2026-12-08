@@ -326,7 +326,7 @@ async fn check_twins(client: &reqwest::Client, shared: &Shared) -> anyhow::Resul
 }
 
 /// Request `index` sent once, unsampled, with its text if it is sent by id,
-/// as the workload's first user if it has users: the body of its reply,
+/// as its own user, or the workload's first if it has users: the body of its reply,
 /// which must not be an error.
 async fn send_once(
     client: &reqwest::Client,
@@ -340,7 +340,11 @@ async fn send_once(
         .as_ref()
         .map_or_else(|| prepared.body.clone(), |p| p.register.clone());
     let mut headers = prepared.headers.clone();
-    if let Some(token) = shared.tokens.first() {
+    let user = shared
+        .workload
+        .user_of(&shared.workload.requests[index])
+        .unwrap_or(0);
+    if let Some(token) = shared.tokens.get(user) {
         headers.insert(AUTHORIZATION, token.clone());
     }
     let (status, answer) = send(client, &prepared.url, body, headers, None)
@@ -964,6 +968,7 @@ mod tests {
             headers: [("x-mokeql-role".to_string(), "user".to_string())].into(),
             draw: std::collections::BTreeMap::new(),
             twin: None,
+            user: None,
             query_file: None,
             send: SendAs::Text,
             pair_of: None,
@@ -1029,6 +1034,37 @@ mod tests {
         shared.next(1).unwrap();
         assert_eq!(shared.sendings[1].load(Ordering::Relaxed), 2);
         assert_eq!(shared.sendings[0].load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_request_that_names_its_user_is_always_sent_as_that_user() {
+        let mut w = workload(true);
+        w.users
+            .push(serde_json::from_value(serde_json::json!({"name": "v", "role": "s"})).unwrap());
+        w.requests[0].user = Some("v".into());
+        w.check().unwrap();
+        let shared = Shared::new(&w, 0, "http://e:1/").unwrap();
+        let bearer = |i: usize| {
+            format!(
+                "Bearer {}",
+                draw::token(w.jwt.as_ref().unwrap(), &w.users[i]).unwrap()
+            )
+        };
+        for _ in 0..50 {
+            let (_, headers, _) = shared.next(0).unwrap();
+            assert_eq!(headers[AUTHORIZATION], bearer(1).as_str());
+        }
+        // The other request still draws its user among both.
+        let drawn: std::collections::BTreeSet<String> = (0..50)
+            .map(|_| {
+                let (_, headers, _) = shared.next(1).unwrap();
+                headers[AUTHORIZATION].to_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(drawn, [bearer(0), bearer(1)].into());
+        // A user no one is called is refused.
+        w.requests[0].user = Some("nobody".into());
+        assert!(w.check().is_err());
     }
 
     #[test]
