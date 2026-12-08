@@ -6,15 +6,24 @@
 //! function the engine's auth middleware calls in JWT mode, with the engine's
 //! default flags (audience validation optional, no role switching). For a
 //! bearer token and a fixed RS256 key it takes the token from the
-//! `Authorization` header, builds the decoding key from the configured PEM
-//! (today on every request: ADR 0020, section 3, moves that to config time),
-//! parses the header, checks the signature, validates `exp` and `iss`,
-//! decodes the claims and builds the identity. It does no I/O, so one poll
-//! finishes it and no async runtime is needed.
+//! `Authorization` header and then:
+//!
+//! - with the verified-token cache off ([`Cache::Off`]), parses the header,
+//!   checks the signature, validates `exp` and `iss`, decodes the claims and
+//!   builds the identity. The decoding key is built once, when the config is
+//!   loaded (ADR 0020, section 3, #156); until #156 it was built from the PEM
+//!   on every request.
+//! - with the cache on and the token not in it (a miss), does the same, plus
+//!   the token's SHA-256 digest, the lookup and the insert.
+//! - with the token in the cache (a hit), digests the token, looks it up,
+//!   re-checks `exp` and `nbf`, and builds the identity: no signature check.
+//!
+//! It does no I/O, so one poll finishes it and no async runtime is needed.
 //!
 //! What a request starts with is built outside the measured call: the
-//! config, the header map and the HTTP client (used only in JWK-URL mode).
-//! No tracer is installed, so the crate's spans are the no-op ones.
+//! config (loaded, so its key is built), the header map and the HTTP client
+//! (used only in JWK-URL mode). No tracer is installed, so the crate's spans
+//! are the no-op ones.
 
 #![allow(dead_code)] // Each bench uses part of this module.
 
@@ -63,6 +72,14 @@ pub fn case(name: &str) -> &'static Case {
 /// The issuer the fixture tokens carry, which the config checks.
 const ISSUER: &str = "https://issuer.example.test";
 
+/// Whether the config's verified-token cache is on (with a lifetime of an
+/// hour, longer than any bench run).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cache {
+    Off,
+    On,
+}
+
 /// Everything one verification takes, built once.
 pub struct Request {
     pub config: JWTConfig,
@@ -72,9 +89,10 @@ pub struct Request {
 
 impl Request {
     /// The engine's JWT config for `case`'s key (fixed RS256, bearer token,
-    /// claims in the default namespace, issuer checked) and a request that
-    /// carries its token.
-    pub fn new(case: &Case) -> Self {
+    /// claims in the default namespace, issuer checked, the verified-token
+    /// cache on or off), loaded as the engine loads it, and a request that
+    /// carries its token. The cache starts empty.
+    pub fn new(case: &Case, cache: Cache) -> Self {
         let config: JWTConfig = serde_json::from_value(json!({
             "key": {
                 "fixed": {
@@ -89,9 +107,13 @@ impl Request {
                     "claimsFormat": "Json",
                     "location": format!("/{}", mokeql_brand::JWT_DEFAULT_NAMESPACE)
                 }
-            }
+            },
+            // A lifetime longer than any bench run, so a hit bench never
+            // outlives its entry (the fixture tokens expire in 2100).
+            "verifiedTokenCache": { "enabled": cache == Cache::On, "maxLifetime": 3600 }
         }))
         .expect("the bench's JWT config parses");
+        config.prepare();
         let mut headers = HeaderMap::new();
         headers.insert(
             AUTHORIZATION,
@@ -103,6 +125,11 @@ impl Request {
             headers,
             client: reqwest::Client::new(),
         }
+    }
+
+    /// Empties the verified-token cache, so the next [`Self::verify`] misses.
+    pub fn clear_cache(&self) {
+        self.config.clear_verified_tokens();
     }
 
     /// One verification, as the engine runs it for this request. Panics if

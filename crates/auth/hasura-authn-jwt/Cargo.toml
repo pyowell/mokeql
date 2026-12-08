@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies
+# MokeQL modified this upstream file: depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies; depends on moka, sha2, foldhash and tokio for the verified-token and JWKS caches
 [package]
 name = "hasura-authn-jwt"
 version.workspace = true
@@ -29,13 +29,17 @@ tracing-util = { path = "../../utils/tracing-util"}
 
 axum = { workspace = true }
 cookie = { workspace = true }
+foldhash = "0.1"
 jsonptr = { workspace = true }
 jsonwebtoken = { workspace = true }
+moka = { workspace = true }
 reqwest = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 url = { workspace = true }
 
 [dev-dependencies]

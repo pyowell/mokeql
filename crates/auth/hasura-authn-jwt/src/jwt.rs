@@ -1,6 +1,5 @@
-// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims
+// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3)
 use std::collections::HashMap;
-use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue};
 use cookie::{self, Cookie};
@@ -18,10 +17,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as SerdeDeError};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use tracing_util::{ErrorVisibility, SpanVisibility, TraceableError};
+use tracing_util::{ErrorVisibility, TraceableError};
 use url::Url;
 
-/// Name of the key, which is by default used to lookup the Hasura claims
+use crate::prepared::{JwtState, Prepared};
+use crate::verified_token_cache;
+
+/// Name of the key, which is by default used to lookup the MokeQL claims
 /// in the claims obtained after decoding the JWT.
 pub(crate) const DEFAULT_HASURA_CLAIMS_NAMESPACE: &str = mokeql_brand::JWT_DEFAULT_NAMESPACE;
 
@@ -100,6 +102,8 @@ pub enum InternalError {
     UnsuccessfulJWKFetch(StatusCode),
     #[error("Algorithm not found in the JWK")]
     AlgorithmNotFoundInJWK,
+    #[error("The JWK set is unavailable: its last fetch failed, less than 10 s ago")]
+    JWKSetUnavailable,
 }
 
 impl Error {
@@ -371,9 +375,75 @@ pub struct JWTConfig {
     pub token_location: JWTTokenLocation,
     /// Mode according to which the JWT auth is configured.
     pub key: JWTKey,
+    /// The cache of verified tokens. Absent: on, with its defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_token_cache: Option<JWTVerifiedTokenCacheConfig>,
+    /// What this config builds once and shares across its requests: the
+    /// decoding keys and the caches. Not part of the config.
+    #[serde(skip)]
+    state: JwtState<Verified>,
+}
+
+/// Settings of the cache of verified tokens. With the cache on, a token that
+/// verified is served from memory, without its signature check, for at most
+/// `maxLifetime` seconds or until its `exp`, whichever is earlier. That is
+/// also the longest a token whose user was disabled, or whose signing key was
+/// revoked without a change to the configured key or key set, stays accepted.
+/// Tokens without `exp` and tokens that fail are never cached.
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Default, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "JWTVerifiedTokenCacheConfig")]
+pub struct JWTVerifiedTokenCacheConfig {
+    /// Whether verified tokens are cached. Default: true.
+    pub enabled: Option<bool>,
+    /// The longest time, in seconds, a verified token is served from the
+    /// cache. Default: 30.
+    pub max_lifetime: Option<u64>,
+    /// The cap, in bytes, on the weighed size of the cached tokens of this
+    /// JWT mode. Past it the least useful entries are evicted. Default:
+    /// 33554432 (32 MiB).
+    pub max_bytes: Option<u64>,
+}
+
+impl JWTVerifiedTokenCacheConfig {
+    fn settings(&self) -> verified_token_cache::Settings {
+        let defaults = verified_token_cache::Settings::default();
+        verified_token_cache::Settings {
+            enabled: self.enabled.unwrap_or(defaults.enabled),
+            max_lifetime_seconds: self.max_lifetime.unwrap_or(defaults.max_lifetime_seconds),
+            max_bytes: self.max_bytes.unwrap_or(defaults.max_bytes),
+        }
+    }
 }
 
 impl JWTConfig {
+    /// Builds what this config shares across its requests: a fixed key's
+    /// decoding key and the verified-token cache. Call it when the config is
+    /// loaded; otherwise the first request builds them. A fixed key that does
+    /// not build is not an error here: each request reports it, as before.
+    pub fn prepare(&self) {
+        let state = self.state();
+        if let JWTKey::Fixed(key_config) = &self.key {
+            state.fixed_key(key_config).ok();
+        }
+    }
+
+    /// Drops every cached verified token (the next request for each verifies
+    /// it in full).
+    pub fn clear_verified_tokens(&self) {
+        self.state().tokens.invalidate_all();
+    }
+
+    pub(crate) fn state(&self) -> &Prepared<Verified> {
+        self.state.get_or_init(|| {
+            self.verified_token_cache
+                .as_ref()
+                .map(JWTVerifiedTokenCacheConfig::settings)
+                .unwrap_or_default()
+        })
+    }
+
     fn example() -> Self {
         let value = json!(
             {
@@ -431,6 +501,9 @@ pub struct HasuraClaims {
     pub custom_claims: HashMap<SessionVariableName, JsonSessionVariableValue>,
 }
 
+/// What a verification produces, and the verified-token cache keeps.
+type Verified = HasuraClaims;
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Claims {
     /// Subject of the JWT.
@@ -451,7 +524,7 @@ pub struct Claims {
 }
 
 /// Gets the decoding key according to the decrypting algorithm
-fn get_decoding_key(secret_config: &JWTKeyConfig) -> Result<DecodingKey, Error> {
+pub(crate) fn get_decoding_key(secret_config: &JWTKeyConfig) -> Result<DecodingKey, Error> {
     let secret_key = secret_config.key.value.as_bytes();
     match secret_config.algorithm {
         jwt::Algorithm::HS256 | jwt::Algorithm::HS384 | jwt::Algorithm::HS512 => {
@@ -469,50 +542,7 @@ fn get_decoding_key(secret_config: &JWTKeyConfig) -> Result<DecodingKey, Error> 
     .map_err(|e| Error::Internal(InternalError::JWTDecodingKeyError(e)))
 }
 
-async fn get_decoding_key_from_jwk_url(
-    http_client: &reqwest::Client,
-    jwk_url: &Url,
-    jwt_authorization_header: &str,
-) -> Result<(Vec<jwt::Algorithm>, jwt::DecodingKey), Error> {
-    let tracer = tracing_util::global_tracer();
-    tracer
-        .in_span_async("fetch_jwk", "Fetch JWK", SpanVisibility::Internal, || {
-            Box::pin(async {
-                let jwk_request = http_client
-                    .get(jwk_url.clone())
-                    .headers(tracing_util::get_trace_headers())
-                    .timeout(Duration::from_secs(60))
-                    .build()
-                    .map_err(InternalError::ReqwestError)?;
-
-                let jwk_response = http_client
-                    .execute(jwk_request)
-                    .await
-                    .map_err(InternalError::ErrorFetchingJWKSet)?;
-                if jwk_response.status().is_success() {
-                    let jwk_set: jwt::jwk::JwkSet = jwk_response
-                        .json()
-                        .await
-                        .map_err(InternalError::ReqwestError)?;
-                    let decoded_header = decode_header(jwt_authorization_header)
-                        .map_err(Error::ErrorDecodingAuthorizationHeader)?;
-                    let kid = decoded_header.kid.ok_or(Error::KidHeaderNotFound)?;
-                    let jwk = jwk_set
-                        .find(kid.as_str())
-                        .ok_or(InternalError::NoMatchingJWKFound { kid })?;
-                    let decoding_key = jwt::DecodingKey::from_jwk(jwk)
-                        .map_err(InternalError::JWTDecodingKeyError)?;
-                    let acceptable_algorithms = get_acceptable_algorithms_for_key(jwk);
-                    Ok((acceptable_algorithms, decoding_key))
-                } else {
-                    Err(InternalError::UnsuccessfulJWKFetch(jwk_response.status()))?
-                }
-            })
-        })
-        .await
-}
-
-fn get_acceptable_algorithms_for_key(jwk: &jwt::jwk::Jwk) -> Vec<jwt::Algorithm> {
+pub(crate) fn get_acceptable_algorithms_for_key(jwk: &jwt::jwk::Jwk) -> Vec<jwt::Algorithm> {
     match &jwk.algorithm {
         // Elliptic curve family algorithms
         jsonwebtoken::jwk::AlgorithmParameters::EllipticCurve(_) => {
@@ -615,15 +645,38 @@ pub(crate) async fn decode_and_parse_hasura_claims(
     jwt: String,
     audience_validation_mode: AudienceValidationMode,
 ) -> Result<HasuraClaims, Error> {
-    let (acceptable_algorithms, decoding_key) = match &jwt_config.key {
-        JWTKey::Fixed(conf) => (vec![conf.algorithm], get_decoding_key(conf)?),
+    // MokeQL: a token that verified recently is served from the
+    // verified-token cache (ADR 0020, section 3); `nbf` and `exp` are
+    // re-checked against the clock on every hit.
+    let state = jwt_config.state();
+    let now = jwt::get_current_timestamp();
+    let token_key = state.tokens.key(&jwt, audience_validation_mode as u8);
+    if let Some(verified) = state.tokens.get(token_key.as_ref(), now) {
+        return Ok(verified);
+    }
+    // Read before the keys: a key change during this verification drops
+    // what it caches. A key set this request refreshes itself comes with
+    // the generation of that change.
+    let mut key_generation = state.tokens.generation();
+
+    let prepared_key = match &jwt_config.key {
+        JWTKey::Fixed(conf) => state.fixed_key(conf)?,
         JWTKey::JwkFromUrl(jwk_url) => {
-            get_decoding_key_from_jwk_url(http_client, jwk_url, &jwt).await?
+            let kid = decode_header(&jwt)
+                .map_err(Error::ErrorDecodingAuthorizationHeader)?
+                .kid
+                .ok_or(Error::KidHeaderNotFound)?;
+            state
+                .jwks
+                .key(http_client, jwk_url, &kid, || {
+                    key_generation = state.tokens.invalidate_all();
+                })
+                .await?
         }
     };
 
     let mut validation = Validation::default();
-    validation.algorithms = acceptable_algorithms;
+    validation.algorithms.clone_from(&prepared_key.algorithms);
     validation.validate_aud = match audience_validation_mode {
         AudienceValidationMode::Required => true,
         AudienceValidationMode::Optional => false,
@@ -642,7 +695,7 @@ pub(crate) async fn decode_and_parse_hasura_claims(
         validation.leeway = leeway;
     }
 
-    let claims: serde_json::Value = decode(&jwt, &decoding_key, &validation)
+    let claims: serde_json::Value = decode(&jwt, &prepared_key.key, &validation)
         .map_err(categorize_jwt_error)?
         .claims;
 
@@ -712,7 +765,14 @@ pub(crate) async fn decode_and_parse_hasura_claims(
     if !(hasura_claims.allowed_roles).contains(&hasura_claims.default_role) {
         return Err(Error::DisallowedDefaultRole);
     }
-    Ok(hasura_claims)
+    Ok(state.tokens.remember(
+        token_key,
+        key_generation,
+        &claims,
+        now,
+        jwt.len(),
+        hasura_claims,
+    ))
 }
 
 pub(crate) fn get_authorization_token(

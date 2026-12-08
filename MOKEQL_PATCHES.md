@@ -19,13 +19,14 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
 | `crates/auth/hasura-authn-core/src/lib.rs` | tests expect the role under x-mokeql-role |
-| `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies |
+| `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies; depends on moka, sha2, foldhash and tokio for the verified-token and JWKS caches |
 | `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims |
-| `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims |
+| `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3) |
+| `crates/auth/hasura-authn-jwt/src/lib.rs` | adds the JWKS cache, the keys built once and the verified-token cache (ADR 0020, section 3) |
 | `crates/auth/hasura-authn-noauth/src/lib.rs` | the example noAuth config sets an x-mokeql-* session variable |
 | `crates/auth/hasura-authn-webhook/src/webhook.rs` | the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql |
 | `crates/auth/hasura-authn/Cargo.toml` | depends on mokeql-brand for the default JWT claims namespace |
-| `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql |
+| `crates/auth/hasura-authn/src/lib.rs` | the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3) |
 | `crates/compatibility/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand; the schema description names the MokeQL engine, from mokeql-brand |
 | `crates/compatibility/src/config.rs` | schema descriptions name the MokeQL engine |
