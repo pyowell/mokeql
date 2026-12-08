@@ -301,6 +301,21 @@ pub struct Profile {
     pub concurrency: usize,
     /// The cores `bench` gives the engine.
     pub engine_cores: Cores,
+    /// Each request alone, one after another, instead of all of them in
+    /// turn: a request's own throughput (`concurrency` workers sending it
+    /// and nothing else), which a mix cannot give, since in a mix every
+    /// request is sent as often as the others.
+    #[serde(default)]
+    pub alone: Option<Alone>,
+}
+
+/// How long each request runs in a profile with `alone`, in place of the
+/// workload's `warmup` and `measure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alone {
+    pub warmup: Phase,
+    pub measure: Phase,
 }
 
 /// The cores the engine may run on. Everything else `bench` starts (the
@@ -504,6 +519,13 @@ impl Workload {
                 "profile {} has concurrency 0",
                 profile.name
             );
+            if let Some(alone) = &profile.alone {
+                ensure!(
+                    !matches!(alone.measure, Phase::Seconds(0) | Phase::Requests(0)),
+                    "profile {}: alone.measure is empty",
+                    profile.name
+                );
+            }
         }
         if let Some(open_loop) = &self.open_loop {
             open_loop.check().context("open_loop")?;
@@ -866,8 +888,15 @@ mod tests {
 
     #[test]
     fn mistakes_are_refused() {
-        let cases: [(&str, serde_json::Value); 7] = [
+        let cases: [(&str, serde_json::Value); 8] = [
             ("/endpoint", "graphql".into()),
+            (
+                "/profiles/0",
+                serde_json::json!({
+                    "name": "p", "concurrency": 2, "engine_cores": "one",
+                    "alone": {"warmup": {"seconds": 1}, "measure": {"requests": 0}}
+                }),
+            ),
             ("/requests", serde_json::json!([])),
             ("/measure", serde_json::json!({"seconds": 0})),
             ("/profiles/0/concurrency", 0.into()),
@@ -1177,6 +1206,76 @@ mod tests {
             }
         }
         assert!(count > 0, "no workloads found");
+    }
+
+    /// The MCP twins workload (#104) measures chinook's queries on chinook's
+    /// stack and metadata: its GraphQL requests are chinook's, unchanged, and
+    /// each has an MCP twin; its one-core profiles are chinook's.
+    #[test]
+    fn the_mcp_twins_are_chinook_s_queries_on_chinook_s_stack() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("workloads");
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+        };
+        let (chinook, twins) = (read("chinook.json"), read("mcp_twins.json"));
+        assert_eq!(twins["stack"], chinook["stack"]);
+        assert_eq!(
+            (&twins["warmup"], &twins["measure"]),
+            (&chinook["warmup"], &chinook["measure"])
+        );
+        for name in ["one-core-c1", "one-core-c8"] {
+            let profile = |w: &serde_json::Value| {
+                w["profiles"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["name"] == name)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("no profile {name}"))
+            };
+            assert_eq!(profile(&twins), profile(&chinook));
+        }
+        let w = Workload::read(&dir.join("mcp_twins.json")).unwrap();
+        let twin_list = w.twins().unwrap();
+        let named: BTreeSet<&str> = twin_list.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            named,
+            BTreeSet::from([
+                "album_by_id",
+                "albums_artist_50",
+                "tracks_50",
+                "tracks_by_album"
+            ])
+        );
+        for twin in &twin_list {
+            // The GraphQL side is chinook's request of the same name, as it is.
+            let graphql = serde_json::to_value(&w.requests[twin.graphql]).unwrap();
+            assert_eq!(graphql["name"], twin.name.as_str());
+            let theirs = chinook["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == twin.name.as_str())
+                .unwrap();
+            for field in ["query", "variables", "operation_name"] {
+                assert_eq!(
+                    graphql.get(field).filter(|v| !v.is_null()),
+                    theirs.get(field),
+                    "{}: {field}",
+                    twin.name
+                );
+            }
+            let mcp = &w.requests[twin.mcp];
+            assert_eq!(w.endpoint_of(mcp), "/mcp");
+            assert_eq!(mcp.body.as_ref().unwrap()["method"], "tools/call");
+        }
+        assert!(
+            w.profile(Some("one-core-c8-alone"))
+                .unwrap()
+                .alone
+                .is_some(),
+            "the throughput profile runs each request alone"
+        );
     }
 
     fn with_a_pair() -> serde_json::Value {

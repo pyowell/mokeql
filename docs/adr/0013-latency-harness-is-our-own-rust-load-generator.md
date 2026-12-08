@@ -25,3 +25,4 @@ Decided Dec 6, 2026, on [#5](https://github.com/pyowell/mokeql/issues/5), as a t
 - [As built: drawn variables, users and JWTs in the latency harness (#79)](0005/as-built/79-variables-workload.md#harness-changes-for-this-ticket)
 - [As built: per-request endpoints, MCP requests and twins in the latency harness (#103)](0013/as-built/103-per-request-endpoint.md)
 - [As built: the open loop and generated sessions in the latency harness (#134)](0013/as-built/134-open-loop-and-sessions.md)
+- [As built: MCP stages, profiles that run each request alone, and the twin row check (#104)](0013/as-built/104-mcp-stages-alone-twin-check.md)

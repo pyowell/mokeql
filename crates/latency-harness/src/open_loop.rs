@@ -1385,7 +1385,7 @@ mod tests {
         closed_workload.measure = Phase::Requests(1_000);
         let closed = rt.block_on(async {
             let stub = Stub::start(Mode::StallOnce { at: 150, ms: 200 }).await;
-            let recorded = load::run(&stub.url, &closed_workload, 1, None, 0)
+            let recorded = load::run(&stub.url, &closed_workload, 1, None, 0, None)
                 .await
                 .unwrap();
             assert!(stub.stalled(), "the stall fell in the closed loop's run");

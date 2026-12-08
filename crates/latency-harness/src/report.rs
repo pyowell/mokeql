@@ -295,6 +295,9 @@ pub struct RequestAcrossRuns {
     /// With stages: the runs' median engine-overhead share, in percent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_overhead_share_pct: Option<AcrossStat>,
+    /// In a profile with `alone`: its throughput by itself, across the runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throughput_rps: Option<AcrossStat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -355,6 +358,12 @@ impl ProfileReport {
                     latency_us: AcrossPercentiles::of(&latencies),
                     stages,
                     engine_overhead_share_pct: AcrossStat::of(&shares),
+                    throughput_rps: AcrossStat::of(
+                        &runs
+                            .iter()
+                            .filter_map(|r| r.per_request.get(name)?.throughput_rps)
+                            .collect::<Vec<_>>(),
+                    ),
                 },
             );
         }
@@ -448,6 +457,10 @@ pub struct RequestReport {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub registrations: u64,
     pub latency_us: Option<Latency>,
+    /// In a profile with `alone`: its successful requests per second while
+    /// it ran by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throughput_rps: Option<f64>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -476,19 +489,30 @@ pub struct TwinRatio {
     /// `None` when either had no successful request.
     pub p50_pct: Option<f64>,
     pub p99_pct: Option<f64>,
+    /// In a profile with `alone`: the MCP request's throughput as a
+    /// percentage of the GraphQL request's, each measured by itself. Over 100
+    /// is MCP serving more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throughput_pct: Option<f64>,
 }
 
 impl TwinRatio {
-    fn new(graphql: (&str, Option<&Latency>), mcp: (&str, Option<&Latency>)) -> Self {
-        let pct = |pick: fn(&Latency) -> f64| {
-            let (g, m) = (pick(graphql.1?), pick(mcp.1?));
-            (g > 0.0).then(|| round1(m / g * 100.0))
-        };
+    fn new(graphql: (&str, Option<&RequestReport>), mcp: (&str, Option<&RequestReport>)) -> Self {
+        // MCP's figure as a percentage of GraphQL's, to 0.1.
+        let ratio = |g: f64, m: f64| (g > 0.0).then(|| round1(m / g * 100.0));
+        let graphql_latency = graphql.1.and_then(|r| r.latency_us.as_ref());
+        let mcp_latency = mcp.1.and_then(|r| r.latency_us.as_ref());
+        let pct = |pick: fn(&Latency) -> f64| ratio(pick(graphql_latency?), pick(mcp_latency?));
+        let throughput = |side: Option<&RequestReport>| side.and_then(|r| r.throughput_rps);
+        let throughput_pct = throughput(graphql.1)
+            .zip(throughput(mcp.1))
+            .and_then(|(g, m)| ratio(g, m));
         Self {
             graphql: graphql.0.to_string(),
             mcp: mcp.0.to_string(),
             p50_pct: pct(|l| l.p50),
             p99_pct: pct(|l| l.p99),
+            throughput_pct,
         }
     }
 }
@@ -506,6 +530,15 @@ pub struct TwinAcrossRuns {
     pub runs: usize,
     pub runs_no_slower_p50: usize,
     pub runs_no_slower_p99: usize,
+    /// In a profile with `alone`: the per-run throughput ratios (MCP over
+    /// GraphQL, in percent), how many runs had one, and in how many of those
+    /// MCP served at least as many requests per second (at least 100 %).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throughput_pct: Option<AcrossStat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_with_throughput: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_no_lower_throughput: Option<usize>,
 }
 
 impl TwinAcrossRuns {
@@ -515,6 +548,8 @@ impl TwinAcrossRuns {
             ratios.iter().filter_map(|r| pick(r)).collect::<Vec<_>>()
         };
         let (p50, p99) = (values(|r| r.p50_pct), values(|r| r.p99_pct));
+        let throughput = values(|r| r.throughput_pct);
+        let throughput_pct = AcrossStat::of(&throughput);
         Some(Self {
             graphql: first.graphql.clone(),
             mcp: first.mcp.clone(),
@@ -523,6 +558,11 @@ impl TwinAcrossRuns {
             runs: p50.len(),
             runs_no_slower_p50: p50.iter().filter(|&&p| p <= 100.0).count(),
             runs_no_slower_p99: p99.iter().filter(|&&p| p <= 100.0).count(),
+            runs_with_throughput: throughput_pct.is_some().then_some(throughput.len()),
+            runs_no_lower_throughput: throughput_pct
+                .is_some()
+                .then(|| throughput.iter().filter(|&&p| p >= 100.0).count()),
+            throughput_pct,
         })
     }
 }
@@ -571,15 +611,27 @@ impl RunReport {
             .registrations
             .into_iter()
             .chain(std::iter::repeat(0));
-        for (((request, samples), errs), registrations) in workload
+        // Only a run with `alone` times each request by itself.
+        let alone_elapsed = recorded
+            .alone_elapsed
+            .into_iter()
+            .map(Some)
+            .chain(std::iter::repeat(None));
+        for ((((request, samples), errs), registrations), alone_elapsed) in workload
             .requests
             .iter()
             .zip(recorded.samples)
             .zip(recorded.errors)
             .zip(registrations)
+            .zip(alone_elapsed)
         {
             errors += errs;
             all.extend_from_slice(&samples);
+            #[allow(clippy::cast_precision_loss, reason = "a request count as a rate")]
+            let throughput_rps = alone_elapsed
+                .map(|elapsed| elapsed.as_secs_f64())
+                .filter(|&s| s > 0.0)
+                .map(|s| round1(samples.len() as f64 / s));
             per_request.insert(
                 request.name.clone(),
                 RequestReport {
@@ -590,6 +642,7 @@ impl RunReport {
                     errors: errs,
                     registrations,
                     latency_us: Summary::from_samples(samples).map(Latency::from),
+                    throughput_rps,
                 },
             );
         }
@@ -601,12 +654,7 @@ impl RunReport {
             .map(|twin| {
                 let side = |index: usize| {
                     let name = workload.requests[index].name.as_str();
-                    (
-                        name,
-                        per_request
-                            .get(name)
-                            .and_then(|r: &RequestReport| r.latency_us.as_ref()),
-                    )
+                    (name, per_request.get(name))
                 };
                 (
                     twin.name,
@@ -703,6 +751,7 @@ mod tests {
             traced: vec![],
             sampled: 0,
             registrations: vec![],
+            alone_elapsed: vec![],
         };
         let report = RunReport::new(&workload_of(&["a", "b"]), recorded);
         assert_eq!((report.requests, report.errors), (3, 4));
@@ -768,6 +817,7 @@ mod tests {
                 traced: vec![],
                 sampled: 0,
                 registrations: vec![],
+                alone_elapsed: vec![],
             },
         )
     }
@@ -791,6 +841,7 @@ mod tests {
                 mcp: "m1".into(),
                 p50_pct: Some(90.0),
                 p99_pct: Some(110.0),
+                throughput_pct: None,
             }
         );
         assert_eq!(
@@ -816,6 +867,7 @@ mod tests {
                 traced: vec![],
                 sampled: 0,
                 registrations: vec![],
+                alone_elapsed: vec![],
             },
         );
         assert_eq!(
@@ -861,6 +913,84 @@ mod tests {
         assert_eq!(one.runs, 3);
         assert_eq!((one.runs_no_slower_p50, one.runs_no_slower_p99), (2, 2));
         assert_eq!(across.twins["two"].runs_no_slower_p50, 3);
+        // Not `alone`: no throughput per request, so no ratio of it.
+        assert_eq!(one.throughput_pct, None);
+        assert_eq!(one.runs_no_lower_throughput, None);
+        assert_eq!(across.per_request["g1"].throughput_rps, None);
+    }
+
+    /// A run with `alone`: each request's samples over its own time.
+    fn alone_run(w: &Workload, requests_and_ms: &[(usize, u64)]) -> RunReport {
+        let samples: Vec<Vec<u64>> = requests_and_ms
+            .iter()
+            .map(|&(n, _)| vec![100_000; n])
+            .collect();
+        let alone_elapsed: Vec<Duration> = requests_and_ms
+            .iter()
+            .map(|&(_, ms)| Duration::from_millis(ms))
+            .collect();
+        RunReport::new(
+            w,
+            Recorded {
+                errors: vec![0; samples.len()],
+                samples,
+                error_samples: vec![],
+                elapsed: alone_elapsed.iter().sum(),
+                traced: vec![],
+                sampled: 0,
+                registrations: vec![],
+                alone_elapsed,
+            },
+        )
+    }
+
+    #[test]
+    fn alone_each_request_has_its_throughput_and_each_twin_their_ratio() {
+        let w = twins_workload();
+        // g1 1,000 req/s, m1 1,100; g2 2,000, m2 1,900.
+        let run = alone_run(
+            &w,
+            &[(500, 500), (550, 500), (1000, 500), (950, 500), (10, 10)],
+        );
+        assert_eq!(run.per_request["g1"].throughput_rps, Some(1000.0));
+        assert_eq!(run.per_request["m1"].throughput_rps, Some(1100.0));
+        assert_eq!(run.twins["one"].throughput_pct, Some(110.0));
+        assert_eq!(run.twins["two"].throughput_pct, Some(95.0));
+        let json = serde_json::to_value(&run).unwrap();
+        assert_eq!(json["per_request"]["g1"]["throughput_rps"], 1000.0);
+        assert_eq!(json["twins"]["one"]["throughput_pct"], 110.0);
+
+        let second = alone_run(
+            &w,
+            &[(500, 500), (450, 500), (1000, 500), (1000, 500), (10, 10)],
+        );
+        let mut profile = ProfileReport {
+            name: "p".into(),
+            variant: None,
+            concurrency: 8,
+            engine_cores: None,
+            engine_cpus: None,
+            others_cpus: None,
+            runs: vec![run, second],
+            spread_pct: None,
+            across_runs: None,
+        };
+        profile.compute_across_runs();
+        let across = profile.across_runs.unwrap();
+        let one = &across.twins["one"];
+        let throughput = one.throughput_pct.as_ref().unwrap();
+        assert_eq!((throughput.min, throughput.max), (90.0, 110.0));
+        assert_eq!(one.runs_with_throughput, Some(2));
+        assert_eq!(one.runs_no_lower_throughput, Some(1));
+        assert_eq!(across.twins["two"].runs_no_lower_throughput, Some(1));
+        assert_eq!(
+            across.per_request["g1"]
+                .throughput_rps
+                .as_ref()
+                .unwrap()
+                .median,
+            1000.0
+        );
     }
 
     #[test]
@@ -881,6 +1011,7 @@ mod tests {
             traced: vec![],
             sampled: 0,
             registrations: vec![],
+            alone_elapsed: vec![],
         };
         let report = RunReport::new(&workload_of(&["a"]), recorded);
         assert!(report.latency_us.is_none());
@@ -905,6 +1036,7 @@ mod tests {
                     traced: vec![],
                     sampled: 0,
                     registrations: vec![],
+                    alone_elapsed: vec![],
                 },
             )
         };
@@ -959,6 +1091,7 @@ mod tests {
                     traced: vec![],
                     sampled: 0,
                     registrations: vec![],
+                    alone_elapsed: vec![],
                 },
             );
             let traces = std::collections::HashMap::from([(1, trace(p50_us / 2))]);
@@ -1022,6 +1155,7 @@ mod tests {
                     traced: vec![],
                     sampled: 0,
                     registrations: vec![registrations, 0],
+                    alone_elapsed: vec![],
                 },
             )
         };

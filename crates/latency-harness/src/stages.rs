@@ -24,8 +24,14 @@ use crate::stats::{Percentile, Summary, percentile};
 /// to the last response byte written.
 pub const ROOT_SPAN: &str = "/graphql";
 
+/// The root span of an `/mcp` request (`crates/engine/src/mcp_route.rs`).
+pub const MCP_ROOT_SPAN: &str = "/mcp";
+
+/// Every root span a trace of the harness can have.
+pub const ROOT_SPANS: &[&str] = &[ROOT_SPAN, MCP_ROOT_SPAN];
+
 /// One stage of the latency budget and the spans that time it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Stage {
     pub name: &'static str,
     pub spans: &'static [&'static str],
@@ -89,6 +95,61 @@ pub const STAGES: &[Stage] = &[
     },
 ];
 
+/// The stages of a `tools/call` on `/mcp` (`docs/adr/0016/as-built/98-tools-call-rows.md`,
+/// "Spans"): the route's `mcp` span holds `decode` (the whole body read: the
+/// protocol checks and the argument decode, in one pass), `plan`, `execute`
+/// (the connector stages) and `write` (the rows straight to the reply bytes).
+/// `mcp_decode` is the `decode` span; `decode` stays the connector response's,
+/// as in [`STAGES`].
+pub const MCP_STAGES: &[Stage] = &[
+    Stage {
+        name: "auth",
+        spans: &["authentication_middleware"],
+        required: true,
+    },
+    Stage {
+        name: "mcp_decode",
+        spans: &["decode"],
+        required: true,
+    },
+    Stage {
+        name: "ir_and_plan",
+        spans: &["plan"],
+        required: true,
+    },
+    Stage {
+        name: "ndc_request_build",
+        spans: &["build_ndc_request"],
+        required: true,
+    },
+    Stage {
+        name: "connector_round_trip",
+        spans: &["send_request", "read_response_body"],
+        required: true,
+    },
+    Stage {
+        name: "decode",
+        spans: &["deserialize_response"],
+        required: true,
+    },
+    Stage {
+        name: "remote_joins",
+        spans: &["execute_remote_join_query"],
+        required: false,
+    },
+    Stage {
+        name: "write",
+        spans: &["write"],
+        required: true,
+    },
+];
+
+/// ADR 0017's "MCP layer, its own time": the `mcp` span minus its `plan`,
+/// `execute` and `write` children, so the protocol checks and the argument
+/// decode (`mcp_decode`) and whatever the layer does between its children.
+/// After the stages of an MCP request in a report.
+pub const MCP_LAYER: &str = "mcp_layer";
+
 /// What is derived from the stages and the client's own clock, after them in
 /// a report.
 pub const SERVER_TOTAL: &str = "server_total";
@@ -124,15 +185,19 @@ pub struct TracedRequest {
 /// One traced request, stage by stage, in nanoseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceStages {
-    /// By [`STAGES`] index; `None` for an optional stage with no span.
+    /// The stages of its kind: [`STAGES`] or [`MCP_STAGES`].
+    pub table: &'static [Stage],
+    /// By `table` index; `None` for an optional stage with no span.
     pub stages: Vec<Option<u64>>,
     /// The root span.
     pub server_total: u64,
+    /// For an MCP request, [`MCP_LAYER`].
+    pub mcp_layer: Option<u64>,
 }
 
 impl TraceStages {
     fn connector(&self) -> u64 {
-        STAGES
+        self.table
             .iter()
             .position(|s| s.name == "connector_round_trip")
             .and_then(|i| self.stages[i])
@@ -147,16 +212,29 @@ pub enum Incomplete {
     Missing(&'static str),
 }
 
-/// Breaks one trace into stages. Fails when the root or a required stage
-/// has no span (the engine drops spans when its export queue is full).
+/// Breaks one trace into stages: those of [`STAGES`] under a `/graphql` root,
+/// those of [`MCP_STAGES`] and [`MCP_LAYER`] under an `/mcp` root. Fails when
+/// the root or a required stage has no span (the engine drops spans when its
+/// export queue is full).
 pub fn stages_of(spans: &[SpanRecord]) -> Result<TraceStages, Incomplete> {
     let mut totals: HashMap<&str, u64> = HashMap::new();
     for span in spans {
         *totals.entry(span.name.as_str()).or_default() += span.duration_ns();
     }
-    let server_total = *totals.get(ROOT_SPAN).ok_or(Incomplete::NoRoot)?;
-    let mut stages = Vec::with_capacity(STAGES.len());
-    for stage in STAGES {
+    let (table, server_total, mcp) = match (totals.get(ROOT_SPAN), totals.get(MCP_ROOT_SPAN)) {
+        (Some(&root), _) => (STAGES, root, false),
+        (None, Some(&root)) => (MCP_STAGES, root, true),
+        (None, None) => return Err(Incomplete::NoRoot),
+    };
+    let mcp_layer = if mcp {
+        let span = |name: &'static str| totals.get(name).copied().ok_or(Incomplete::Missing(name));
+        let children = span("plan")? + span("execute")? + span("write")?;
+        Some(span("mcp")?.saturating_sub(children))
+    } else {
+        None
+    };
+    let mut stages = Vec::with_capacity(table.len());
+    for stage in table {
         let found: Vec<u64> = stage
             .spans
             .iter()
@@ -174,8 +252,10 @@ pub fn stages_of(spans: &[SpanRecord]) -> Result<TraceStages, Incomplete> {
         stages.push((!found.is_empty()).then(|| found.iter().sum()));
     }
     Ok(TraceStages {
+        table,
         stages,
         server_total,
+        mcp_layer,
     })
 }
 
@@ -199,8 +279,9 @@ pub struct RequestStages {
     pub traces: u64,
     /// Traces left out, missing their root or a required span.
     pub incomplete: u64,
-    /// [`STAGES`] in order (an optional stage only when a trace had it),
-    /// then `server_total` (the root span), `end_to_end` (the client's
+    /// [`STAGES`] in order, or [`MCP_STAGES`] then [`MCP_LAYER`] for an MCP
+    /// request (an optional stage only when a trace had it), then
+    /// `server_total` (the root span), `end_to_end` (the client's
     /// latency of the same requests), `engine_overhead` (end to end minus
     /// the connector round trip), `engine_overhead_server` (the root minus
     /// the connector round trip) and `outside_server` (end to end minus the
@@ -291,17 +372,23 @@ fn request_stages(stages: &[TraceStages], latencies: &[u64], incomplete: u64) ->
             });
         }
     };
-    for (i, stage) in STAGES.iter().enumerate() {
-        let present: Vec<u64> = stages.iter().filter_map(|t| t.stages[i]).collect();
-        if present.is_empty() {
+    // Every trace of one request has the same root, so the same table.
+    let table = stages.first().map_or(STAGES, |t| t.table);
+    let at = |t: &TraceStages, i: usize| t.stages.get(i).copied().flatten();
+    for (i, stage) in table.iter().enumerate() {
+        if stages.iter().all(|t| at(t, i).is_none()) {
             continue;
         }
         // An optional stage a trace did not have took no time in it.
         push(
             stage.name,
-            stages.iter().map(|t| t.stages[i].unwrap_or(0)).collect(),
+            stages.iter().map(|t| at(t, i).unwrap_or(0)).collect(),
         );
     }
+    push(
+        MCP_LAYER,
+        stages.iter().filter_map(|t| t.mcp_layer).collect(),
+    );
     push(
         SERVER_TOTAL,
         stages.iter().map(|t| t.server_total).collect(),
@@ -515,6 +602,78 @@ mod tests {
         assert_eq!((b.traces, b.incomplete), (0, 1));
         assert!(b.stages.is_empty());
         assert_eq!(b.engine_overhead_share_pct, None);
+    }
+
+    /// A complete trace of a `tools/call` as `crates/mcp` spans it: root
+    /// 800 µs, the `mcp` span 700 µs, of which `decode` 12, `plan` 40,
+    /// `execute` 560 (connector 500) and `write` 30.
+    fn mcp_trace() -> Vec<SpanRecord> {
+        vec![
+            span("/mcp", 0, 800),
+            span("authentication_middleware", 5, 6),
+            span("mcp", 20, 700),
+            span("decode", 22, 12),
+            span("plan", 40, 40),
+            span("execute", 90, 560),
+            span("build_ndc_request", 95, 8),
+            span("query_post", 105, 520),
+            span("send_request", 106, 450),
+            span("read_response_body", 556, 50),
+            span("deserialize_response", 610, 20),
+            span("write", 660, 30),
+        ]
+    }
+
+    #[test]
+    fn an_mcp_trace_breaks_into_the_mcp_stages_and_the_layer_s_own_time() {
+        let t = stages_of(&mcp_trace()).unwrap();
+        assert_eq!(t.table, MCP_STAGES);
+        assert_eq!(t.server_total, 800_000);
+        // 700 - 40 plan - 560 execute - 30 write: the decode and the rest.
+        assert_eq!(t.mcp_layer, Some(70_000));
+        assert_eq!(t.connector(), 500_000);
+        let names = vec!["m".to_string()];
+        let traced = [TracedRequest {
+            trace_id: 1,
+            request: 0,
+            latency_ns: 1_000_000,
+        }];
+        let report = summarize(&names, &traced, &HashMap::from([(1, mcp_trace())]), 1, 12);
+        let m = &report.per_request["m"];
+        let order: Vec<&str> = m.stages.iter().map(|s| s.stage.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "auth",
+                "mcp_decode",
+                "ir_and_plan",
+                "ndc_request_build",
+                "connector_round_trip",
+                "decode",
+                "write",
+                "mcp_layer",
+                "server_total",
+                "end_to_end",
+                "engine_overhead",
+                "engine_overhead_server",
+                "outside_server"
+            ]
+        );
+        assert_eq!(named(&m.stages, "mcp_decode").p50, 12.0);
+        assert_eq!(named(&m.stages, "decode").p50, 20.0);
+        assert_eq!(named(&m.stages, MCP_LAYER).p50, 70.0);
+        assert_eq!(named(&m.stages, ENGINE_OVERHEAD_SERVER).p50, 300.0);
+    }
+
+    #[test]
+    fn an_mcp_trace_without_the_spans_of_its_layer_is_incomplete() {
+        for name in ["mcp", "execute", "write", "decode"] {
+            let mut spans = mcp_trace();
+            spans.retain(|s| s.name != name);
+            assert_eq!(stages_of(&spans), Err(Incomplete::Missing(name)), "{name}");
+        }
+        // A GraphQL trace has no layer of its own.
+        assert_eq!(stages_of(&trace()).unwrap().mcp_layer, None);
     }
 
     #[test]

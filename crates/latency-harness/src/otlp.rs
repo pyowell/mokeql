@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 
-use crate::stages::{ROOT_SPAN, SpanRecord};
+use crate::stages::{ROOT_SPANS, SpanRecord};
 
 /// Batches of up to `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` spans; tonic's default
 /// limit of 4 MiB is too small for a large batch.
@@ -92,7 +92,7 @@ impl Collector {
                     continue;
                 }
                 kept += 1;
-                if span.name == ROOT_SPAN {
+                if ROOT_SPANS.contains(&span.name.as_str()) {
                     roots += 1;
                 }
                 traces.entry(trace_id).or_default().push(SpanRecord {
