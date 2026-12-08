@@ -42,7 +42,7 @@ pub use joins::{Joins, RemoteRows, Through};
 pub use rows::{Cell, Leaf, RawResponse, RawRow, RawRowSet, Span};
 pub use shape::{
     AggregateField, AggregateShape, Cardinality, CommandShape, FieldSource, GlobalIdColumn,
-    OutputShape, ResponseConfig, RootShape,
+    GroupsShape, OutputShape, ResponseConfig, RootShape,
 };
 pub use write::{Written, write, write_procedure_result, write_procedure_result_raw, write_raw};
 pub use write_response::{write_response, write_response_to};

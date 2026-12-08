@@ -74,7 +74,7 @@ pub(crate) fn write_tool(
     match tool {
         CompiledTool::Query(model) => query_schema(&mut schema, ctx, name, model),
         CompiledTool::GetByKey(model, key) => get_schema(&mut schema, ctx, name, model, *key),
-        CompiledTool::Aggregate(aggregate) => aggregate_schema(&mut schema, aggregate),
+        CompiledTool::Aggregate(aggregate) => aggregate_schema(&mut schema, ctx, name, aggregate),
         CompiledTool::Command(command) => command_schema(&mut schema, ctx, name, command),
     }
     schema.end();
@@ -147,7 +147,12 @@ fn model_args_property(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, m
     }
 }
 
-fn aggregate_schema(schema: &mut Schema<'_>, aggregate: &AggregateTool) {
+fn aggregate_schema(
+    schema: &mut Schema<'_>,
+    ctx: &mut Ctx<'_>,
+    tool: &str,
+    aggregate: &AggregateTool,
+) {
     let tables = &*aggregate.model.tables;
     let functions = &aggregate.functions;
 
@@ -196,6 +201,7 @@ fn aggregate_schema(schema: &mut Schema<'_>, aggregate: &AggregateTool) {
 
     let mut aggregates = schema.properties.object("aggregates");
     aggregates.raw("type", br#""array""#);
+    aggregates.raw("minItems", b"1");
     let items = aggregates.key("items");
     if let [only] = alternatives.as_slice() {
         items.extend_from_slice(only);
@@ -225,7 +231,7 @@ fn aggregate_schema(schema: &mut Schema<'_>, aggregate: &AggregateTool) {
             .properties
             .raw("where", br##"{"$ref":"#/$defs/where"}"##);
     }
-    if !tables.fields.0.is_empty() {
+    if aggregate.group_by && !tables.fields.0.is_empty() {
         let mut group_by = schema.properties.object("group_by");
         group_by.raw("type", br#""array""#);
         let mut items = group_by.object("items");
@@ -236,8 +242,30 @@ fn aggregate_schema(schema: &mut Schema<'_>, aggregate: &AggregateTool) {
         items.end();
         group_by.str("description", "Fields to group by.");
         group_by.end();
+        // The default limit applies to the groups only: without `group_by`,
+        // every row is aggregated unless the call gives a limit. So the
+        // default is in the description, not a `default` a client would
+        // fill into an ungrouped call.
+        let limit = schema.properties.key("limit");
+        write!(
+            limit,
+            r#"{{"type":"integer","minimum":0,"maximum":{},"description":"Groups to return (default: {}); without group_by, rows to aggregate (default: all)."}}"#,
+            tables.limits.max_limit, tables.limits.default_limit
+        )
+        .expect("writing to a Vec");
+    } else {
+        let limit = schema.properties.key("limit");
+        write!(
+            limit,
+            r#"{{"type":"integer","minimum":0,"maximum":{},"description":"Rows to aggregate (default: all)."}}"#,
+            tables.limits.max_limit
+        )
+        .expect("writing to a Vec");
     }
-    limit_properties(&mut schema.properties, &tables.limits);
+    schema
+        .properties
+        .raw("offset", br#"{"type":"integer","minimum":0}"#);
+    model_args_property(schema, ctx, tool, &aggregate.model);
 }
 
 fn command_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, command: &CommandTool) {

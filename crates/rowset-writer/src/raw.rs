@@ -92,7 +92,9 @@ pub fn write_raw<'a, D: Decoder>(
         RootShape::Rows { shape, cardinality } => {
             write_rows::<D>(out, rowset.rows.as_deref(), shape, *cardinality)
         }
-        RootShape::Aggregates(_) | RootShape::Command { .. } => Err(unsupported("this root")),
+        RootShape::Aggregates(_) | RootShape::Groups(_) | RootShape::Command { .. } => {
+            Err(unsupported("this root"))
+        }
     }
 }
 

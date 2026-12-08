@@ -41,7 +41,7 @@ use crate::shape::{
 };
 use crate::write::{
     INITIAL_CAPACITY, ROW_CAPACITY, Written, null_aggregates, single_command_row,
-    split_response_headers, write_command_value, write_field, write_value,
+    split_response_headers, write_command_value, write_field, write_groups, write_value,
 };
 
 /// Writes the response for `root` from the connector's raw response (only its
@@ -96,6 +96,10 @@ pub fn write_response_to(
         RootShape::Aggregates(shape) => {
             let aggregates = rowset.aggregates.as_ref().ok_or_else(null_aggregates)?;
             write_aggregates(out, body, aggregates, shape)?;
+            Ok(Written::default())
+        }
+        RootShape::Groups(shape) => {
+            write_groups(out, rowset.groups.as_deref(), shape)?;
             Ok(Written::default())
         }
         RootShape::Command {

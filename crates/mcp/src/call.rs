@@ -282,6 +282,8 @@ const CALL_RESULT_HEAD: &[u8] = br#"{"resultType":"complete","content":[],"struc
 const ROWS_KEY: &[u8] = br#"{"rows":"#;
 const ROW_KEY: &[u8] = br#"{"row":"#;
 const RESULT_KEY: &[u8] = br#"{"result":"#;
+const AGGREGATES_KEY: &[u8] = br#"{"aggregates":"#;
+const GROUPS_KEY: &[u8] = br#"{"groups":"#;
 /// Closes `structuredContent`, the result and the reply.
 const CALL_RESULT_TAIL: &[u8] = b"}}}";
 
@@ -296,11 +298,15 @@ fn write_rows(
     shape: &RootShape,
     row_bytes: usize,
 ) -> Result<Vec<u8>, CallError> {
-    let rows = response
-        .rowsets()
-        .first()
-        .and_then(|rowset| rowset.rows.as_ref())
-        .map_or(0, Vec::len);
+    // Rows, or groups; the one object of aggregates counts as one.
+    let rows = response.rowsets().first().map_or(0, |rowset| {
+        rowset
+            .rows
+            .as_ref()
+            .map(Vec::len)
+            .or_else(|| rowset.groups.as_ref().map(Vec::len))
+            .unwrap_or(1)
+    });
     let head = result_head(id);
     let mut out = Vec::with_capacity(
         head.len()
@@ -318,6 +324,8 @@ fn write_rows(
             ..
         } => ROW_KEY,
         RootShape::Command { .. } => RESULT_KEY,
+        RootShape::Aggregates(_) => AGGREGATES_KEY,
+        RootShape::Groups(_) => GROUPS_KEY,
         _ => ROWS_KEY,
     });
     // A function's forwarded response headers (`Written`) have no place in a

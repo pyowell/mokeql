@@ -11,6 +11,7 @@ expression: aggregate
     "properties": {
       "aggregates": {
         "type": "array",
+        "minItems": 1,
         "items": {
           "anyOf": [
             {
@@ -82,28 +83,11 @@ expression: aggregate
         },
         "description": "Aggregates to compute (default: count)."
       },
-      "group_by": {
-        "type": "array",
-        "items": {
-          "enum": [
-            "BillingAddress",
-            "BillingCity",
-            "BillingCountry",
-            "BillingPostalCode",
-            "BillingState",
-            "CustomerId",
-            "InvoiceDate",
-            "InvoiceId",
-            "Total"
-          ]
-        },
-        "description": "Fields to group by."
-      },
       "limit": {
         "type": "integer",
         "minimum": 0,
         "maximum": 1000,
-        "default": 50
+        "description": "Rows to aggregate (default: all)."
       },
       "offset": {
         "type": "integer",
