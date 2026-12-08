@@ -28,7 +28,7 @@ Product and technical spec for MokeQL: the Hasura v3 engine only, all Rust, with
 | # | Document | What it covers |
 |---|---|---|
 | 01 | [Product overview](01-product-overview.md) | Goals and non-goals, prior art, mcpfs |
-| 02 | [North-star metric and latency budget](02-north-star-and-latency-budget.md) | The metric, the per-stage budget, other system targets (proposed, not measured) |
+| 02 | [North-star metric and latency budget](02-north-star-and-latency-budget.md) | The metric, the per-stage budget, other system targets (proposed, not measured), high-concurrency targets for about 500,000 sessions (proposed, to measure) |
 | 03 | [Request pipeline](03-request-pipeline.md) | The upstream v3 GraphQL path stage by stage, with likely costs and optimizations |
 | 04 | [Smart planner](04-smart-planner.md) | Deterministic decomposition on the request path, AI offline, PlannerHint |
 | 05 | [Caching](05-caching.md) | Cache tiers, CachePolicy, in-process or shared, `@cached`, failure modes and guards, Hasura's caching plugin reviewed |
