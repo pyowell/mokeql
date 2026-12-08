@@ -19,7 +19,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
 | `crates/auth/hasura-authn-core/src/lib.rs` | tests expect the role under x-mokeql-role |
-| `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names |
+| `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies |
 | `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims |
 | `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims |
 | `crates/auth/hasura-authn-noauth/src/lib.rs` | the example noAuth config sets an x-mokeql-* session variable |

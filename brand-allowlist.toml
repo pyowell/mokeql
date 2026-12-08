@@ -93,6 +93,9 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/engine/src/types.rs" = 1
 # The output test (#23) imports the auth config type to generate its JSON Schema.
 "crates/engine/tests/no_upstream_brand.rs" = 1
+# The JWT verification benches (#153): a crate's benches see it only under its
+# own name (a renamed self-dependency is not linked), so their imports are here.
+"crates/auth/hasura-authn-jwt/benches/support/mod.rs" = 2
 "crates/execute/Cargo.toml" = 2
 "crates/execute/src/ndc.rs" = 1
 "crates/execute/src/ndc/plugins.rs" = 1
