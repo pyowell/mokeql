@@ -59,8 +59,10 @@ pub struct Sending {
 
 /// The `n`th sending (from 0) of `workload.requests[request]`, in run `run`.
 pub fn draw(workload: &Workload, request: usize, n: u64, run: u64) -> Sending {
-    let user = (!workload.users.is_empty())
-        .then(|| pick(workload.seed, request, n, 0, workload.users.len()));
+    let user = workload.user_of(&workload.requests[request]).or_else(|| {
+        (!workload.users.is_empty())
+            .then(|| pick(workload.seed, request, n, 0, workload.users.len()))
+    });
     let choices = workload.requests[request]
         .draw
         .values()

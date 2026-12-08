@@ -59,12 +59,15 @@ pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
         .with_context(|| format!("could not create {}", logs.display()))?;
 
     let metadata_path = logs.join("metadata.json");
-    let inputs = stack
+    let mut inputs = stack
         .engine
         .metadata
         .iter()
         .map(|path| read_json(&root.join(path)))
         .collect::<anyhow::Result<Vec<_>>>()?;
+    if let Some(synthetic) = &stack.engine.synthetic {
+        inputs.push(synthetic.generate()?);
+    }
     std::fs::write(
         &metadata_path,
         serde_json::to_vec_pretty(&metadata::compose(&inputs)?)?,

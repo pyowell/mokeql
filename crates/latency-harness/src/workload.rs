@@ -209,6 +209,10 @@ pub struct Request {
     /// of the GraphQL one's in each run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub twin: Option<String>,
+    /// The workload user (by name) every sending of this request is sent
+    /// as, in place of a drawn one: for a figure per role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// What a request speaks, which decides its body and when its reply is an
@@ -403,6 +407,51 @@ pub struct Engine {
     /// `OTEL_TRACES_SAMPLER`.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// A synthetic supergraph (`crates/utils/synthetic-supergraph`) that
+    /// `bench` generates and composes after `metadata`, so a workload on one
+    /// needs no generated file in the repository.
+    #[serde(default)]
+    pub synthetic: Option<Synthetic>,
+}
+
+/// The shape of a generated synthetic supergraph: its data connector link
+/// points at the custom connector of `docker-compose.yaml`
+/// ([`synthetic_supergraph::DEFAULT_CONNECTOR_URL`]).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Synthetic {
+    /// Models, alternating between the connector's two collections.
+    pub models: usize,
+    /// Roles, `admin` first, then `role01`, `role02`...
+    pub roles: usize,
+    /// `heavy` (the generator's default) or `light`.
+    #[serde(default, deserialize_with = "permissions")]
+    pub permissions: synthetic_supergraph::Permissions,
+}
+
+/// A permission shape by its name, as `--permissions` takes it.
+fn permissions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<synthetic_supergraph::Permissions, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
+impl Synthetic {
+    /// The generator's shape; fails on zero models or roles.
+    pub fn shape(&self) -> anyhow::Result<synthetic_supergraph::Shape> {
+        Ok(synthetic_supergraph::Shape::new(self.models, self.roles)?
+            .with_permissions(self.permissions))
+    }
+
+    /// The supergraph itself, as `bench` composes it.
+    pub fn generate(&self) -> anyhow::Result<serde_json::Value> {
+        Ok(synthetic_supergraph::generate(
+            &self.shape()?,
+            synthetic_supergraph::DEFAULT_CONNECTOR_URL,
+        ))
+    }
 }
 
 impl Workload {
@@ -501,6 +550,20 @@ impl Workload {
         }
         self.twins()?;
         unique("user", self.users.iter().map(|u| u.name.as_str()))?;
+        for request in &self.requests {
+            if let Some(user) = &request.user {
+                ensure!(
+                    self.users.iter().any(|u| &u.name == user),
+                    "request {}: no user is called {user}",
+                    request.name
+                );
+                ensure!(
+                    self.open_loop.is_none(),
+                    "request {}: the open loop's sessions are its users, so a request names none",
+                    request.name
+                );
+            }
+        }
         for user in &self.users {
             ensure!(!user.role.is_empty(), "user {} has no role", user.name);
             for name in user.session_variables.keys() {
@@ -560,9 +623,23 @@ impl Workload {
         }
         if let Some(stack) = &self.stack {
             ensure!(
-                !stack.engine.metadata.is_empty(),
-                "stack.engine.metadata is empty"
+                !stack.engine.metadata.is_empty() || stack.engine.synthetic.is_some(),
+                "stack.engine has neither metadata nor synthetic"
             );
+            if let Some(synthetic) = &stack.engine.synthetic {
+                let roles = synthetic
+                    .shape()
+                    .context("stack.engine.synthetic")?
+                    .role_names();
+                for user in &self.users {
+                    ensure!(
+                        roles.contains(&user.role),
+                        "user {}: the synthetic supergraph has no role {}",
+                        user.name,
+                        user.role
+                    );
+                }
+            }
             unique("process", stack.processes.iter().map(|p| p.name.as_str()))?;
             if let Some(compose) = &stack.compose {
                 ensure!(
@@ -572,6 +649,13 @@ impl Workload {
             }
         }
         Ok(())
+    }
+
+    /// The index of the user every sending of `request` is sent as, when it
+    /// names one.
+    pub fn user_of(&self, request: &Request) -> Option<usize> {
+        let name = request.user.as_ref()?;
+        self.users.iter().position(|u| &u.name == name)
     }
 
     /// Whether sendings draw anything: a user, or variable values.
@@ -1226,6 +1310,97 @@ mod tests {
             }
         }
         assert!(count > 0, "no workloads found");
+    }
+
+    #[test]
+    fn a_synthetic_engine_is_checked_and_composes() {
+        let workload = |synthetic: serde_json::Value, role: &str| -> anyhow::Result<Workload> {
+            let w: Workload = serde_json::from_value(serde_json::json!({
+                "name": "w", "endpoint": "/mcp",
+                "requests": [{"name": "r", "query": "{ a }", "user": "u"}],
+                "users": [{"name": "u", "role": role}],
+                "jwt": {"hs256_key": "k", "claims_namespace": "claims"},
+                "warmup": {"seconds": 1}, "measure": {"seconds": 1},
+                "profiles": [{"name": "p", "concurrency": 1, "engine_cores": "one"}],
+                "stack": {"engine": {
+                    "metadata": [], "synthetic": synthetic,
+                    "authn_config": "a.json", "port": 3000
+                }}
+            }))?;
+            w.check()?;
+            Ok(w)
+        };
+        let w = workload(
+            serde_json::json!({"models": 3, "roles": 2, "permissions": "light"}),
+            "role01",
+        )
+        .unwrap();
+        let synthetic = w.stack.unwrap().engine.synthetic.unwrap();
+        let composed = crate::metadata::compose(&[synthetic.generate().unwrap()]).unwrap();
+        assert_eq!(composed["subgraphs"][0]["name"], "default");
+        // The default permission shape is the generator's.
+        assert_eq!(
+            workload(serde_json::json!({"models": 3, "roles": 2}), "admin")
+                .unwrap()
+                .stack
+                .unwrap()
+                .engine
+                .synthetic
+                .unwrap()
+                .permissions,
+            synthetic_supergraph::Permissions::Heavy
+        );
+        for (synthetic, role) in [
+            // No such role in two roles (admin, role01).
+            (serde_json::json!({"models": 3, "roles": 2}), "role02"),
+            (serde_json::json!({"models": 0, "roles": 2}), "admin"),
+            (
+                serde_json::json!({"models": 3, "roles": 2, "permissions": "medium"}),
+                "admin",
+            ),
+        ] {
+            assert!(
+                workload(synthetic.clone(), role).is_err(),
+                "{synthetic} {role}"
+            );
+        }
+    }
+
+    /// The `tools/list` workloads (#105) differ only in their model count:
+    /// the same requests, users, phases and profiles on the light synthetic
+    /// supergraph with 10 roles; and the chinook one has the same phases and
+    /// profiles on chinook's metadata.
+    #[test]
+    fn the_tools_list_workloads_differ_only_in_their_model_count() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("workloads");
+        let file = |name: &str| dir.join(format!("mcp_tools_list_{name}.json"));
+        let raw = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(file(name)).unwrap()).unwrap()
+        };
+        let same = ["requests", "users", "jwt", "warmup", "measure", "profiles"];
+        let base = raw("50m");
+        for (name, models) in [("50m", 50), ("500m", 500), ("2000m", 2_000)] {
+            let w = raw(name);
+            for key in same {
+                assert_eq!(w[key], base[key], "{name}: {key}");
+            }
+            assert_eq!(
+                w["stack"]["engine"]["synthetic"],
+                serde_json::json!({"models": models, "roles": 10, "permissions": "light"}),
+                "{name}"
+            );
+            // Every request is a list method, each sent as its own user.
+            let w = Workload::read_in(&file(name), &dir.join("../../..")).unwrap();
+            for request in &w.requests {
+                assert_eq!(request.kind(), Kind::Mcp, "{}", request.name);
+                assert!(w.user_of(request).is_some(), "{}", request.name);
+            }
+        }
+        let chinook = raw("chinook");
+        for key in ["warmup", "measure", "profiles"] {
+            assert_eq!(chinook[key], base[key], "chinook: {key}");
+        }
+        assert!(chinook.get("users").is_none());
     }
 
     /// The MCP twins workload (#104) measures chinook's queries on chinook's

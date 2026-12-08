@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::report::Latency;
 use crate::stats::{Percentile, Summary, percentile};
+use crate::workload::{Kind, Request};
 
 /// The root span of a `/graphql` request, from the first request byte read
 /// to the last response byte written.
@@ -146,11 +147,78 @@ pub const MCP_STAGES: &[Stage] = &[
     },
 ];
 
+/// The stages of any other MCP method (`tools/list`, `server/discover`,
+/// `resources/read`...): the `mcp` span answers it with no child span, so
+/// its stages are authentication and `write` (the reply written to the
+/// socket, `write_response`, which the root holds), then [`MCP_LAYER`] (the
+/// whole `mcp` span) and [`BETWEEN_STAGES`].
+pub const MCP_METHOD_STAGES: &[Stage] = &[
+    Stage {
+        name: "auth",
+        spans: &["authentication_middleware"],
+        required: true,
+    },
+    Stage {
+        name: "write",
+        spans: &["write_response"],
+        required: true,
+    },
+];
+
+/// Which stage table a request's traces break into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// A `/graphql` request: [`STAGES`].
+    Graphql,
+    /// A `tools/call` on `/mcp`: [`MCP_STAGES`] and [`MCP_LAYER`].
+    ToolCall,
+    /// Any other request on `/mcp`: [`MCP_METHOD_STAGES`], [`MCP_LAYER`] and
+    /// [`BETWEEN_STAGES`].
+    McpMethod,
+}
+
+impl Shape {
+    /// A GraphQL request's, or an MCP request's by its body's `method`.
+    pub fn of(request: &Request) -> Self {
+        match request.kind() {
+            Kind::Graphql => Self::Graphql,
+            Kind::Mcp
+                if request.body.as_ref().and_then(|b| b.get("method"))
+                    == Some(&serde_json::Value::from("tools/call")) =>
+            {
+                Self::ToolCall
+            }
+            Kind::Mcp => Self::McpMethod,
+        }
+    }
+
+    fn root(self) -> &'static str {
+        match self {
+            Self::Graphql => ROOT_SPAN,
+            Self::ToolCall | Self::McpMethod => MCP_ROOT_SPAN,
+        }
+    }
+
+    fn table(self) -> &'static [Stage] {
+        match self {
+            Self::Graphql => STAGES,
+            Self::ToolCall => MCP_STAGES,
+            Self::McpMethod => MCP_METHOD_STAGES,
+        }
+    }
+}
+
 /// ADR 0017's "MCP layer, its own time": the `mcp` span minus its `plan`,
 /// `execute` and `write` children, so the protocol checks and the argument
 /// decode (`mcp_decode`) and whatever the layer does between its children.
 /// After the stages of an MCP request in a report.
 pub const MCP_LAYER: &str = "mcp_layer";
+
+/// For an MCP method other than `tools/call`: the root span minus `auth`,
+/// `write` and the `mcp` span, the time the request spends in the route's middleware
+/// outside any stage (the `Origin` check, the session, reading the body,
+/// `Server-Timing` and the response's tracing). After [`MCP_LAYER`].
+pub const BETWEEN_STAGES: &str = "between_stages";
 
 /// What is derived from the stages and the client's own clock, after them in
 /// a report.
@@ -187,7 +255,7 @@ pub struct TracedRequest {
 /// One traced request, stage by stage, in nanoseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceStages {
-    /// The stages of its kind: [`STAGES`] or [`MCP_STAGES`].
+    /// The stages of its [`Shape`].
     pub table: &'static [Stage],
     /// By `table` index; `None` for an optional stage with no span.
     pub stages: Vec<Option<u64>>,
@@ -195,6 +263,8 @@ pub struct TraceStages {
     pub server_total: u64,
     /// For an MCP request, [`MCP_LAYER`].
     pub mcp_layer: Option<u64>,
+    /// For an MCP method other than `tools/call`, [`BETWEEN_STAGES`].
+    pub between_stages: Option<u64>,
 }
 
 impl TraceStages {
@@ -214,26 +284,25 @@ pub enum Incomplete {
     Missing(&'static str),
 }
 
-/// Breaks one trace into stages: those of [`STAGES`] under a `/graphql` root,
-/// those of [`MCP_STAGES`] and [`MCP_LAYER`] under an `/mcp` root. Fails when
-/// the root or a required stage has no span (the engine drops spans when its
-/// export queue is full).
-pub fn stages_of(spans: &[SpanRecord]) -> Result<TraceStages, Incomplete> {
+/// Breaks one trace of a request of `shape` into stages: those of its
+/// table, and for an MCP request [`MCP_LAYER`]. Fails when the root or a
+/// required stage has no span (the engine drops spans when its export queue
+/// is full).
+pub fn stages_of(spans: &[SpanRecord], shape: Shape) -> Result<TraceStages, Incomplete> {
     let mut totals: HashMap<&str, u64> = HashMap::new();
     for span in spans {
         *totals.entry(span.name.as_str()).or_default() += span.duration_ns();
     }
-    let (table, server_total, mcp) = match (totals.get(ROOT_SPAN), totals.get(MCP_ROOT_SPAN)) {
-        (Some(&root), _) => (STAGES, root, false),
-        (None, Some(&root)) => (MCP_STAGES, root, true),
-        (None, None) => return Err(Incomplete::NoRoot),
-    };
-    let mcp_layer = if mcp {
-        let span = |name: &'static str| totals.get(name).copied().ok_or(Incomplete::Missing(name));
-        let children = span("plan")? + span("execute")? + span("write")?;
-        Some(span("mcp")?.saturating_sub(children))
-    } else {
-        None
+    let server_total = *totals.get(shape.root()).ok_or(Incomplete::NoRoot)?;
+    let table = shape.table();
+    let span = |name: &'static str| totals.get(name).copied().ok_or(Incomplete::Missing(name));
+    let mcp_layer = match shape {
+        Shape::Graphql => None,
+        Shape::ToolCall => {
+            let children = span("plan")? + span("execute")? + span("write")?;
+            Some(span("mcp")?.saturating_sub(children))
+        }
+        Shape::McpMethod => Some(span("mcp")?),
     };
     let mut stages = Vec::with_capacity(table.len());
     for stage in table {
@@ -253,11 +322,16 @@ pub fn stages_of(spans: &[SpanRecord]) -> Result<TraceStages, Incomplete> {
         }
         stages.push((!found.is_empty()).then(|| found.iter().sum()));
     }
+    let between_stages = (shape == Shape::McpMethod).then(|| {
+        let named: u64 = stages.iter().flatten().sum();
+        server_total.saturating_sub(named + mcp_layer.unwrap_or(0))
+    });
     Ok(TraceStages {
         table,
         stages,
         server_total,
         mcp_layer,
+        between_stages,
     })
 }
 
@@ -281,8 +355,10 @@ pub struct RequestStages {
     pub traces: u64,
     /// Traces left out, missing their root or a required span.
     pub incomplete: u64,
-    /// [`STAGES`] in order, or [`MCP_STAGES`] then [`MCP_LAYER`] for an MCP
-    /// request (an optional stage only when a trace had it), then
+    /// [`STAGES`] in order, or [`MCP_STAGES`] then [`MCP_LAYER`] for a
+    /// `tools/call`, or [`MCP_METHOD_STAGES`], [`MCP_LAYER`] and
+    /// [`BETWEEN_STAGES`] for another MCP method (an optional stage only
+    /// when a trace had it), then
     /// `server_total` (the root span), `end_to_end` (the client's
     /// latency of the same requests), `engine_overhead` (end to end minus
     /// the connector round trip), `engine_overhead_server` (the root minus
@@ -318,9 +394,11 @@ struct Matched {
 }
 
 /// Matches each traced request with its trace and summarizes the stages per
-/// request name.
+/// request name; `shapes` are the requests' [`Shape`]s, in the same order as
+/// `names`.
 pub fn summarize(
     names: &[String],
+    shapes: &[Shape],
     traced: &[TracedRequest],
     traces: &HashMap<u128, Vec<SpanRecord>>,
     one_in: u64,
@@ -333,7 +411,8 @@ pub fn summarize(
         };
         let stages = traces
             .get(&request.trace_id)
-            .and_then(|spans| stages_of(spans.as_slice()).ok());
+            .zip(shapes.get(request.request))
+            .and_then(|(spans, &shape)| stages_of(spans.as_slice(), shape).ok());
         if let Some(stages) = stages {
             slot.stages.push(stages);
             slot.latencies.push(request.latency_ns);
@@ -390,6 +469,10 @@ fn request_stages(stages: &[TraceStages], latencies: &[u64], incomplete: u64) ->
     push(
         MCP_LAYER,
         stages.iter().filter_map(|t| t.mcp_layer).collect(),
+    );
+    push(
+        BETWEEN_STAGES,
+        stages.iter().filter_map(|t| t.between_stages).collect(),
     );
     push(
         SERVER_TOTAL,
@@ -496,7 +579,7 @@ mod tests {
 
     #[test]
     fn a_trace_breaks_into_the_budget_stages() {
-        let t = stages_of(&trace()).unwrap();
+        let t = stages_of(&trace(), Shape::Graphql).unwrap();
         assert_eq!(t.server_total, 1_000_000);
         let us: Vec<Option<u64>> = t.stages.iter().map(|s| s.map(|ns| ns / 1000)).collect();
         assert_eq!(
@@ -521,7 +604,7 @@ mod tests {
         let mut spans = trace();
         spans.push(span("send_request", 2000, 300));
         spans.push(span("execute_remote_join_query", 1900, 400));
-        let t = stages_of(&spans).unwrap();
+        let t = stages_of(&spans, Shape::Graphql).unwrap();
         assert_eq!(t.connector(), 900_000);
         assert_eq!(t.stages[7], Some(400_000));
     }
@@ -530,11 +613,11 @@ mod tests {
     fn traces_without_their_root_or_a_required_span_are_incomplete() {
         let mut spans = trace();
         spans.retain(|s| s.name != "/graphql");
-        assert_eq!(stages_of(&spans), Err(Incomplete::NoRoot));
+        assert_eq!(stages_of(&spans, Shape::Graphql), Err(Incomplete::NoRoot));
         let mut spans = trace();
         spans.retain(|s| s.name != "read_response_body");
         assert_eq!(
-            stages_of(&spans),
+            stages_of(&spans, Shape::Graphql),
             Err(Incomplete::Missing("read_response_body"))
         );
     }
@@ -565,7 +648,7 @@ mod tests {
                 latency_ns: 1_000_000,
             },
         ];
-        let report = summarize(&names, &traced, &traces, 10, 29);
+        let report = summarize(&names, &[Shape::Graphql; 2], &traced, &traces, 10, 29);
         assert_eq!((report.one_in, report.traced, report.complete), (10, 3, 1));
         let a = &report.per_request["a"];
         assert_eq!((a.traces, a.incomplete), (1, 1));
@@ -630,7 +713,7 @@ mod tests {
 
     #[test]
     fn an_mcp_trace_breaks_into_the_mcp_stages_and_the_layer_s_own_time() {
-        let t = stages_of(&mcp_trace()).unwrap();
+        let t = stages_of(&mcp_trace(), Shape::ToolCall).unwrap();
         assert_eq!(t.table, MCP_STAGES);
         assert_eq!(t.server_total, 800_000);
         // 700 - 40 plan - 560 execute - 30 write: the decode and the rest.
@@ -642,7 +725,14 @@ mod tests {
             request: 0,
             latency_ns: 1_000_000,
         }];
-        let report = summarize(&names, &traced, &HashMap::from([(1, mcp_trace())]), 1, 12);
+        let report = summarize(
+            &names,
+            &[Shape::ToolCall],
+            &traced,
+            &HashMap::from([(1, mcp_trace())]),
+            1,
+            12,
+        );
         let m = &report.per_request["m"];
         let order: Vec<&str> = m.stages.iter().map(|s| s.stage.as_str()).collect();
         assert_eq!(
@@ -676,10 +766,105 @@ mod tests {
         for name in ["mcp", "execute", "write", "decode", "write_response"] {
             let mut spans = mcp_trace();
             spans.retain(|s| s.name != name);
-            assert_eq!(stages_of(&spans), Err(Incomplete::Missing(name)), "{name}");
+            assert_eq!(
+                stages_of(&spans, Shape::ToolCall),
+                Err(Incomplete::Missing(name)),
+                "{name}"
+            );
         }
         // A GraphQL trace has no layer of its own.
-        assert_eq!(stages_of(&trace()).unwrap().mcp_layer, None);
+        assert_eq!(stages_of(&trace(), Shape::Graphql).unwrap().mcp_layer, None);
+    }
+
+    /// A complete trace of a `tools/list`: root 100 µs, auth 6, the `mcp`
+    /// span 15 with no child, and the reply's write 4.
+    fn list_trace() -> Vec<SpanRecord> {
+        vec![
+            span("/mcp", 0, 100),
+            span("authentication_middleware", 5, 6),
+            span("mcp", 40, 15),
+            span("write_response", 90, 4),
+        ]
+    }
+
+    #[test]
+    fn another_mcp_method_breaks_into_auth_the_layer_and_the_time_between() {
+        let t = stages_of(&list_trace(), Shape::McpMethod).unwrap();
+        assert_eq!(t.table, MCP_METHOD_STAGES);
+        assert_eq!(t.mcp_layer, Some(15_000));
+        // 100 - 6 auth - 4 write - 15 mcp.
+        assert_eq!(t.between_stages, Some(75_000));
+        let traced = [TracedRequest {
+            trace_id: 1,
+            request: 0,
+            latency_ns: 300_000,
+        }];
+        let report = summarize(
+            &["l".to_string()],
+            &[Shape::McpMethod],
+            &traced,
+            &HashMap::from([(1, list_trace())]),
+            1,
+            3,
+        );
+        let l = &report.per_request["l"];
+        let order: Vec<&str> = l.stages.iter().map(|s| s.stage.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "auth",
+                "write",
+                "mcp_layer",
+                "between_stages",
+                "server_total",
+                "end_to_end",
+                "engine_overhead",
+                "engine_overhead_server",
+                "outside_server"
+            ]
+        );
+        assert_eq!(named(&l.stages, BETWEEN_STAGES).p50, 75.0);
+        assert_eq!(named(&l.stages, "write").p50, 4.0);
+        assert_eq!(named(&l.stages, OUTSIDE_SERVER).p50, 200.0);
+        // Without the `mcp` span, auth or the write it is incomplete; under another
+        // root it has none.
+        for name in ["mcp", "authentication_middleware", "write_response"] {
+            let mut spans = list_trace();
+            spans.retain(|s| s.name != name);
+            assert_eq!(
+                stages_of(&spans, Shape::McpMethod),
+                Err(Incomplete::Missing(name))
+            );
+        }
+        assert_eq!(
+            stages_of(&list_trace(), Shape::Graphql),
+            Err(Incomplete::NoRoot)
+        );
+        // A tool call's trace has no time between stages of its own.
+        assert_eq!(
+            stages_of(&mcp_trace(), Shape::ToolCall)
+                .unwrap()
+                .between_stages,
+            None
+        );
+    }
+
+    #[test]
+    fn a_request_s_shape_is_its_kind_and_mcp_method() {
+        let request = |v: serde_json::Value| -> Request { serde_json::from_value(v).unwrap() };
+        let mcp = |method: &str| {
+            request(serde_json::json!({
+                "name": "m", "endpoint": "/mcp",
+                "body": {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+            }))
+        };
+        assert_eq!(
+            Shape::of(&request(serde_json::json!({"name": "g", "query": "{ a }"}))),
+            Shape::Graphql
+        );
+        assert_eq!(Shape::of(&mcp("tools/call")), Shape::ToolCall);
+        assert_eq!(Shape::of(&mcp("tools/list")), Shape::McpMethod);
+        assert_eq!(Shape::of(&mcp("server/discover")), Shape::McpMethod);
     }
 
     #[test]
@@ -695,7 +880,7 @@ mod tests {
                 latency_ns: 1_000_000,
             })
             .collect();
-        let report = summarize(&names, &traced, &traces, 1, 0);
+        let report = summarize(&names, &[Shape::Graphql], &traced, &traces, 1, 0);
         let joins = named(&report.per_request["a"].stages, "remote_joins");
         assert_eq!((joins.min, joins.p50, joins.max), (0.0, 0.0, 50.0));
     }

@@ -222,6 +222,7 @@ fn run(
         .build()
         .context("could not start the async runtime")?;
     let names: Vec<String> = workload.requests.iter().map(|r| r.name.clone()).collect();
+    let shapes: Vec<stages::Shape> = workload.requests.iter().map(stages::Shape::of).collect();
     let (recorded, stages) = runtime.block_on(async {
         let traced = match with_stages {
             Some((one_in, listen)) => {
@@ -253,6 +254,7 @@ fn run(
                 let received = receiver.finish().await;
                 Some(stages::summarize(
                     &names,
+                    &shapes,
                     &recorded.traced,
                     &received.traces,
                     sampling.one_in,

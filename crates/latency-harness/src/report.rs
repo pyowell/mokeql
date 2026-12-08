@@ -1100,7 +1100,14 @@ mod tests {
                 request: 0,
                 latency_ns: p50_us * 1000,
             }];
-            report.stages = Some(stages::summarize(&["a".into()], &traced, &traces, 10, 20));
+            report.stages = Some(stages::summarize(
+                &["a".into()],
+                &[stages::Shape::Graphql],
+                &traced,
+                &traces,
+                10,
+                20,
+            ));
             report
         };
         let mut profile = ProfileReport {
