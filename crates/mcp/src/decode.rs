@@ -23,6 +23,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
+use bytes::Bytes;
 use indexmap::IndexMap;
 use open_dds::arguments::ArgumentName;
 use open_dds::identifier::Identifier;
@@ -62,6 +63,44 @@ pub struct DecodedCall {
     pub process_response_as: ProcessResponseAs,
 }
 
+/// What a `tools/call` decodes to.
+#[derive(Debug)]
+pub(crate) enum Decoded {
+    /// One query under the alias `tool` (a per-model tool or `call_command`):
+    /// its output is `structuredContent` itself.
+    Call(DecodedCall),
+    /// Compact `query`: each query is written under its alias.
+    Queries(QueriesCall),
+    /// `list_models` and `describe_model`: the whole `CallToolResult`, prebuilt.
+    Prebuilt(Bytes),
+}
+
+impl Decoded {
+    /// The one query of a per-model tool or `call_command`.
+    #[cfg(test)]
+    pub(crate) fn into_call(self) -> DecodedCall {
+        match self {
+            Decoded::Call(call) => call,
+            other => panic!("not a one-query call: {other:?}"),
+        }
+    }
+}
+
+/// Compact `query`'s request, and the output of each of its queries.
+#[derive(Debug)]
+pub(crate) struct QueriesCall {
+    pub request: QueryRequest,
+    /// One per query of the request, in its order.
+    pub outputs: Vec<(Alias, QueryOutput)>,
+}
+
+/// How one query's root `RowSet` is read and written.
+#[derive(Debug)]
+pub(crate) struct QueryOutput {
+    pub shape: RootShape,
+    pub process_response_as: ProcessResponseAs,
+}
+
 /// Why a call's arguments were refused. It becomes a `CallToolResult` with
 /// `isError: true`, not a JSON-RPC error (ADR 0016, "Errors from a tool call").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,14 +127,15 @@ impl std::error::Error for ToolError {}
 
 impl CompiledTool {
     /// Decodes the call's `arguments` object into a `QueryRequest` and its output
-    /// shape, checking the guardrails on the way.
-    pub(crate) fn decode(&self, arguments: &[u8]) -> Result<DecodedCall, ToolError> {
-        match self {
-            CompiledTool::Query(tool) => decode_model(tool, None, arguments),
-            CompiledTool::GetByKey(tool, key) => decode_model(tool, Some(*key), arguments),
-            CompiledTool::Command(tool) => command::decode(tool, arguments),
-            CompiledTool::Aggregate(tool) => aggregate::decode(tool, arguments),
-        }
+    /// shape (or, for `list_models` and `describe_model`, the prebuilt result),
+    /// checking the guardrails on the way.
+    pub(crate) fn decode(&self, arguments: &[u8]) -> Result<Decoded, ToolError> {
+        let mut deserializer = serde_json::Deserializer::from_slice(arguments);
+        let decoded = ArgumentsSeed(self)
+            .deserialize(&mut deserializer)
+            .map_err(|error| json_error(&error))?;
+        deserializer.end().map_err(|error| json_error(&error))?;
+        decoded
     }
 }
 
@@ -106,42 +146,42 @@ impl CompiledTool {
 pub(crate) struct ArgumentsSeed<'t>(pub &'t CompiledTool);
 
 impl<'de> DeserializeSeed<'de> for ArgumentsSeed<'_> {
-    type Value = Result<DecodedCall, ToolError>;
+    type Value = Result<Decoded, ToolError>;
     fn deserialize<D: de::Deserializer<'de>>(
         self,
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
+        let one = |call: Result<DecodedCall, ToolError>| call.map(Decoded::Call);
         match self.0 {
             CompiledTool::Query(tool) => ModelArgs { tool, key: None }
                 .deserialize(deserializer)
-                .map(|call| call.finish(tool, None)),
+                .map(|call| one(call.finish(tool, None))),
             CompiledTool::GetByKey(tool, key) => ModelArgs {
                 tool,
                 key: Some(*key),
             }
             .deserialize(deserializer)
-            .map(|call| call.finish(tool, Some(*key))),
+            .map(|call| one(call.finish(tool, Some(*key)))),
             CompiledTool::Command(tool) => command::CommandToolArgs(tool)
                 .deserialize(deserializer)
-                .map(|call| tool.call(call)),
+                .map(|call| one(tool.call(call))),
             CompiledTool::Aggregate(tool) => aggregate::AggregateArgs(tool)
                 .deserialize(deserializer)
-                .map(|call| call.finish(tool)),
+                .map(|call| one(call.finish(tool))),
+            CompiledTool::ListModels(result) => compact::NoArguments
+                .deserialize(deserializer)
+                .map(|()| Ok(Decoded::Prebuilt(result.clone()))),
+            CompiledTool::DescribeModel(tool) => compact::DescribeArgs(tool)
+                .deserialize(deserializer)
+                .map(|result| result.map(Decoded::Prebuilt)),
+            CompiledTool::CallCommand(tool) => compact::CallCommandArgs(tool)
+                .deserialize(deserializer)
+                .map(one),
+            CompiledTool::CompactQuery(tool) => compact::QueryArgs
+                .deserialize(deserializer)
+                .map(|request| tool.check(request).map(Decoded::Queries)),
         }
     }
-}
-
-fn decode_model(
-    tool: &ModelTool,
-    key: Option<usize>,
-    arguments: &[u8],
-) -> Result<DecodedCall, ToolError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(arguments);
-    let call = ModelArgs { tool, key }
-        .deserialize(&mut deserializer)
-        .map_err(|error| json_error(&error))?;
-    deserializer.end().map_err(|error| json_error(&error))?;
-    call.finish(tool, key)
 }
 
 fn json_error(error: &serde_json::Error) -> ToolError {
@@ -1286,6 +1326,9 @@ mod command;
 
 #[path = "decode_aggregate.rs"]
 mod aggregate;
+
+#[path = "decode_compact.rs"]
+mod compact;
 
 #[cfg(test)]
 #[path = "decode_tests.rs"]

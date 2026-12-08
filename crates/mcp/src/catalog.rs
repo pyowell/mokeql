@@ -13,7 +13,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::cards::{self, CardCache, ResourceMap, RoleResources};
-use crate::decode::{DecodedCall, ToolError};
+use crate::compact;
+use crate::decode::{Decoded, DecodedCall, ToolError};
 use crate::jsonrpc::PROTOCOL_VERSION;
 use crate::settings::{McpSettings, ToolMode};
 use crate::tools::{self, CompiledTool, Ctx, ModelCache, RoleTools};
@@ -160,24 +161,22 @@ impl Catalog {
                 // Every role's view is built: its context resources need it in
                 // either tool mode.
                 let view = role_view(metadata, role, selectable);
-                // Compact mode's four tools come with #102; until then a role
-                // in compact mode lists no tools.
-                let tools = per_model.then(|| {
-                    tools::compile(
-                        &mut Ctx {
-                            metadata,
-                            role,
-                            settings,
-                            warnings: &mut warnings,
-                        },
-                        &view,
-                        &mut cache,
-                    )
-                });
-                let resources = cards::build(settings, role, &view, &mut cards, &mut warnings);
+                let mut resources = cards::build(settings, role, &view, &mut cards, &mut warnings);
+                let describe = std::mem::take(&mut resources.describe);
+                let ctx = &mut Ctx {
+                    metadata,
+                    role,
+                    settings,
+                    warnings: &mut warnings,
+                };
+                let tools = if per_model {
+                    tools::compile(ctx, &view, &mut cache)
+                } else {
+                    compact::compile(ctx, &view, describe)
+                };
                 (
                     role.clone(),
-                    RoleCatalog::new(settings, MetadataRole::Known(resources), tools),
+                    RoleCatalog::new(settings, MetadataRole::Known(resources), Some(tools)),
                 )
             })
             .collect();
@@ -195,8 +194,9 @@ impl Catalog {
 
     /// Decodes a call of `role`'s tool `tool` from its `arguments` object:
     /// ADR 0016's internal tool-decode seam, open for the decode benches. `None`
-    /// when the role has no such tool. Not part of the engine's interface:
-    /// `handle` decodes `tools/call` itself.
+    /// when the role has no such tool, or when the tool is not one query
+    /// (compact mode's `list_models`, `describe_model` and `query`). Not part
+    /// of the engine's interface: `handle` decodes `tools/call` itself.
     #[doc(hidden)]
     pub fn decode_call(
         &self,
@@ -207,7 +207,11 @@ impl Catalog {
         self.role(role)
             .tools
             .get(tool)
-            .map(|tool| tool.decode(arguments))
+            .and_then(|tool| match tool.decode(arguments) {
+                Ok(Decoded::Call(call)) => Some(Ok(call)),
+                Ok(Decoded::Queries(_) | Decoded::Prebuilt(_)) => None,
+                Err(error) => Some(Err(error)),
+            })
     }
 }
 
@@ -282,6 +286,7 @@ impl RoleCatalog {
                 list,
                 templates,
                 read,
+                ..
             }) => (read, list, templates),
             MetadataRole::Unknown => (ResourceMap::default(), b"[]".to_vec(), b"[]".to_vec()),
         };

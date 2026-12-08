@@ -26,7 +26,7 @@ use open_dds::types::FieldName;
 use rowset_writer::{AggregateField, RootShape};
 use serde_json::{Value as Json, json};
 
-use super::super::{DecodedCall, QUERY_ALIAS, ToolError};
+use super::super::{Decoded, DecodedCall, QUERY_ALIAS, ToolError};
 use crate::catalog::Catalog;
 use crate::settings::McpSettings;
 use crate::tools::{AggregateTool, CompiledTool, ValueType};
@@ -141,6 +141,7 @@ fn session(role: &Role) -> Session {
 
 fn decode(tool: &CompiledTool, arguments: &Json) -> Result<DecodedCall, ToolError> {
     tool.decode(arguments.to_string().as_bytes())
+        .map(Decoded::into_call)
 }
 
 fn decoded(tool: &CompiledTool, arguments: &Json) -> DecodedCall {

@@ -26,7 +26,7 @@ use serde::de::{self, DeserializeSeed, Error as _, MapAccess, Visitor};
 
 use super::{
     DecodedCall, FieldsSeed, Key, LiteralSeed, Place, ROOT_ALIAS, ToolError, given_twice,
-    json_error, select_fields,
+    select_fields,
 };
 use crate::tools::{CommandTool, quoted_list};
 
@@ -35,16 +35,6 @@ use crate::tools::{CommandTool, quoted_list};
 pub(crate) struct CommandCall {
     pub arguments: IndexMap<ArgumentName, Value>,
     pub fields: Option<Vec<usize>>,
-}
-
-/// Decodes the arguments object of a per-model `<command>` tool.
-pub(super) fn decode(tool: &CommandTool, arguments: &[u8]) -> Result<DecodedCall, ToolError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(arguments);
-    let call = CommandToolArgs(tool)
-        .deserialize(&mut deserializer)
-        .map_err(|error| json_error(&error))?;
-    deserializer.end().map_err(|error| json_error(&error))?;
-    tool.call(call)
 }
 
 impl CommandTool {
@@ -136,7 +126,7 @@ impl CommandTool {
     }
 
     /// Whether `fields` is an argument: the schema lists it.
-    fn takes_fields(&self) -> bool {
+    pub(super) fn takes_fields(&self) -> bool {
         self.fields_argument
             && self
                 .output_fields
@@ -218,13 +208,6 @@ impl<'de> Visitor<'de> for CommandToolArgs<'_> {
 }
 
 /// An object of the command's arguments only: `call_command`'s `arguments`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "compact mode's `call_command` (#102) reads its `arguments` with it"
-    )
-)]
 pub(crate) struct CommandArguments<'t>(pub &'t CommandTool);
 
 impl<'de> DeserializeSeed<'de> for CommandArguments<'_> {
@@ -270,4 +253,4 @@ fn unknown_argument(name: &str, allowed: &[&str]) -> String {
 
 #[cfg(test)]
 #[path = "decode_command_tests.rs"]
-mod tests;
+pub(in crate::decode) mod tests;

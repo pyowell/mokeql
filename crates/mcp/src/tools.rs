@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use indexmap::IndexMap;
 use metadata_resolve::{
     Qualified, QualifiedBaseType, QualifiedTypeName, QualifiedTypeReference, RelationshipTarget,
@@ -29,6 +30,7 @@ use rowset_writer::{
 };
 
 use crate::catalog::Warning;
+use crate::compact::{CallCommand, DescribeModel, QueryTables};
 use crate::names::{MAX_TOOL_NAME, cut, snake_case};
 use crate::schema;
 use crate::settings::McpSettings;
@@ -59,6 +61,14 @@ pub(crate) enum CompiledTool {
     Aggregate(AggregateTool),
     /// `<command>`, a function.
     Command(Arc<CommandTool>),
+    /// Compact mode's `list_models`: its whole `CallToolResult`, prebuilt.
+    ListModels(Bytes),
+    /// Compact mode's `describe_model`: each model's card, prebuilt.
+    DescribeModel(Arc<DescribeModel>),
+    /// Compact mode's `query`: the tables its guardrail walk reads.
+    CompactQuery(Arc<QueryTables>),
+    /// Compact mode's `call_command`: the role's functions.
+    CallCommand(Arc<CallCommand>),
 }
 
 /// What a per-model tool is decoded with.
@@ -93,6 +103,10 @@ const FIELD_VALUE_BYTES: usize = 16;
 /// guessed to take: a group key and a few aggregates.
 const AGGREGATE_ROW_BYTES: usize = 128;
 
+/// What one row of compact `query` or `call_command` is guessed to take: the
+/// fields are known only from the call.
+const COMPACT_ROW_BYTES: usize = 256;
+
 impl CompiledTool {
     /// About how many bytes one row (or one group, or the one object of
     /// aggregates) of this tool's output takes.
@@ -101,6 +115,9 @@ impl CompiledTool {
             CompiledTool::Query(tool) | CompiledTool::GetByKey(tool, _) => tool.row_bytes,
             CompiledTool::Command(tool) => tool.row_bytes,
             CompiledTool::Aggregate(_) => AGGREGATE_ROW_BYTES,
+            CompiledTool::CompactQuery(_) | CompiledTool::CallCommand(_) => COMPACT_ROW_BYTES,
+            // Answered from prebuilt bytes: nothing is written.
+            CompiledTool::ListModels(_) | CompiledTool::DescribeModel(_) => 0,
         }
     }
 }
@@ -523,7 +540,7 @@ impl RoleTools {
     }
 
     /// Adds a tool whose `tools/list` entry is `json`.
-    fn push(&mut self, name: &str, tool: CompiledTool, json: &[u8]) {
+    pub(crate) fn push(&mut self, name: &str, tool: CompiledTool, json: &[u8]) {
         self.list
             .push(if self.tools.is_empty() { b'[' } else { b',' });
         self.list.extend_from_slice(json);
@@ -975,7 +992,7 @@ fn aggregate_table(
     (table.count || !table.fields.is_empty()).then_some(table)
 }
 
-fn command_tool(ctx: &mut Ctx<'_>, function: &FunctionView<'_>) -> CommandTool {
+pub(crate) fn command_tool(ctx: &mut Ctx<'_>, function: &FunctionView<'_>) -> CommandTool {
     let command = &function.command.command;
     let clash = function
         .arguments

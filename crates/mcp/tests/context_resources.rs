@@ -432,7 +432,7 @@ async fn a_role_cannot_list_or_read_a_field_it_cannot_see() {
 }
 
 /// Resources do not depend on the tool mode: a role in compact mode, which
-/// lists no per-model tools yet, still lists and reads every card.
+/// lists no per-model tools, still lists and reads every card.
 #[tokio::test]
 async fn resources_are_the_same_in_every_tool_mode() {
     let per_model = build(&chinook(), &McpSettings::default());

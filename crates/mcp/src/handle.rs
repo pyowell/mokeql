@@ -16,7 +16,7 @@ use serde_json::value::RawValue;
 
 use crate::call::{self, CallBody};
 use crate::catalog::{Catalog, Prebuilt, RoleCatalog};
-use crate::decode::{DecodedCall, ToolError};
+use crate::decode::{Decoded, ToolError};
 use crate::jsonrpc::{
     Envelope, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
     PARSE_ERROR, PROTOCOL_VERSION, Params, RpcError, SUPPORTED_VERSIONS,
@@ -218,7 +218,7 @@ impl<'a> Rejection<'a> {
 }
 
 /// A listed tool and its decoded arguments (or why they were refused).
-type ToolCall<'a> = (&'a CompiledTool, Box<Result<DecodedCall, ToolError>>);
+type ToolCall<'a> = (&'a CompiledTool, Box<Result<Decoded, ToolError>>);
 
 /// Steps 4 to 6 for `tools/call`, with the call decoded: in one pass over the
 /// body with the seed of the tool `Mcp-Name` names, or, when that pass fails or
@@ -322,7 +322,7 @@ impl<'a> ReadBody<'a> for Envelope<'a> {
 }
 
 impl<'a> ReadBody<'a> for CallBody<'a> {
-    type Extra = Option<Box<Result<DecodedCall, ToolError>>>;
+    type Extra = Option<Box<Result<Decoded, ToolError>>>;
     fn jsonrpc(&self) -> Option<&str> {
         self.jsonrpc.as_deref()
     }

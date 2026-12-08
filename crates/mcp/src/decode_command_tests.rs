@@ -34,7 +34,7 @@ use crate::tools::{CommandTool, CompiledTool};
 /// `responseHeaders`), functions with no argument, with arguments, returning
 /// a scalar, an object, a list of scalars and an object behind the response
 /// headers, and a procedure. Roles `admin`, `user`, `user_1` and `user_2`.
-fn functions() -> Json {
+pub(in crate::decode) fn functions() -> Json {
     let tests = repo().join("crates/engine/tests/execute");
     compose(&[
         tests.join("common_metadata/custom_connector_v02_schema.json"),
@@ -94,12 +94,13 @@ fn decode(built: &Built, role: &str, name: &str, arguments: &Json) -> DecodedCal
         .tool(role, name)
         .decode(arguments.to_string().as_bytes())
         .unwrap_or_else(|error| panic!("{name} {arguments} does not decode: {error}"))
+        .into_call()
 }
 
 /// The refusal of `arguments`, given as text so a name can be given twice.
 fn error(built: &Built, role: &str, name: &str, arguments: &str) -> String {
     match built.tool(role, name).decode(arguments.as_bytes()) {
-        Ok(call) => panic!("{name} {arguments} decodes: {:?}", call.request),
+        Ok(call) => panic!("{name} {arguments} decodes: {call:?}"),
         Err(error) => error.message().to_owned(),
     }
 }
@@ -439,7 +440,8 @@ fn a_minimal_call_of_every_function_tool_of_every_role_plans_as_a_query() {
                         panic!(
                             "{fixture}, role {role}, {name}: {arguments} does not decode: {error}"
                         )
-                    });
+                    })
+                    .into_call();
                 let plan = plan::plan_query_request(
                     &call.request,
                     &built.metadata,
