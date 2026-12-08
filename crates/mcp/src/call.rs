@@ -74,19 +74,180 @@ pub(crate) struct CallTool<'t> {
 /// takes the generic path.
 ///
 /// The body is checked as UTF-8 once, up front, and then read as a `str`:
-/// read as bytes, each string would be checked again as it is read.
+/// read as bytes, each string would be checked again as it is read. The
+/// arguments are read once, skipped as any JSON value; their bytes, the
+/// cache's key, are then found in the text, between the `:` after their key
+/// and the member, or the end, that follows them (`Span`).
 pub(crate) fn decode_body<'a>(body: &'a [u8], tool: CallTool<'_>) -> Option<CallBody<'a>> {
     let text = std::str::from_utf8(body).ok()?;
     let mut deserializer = serde_json::Deserializer::from_str(text);
-    let call = BodySeed(tool).deserialize(&mut deserializer).ok()?;
+    let read = BodySeed(text).deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
-    Some(call)
+    read.finish(text, tool)
 }
 
-struct BodySeed<'t>(CallTool<'t>);
+/// The body as the one pass reads it, before the arguments' call.
+struct BodyRead<'a> {
+    jsonrpc: Option<Cow<'a, str>>,
+    id: Option<&'a RawValue>,
+    method: Option<Cow<'a, str>>,
+    params: Option<CallParamsRead<'a>>,
+    /// Where `params` ends: before the member of the body that follows it.
+    after_params: Boundary,
+}
+
+/// `params` as the one pass reads them, before the arguments' call.
+struct CallParamsRead<'a> {
+    meta: Option<Meta<'a>>,
+    name: Option<Cow<'a, str>>,
+    cursor: Option<&'a RawValue>,
+    uri: Option<Cow<'a, str>>,
+    arguments: Span,
+}
+
+/// Where the arguments are in the text.
+#[derive(Clone, Copy)]
+enum Span {
+    Missing,
+    /// From `start`; `end` is `None` while they are the last member of
+    /// `params`, whose end the body's next member tells.
+    At {
+        start: usize,
+        end: Option<usize>,
+    },
+    /// Not found in the text (a key written with an escape): the generic
+    /// path reads the body.
+    Unknown,
+}
+
+/// What follows a value: the next member's key, at the offset of its `"`,
+/// or the end of the text.
+#[derive(Clone, Copy)]
+enum Boundary {
+    Key(usize),
+    End,
+    Unknown,
+}
+
+impl<'a> BodyRead<'a> {
+    /// The arguments' bytes, and their call from the cache or decoded.
+    fn finish(self, text: &'a str, tool: CallTool<'_>) -> Option<CallBody<'a>> {
+        let params = match self.params {
+            None => None,
+            Some(params) => {
+                let arguments = match params.arguments {
+                    Span::Missing => "null",
+                    Span::Unknown => return None,
+                    Span::At { start, end } => {
+                        let end = match (end, self.after_params) {
+                            (Some(end), _) => end,
+                            // The arguments, then `params`' `}`.
+                            (None, Boundary::Key(at)) => value_end(text, at, true, 1)?,
+                            (None, Boundary::End) => value_end(text, text.len(), false, 2)?,
+                            (None, Boundary::Unknown) => return None,
+                        };
+                        text.get(start..end)?
+                    }
+                };
+                // Missing or `null` arguments are `{}`, as on the generic path.
+                let arguments = if arguments == "null" { "{}" } else { arguments };
+                Some(CallParams {
+                    meta: params.meta,
+                    name: params.name,
+                    cursor: params.cursor,
+                    uri: params.uri,
+                    // The arguments' bytes as received: the cache's key.
+                    call: tool
+                        .calls
+                        .decode(tool.index, tool.tool, arguments.as_bytes()),
+                })
+            }
+        };
+        Some(CallBody {
+            jsonrpc: self.jsonrpc,
+            id: self.id,
+            method: self.method,
+            params,
+        })
+    }
+}
+
+/// The offset in `text` of `part`, when `part` is a slice of it (a string
+/// read with no escape is: the deserializer borrows it from the text).
+fn offset(text: &str, part: &str) -> Option<usize> {
+    let start = part.as_ptr().addr().checked_sub(text.as_ptr().addr())?;
+    (start + part.len() <= text.len()).then_some(start)
+}
+
+fn is_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\n' | b'\t' | b'\r')
+}
+
+/// The offset of the `"` that opens `key`, a key just read.
+fn key_quote(text: &str, key: &Cow<'_, str>) -> Option<usize> {
+    let Cow::Borrowed(key) = key else {
+        return None;
+    };
+    let at = offset(text, key)?.checked_sub(1)?;
+    (text.as_bytes()[at] == b'"').then_some(at)
+}
+
+/// Where the value of `key`, a key just read, starts: past its closing `"`,
+/// the `:` and any whitespace.
+fn value_start(text: &str, key: &Cow<'_, str>) -> Option<usize> {
+    let Cow::Borrowed(key) = key else {
+        return None;
+    };
+    let bytes = text.as_bytes();
+    let mut at = offset(text, key)? + key.len();
+    if bytes.get(at) != Some(&b'"') {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).copied().is_some_and(is_whitespace) {
+        at += 1;
+    }
+    if bytes.get(at) != Some(&b':') {
+        return None;
+    }
+    at += 1;
+    while bytes.get(at).copied().is_some_and(is_whitespace) {
+        at += 1;
+    }
+    Some(at)
+}
+
+/// Where a value ends that `at` (a key's `"`, or the end of the text) follows,
+/// after `comma` (one `,` before `at`) and `braces` closing `}`. Only
+/// whitespace, `,` and `}` can stand between a value and what follows it, so
+/// the step back reads a few bytes, never the value.
+fn value_end(text: &str, at: usize, comma: bool, braces: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = at;
+    let skip = |at: &mut usize| {
+        while *at > 0 && is_whitespace(bytes[*at - 1]) {
+            *at -= 1;
+        }
+    };
+    let expect = |at: &mut usize, byte: u8| -> Option<()> {
+        (*at > 0 && bytes[*at - 1] == byte).then(|| *at -= 1)
+    };
+    skip(&mut at);
+    if comma {
+        expect(&mut at, b',')?;
+        skip(&mut at);
+    }
+    for _ in 0..braces {
+        expect(&mut at, b'}')?;
+        skip(&mut at);
+    }
+    Some(at)
+}
+
+struct BodySeed<'t>(&'t str);
 
 impl<'de> DeserializeSeed<'de> for BodySeed<'_> {
-    type Value = CallBody<'de>;
+    type Value = BodyRead<'de>;
     fn deserialize<D: de::Deserializer<'de>>(
         self,
         deserializer: D,
@@ -96,25 +257,34 @@ impl<'de> DeserializeSeed<'de> for BodySeed<'_> {
 }
 
 impl<'de> Visitor<'de> for BodySeed<'_> {
-    type Value = CallBody<'de>;
+    type Value = BodyRead<'de>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a JSON-RPC request")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut body = CallBody {
+        let mut body = BodyRead {
             jsonrpc: None,
             id: None,
             method: None,
             params: None,
+            after_params: Boundary::End,
         };
+        let mut params_open = false;
         while let Some(key) = map.next_key_seed(StrSeed)? {
+            if std::mem::take(&mut params_open) {
+                body.after_params =
+                    key_quote(self.0, &key).map_or(Boundary::Unknown, Boundary::Key);
+            }
             match &*key {
                 "jsonrpc" => once(&mut body.jsonrpc, map.next_value_seed(StrSeed)?)?,
                 "id" => once(&mut body.id, map.next_value::<&'de RawValue>()?)?,
                 "method" => once(&mut body.method, map.next_value_seed(StrSeed)?)?,
-                "params" => once(&mut body.params, map.next_value_seed(ParamsSeed(self.0))?)?,
+                "params" => {
+                    once(&mut body.params, map.next_value_seed(ParamsSeed(self.0))?)?;
+                    params_open = true;
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -124,10 +294,10 @@ impl<'de> Visitor<'de> for BodySeed<'_> {
     }
 }
 
-struct ParamsSeed<'t>(CallTool<'t>);
+struct ParamsSeed<'t>(&'t str);
 
 impl<'de> DeserializeSeed<'de> for ParamsSeed<'_> {
-    type Value = CallParams<'de>;
+    type Value = CallParamsRead<'de>;
     fn deserialize<D: de::Deserializer<'de>>(
         self,
         deserializer: D,
@@ -137,44 +307,62 @@ impl<'de> DeserializeSeed<'de> for ParamsSeed<'_> {
 }
 
 impl<'de> Visitor<'de> for ParamsSeed<'_> {
-    type Value = CallParams<'de>;
+    type Value = CallParamsRead<'de>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("the params of tools/call")
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let text = self.0;
         let mut meta = None;
         let mut name = None;
         let mut cursor = None;
         let mut uri = None;
-        let mut arguments = None;
+        let mut arguments = Span::Missing;
+        let mut arguments_open = false;
         while let Some(key) = map.next_key_seed(StrSeed)? {
+            if std::mem::take(&mut arguments_open) {
+                arguments = match (arguments, key_quote(text, &key)) {
+                    (Span::At { start, .. }, Some(at)) => match value_end(text, at, true, 0) {
+                        Some(end) => Span::At {
+                            start,
+                            end: Some(end),
+                        },
+                        None => Span::Unknown,
+                    },
+                    _ => Span::Unknown,
+                };
+            }
             match &*key {
                 "_meta" => once(&mut meta, map.next_value::<Option<Meta<'de>>>()?)?,
                 "name" => once(&mut name, map.next_value_seed(StrSeed)?)?,
                 "cursor" => once(&mut cursor, map.next_value::<Option<&'de RawValue>>()?)?,
                 "uri" => once(&mut uri, map.next_value_seed(StrSeed)?)?,
-                "arguments" => once(&mut arguments, map.next_value::<Option<&'de RawValue>>()?)?,
+                "arguments" => {
+                    if !matches!(arguments, Span::Missing) {
+                        return Err(de::Error::custom("a member is given twice"));
+                    }
+                    arguments = match value_start(text, &key) {
+                        Some(start) => {
+                            arguments_open = true;
+                            Span::At { start, end: None }
+                        }
+                        None => Span::Unknown,
+                    };
+                    map.next_value::<IgnoredAny>()?;
+                }
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
         }
-        Ok(CallParams {
+        Ok(CallParamsRead {
             meta: meta.flatten(),
             name,
             cursor: cursor.flatten(),
             uri,
-            // The arguments' bytes as received: the cache's key. Missing or
-            // `null` arguments are `{}`, as on the generic path.
-            call: self.0.calls.decode(
-                self.0.index,
-                self.0.tool,
-                arguments
-                    .flatten()
-                    .map_or(&b"{}"[..], |arguments| arguments.get().as_bytes()),
-            ),
+            arguments,
         })
     }
 }

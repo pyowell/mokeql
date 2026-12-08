@@ -186,6 +186,65 @@ fn null_arguments_are_empty_arguments() {
 }
 
 #[test]
+fn the_key_is_the_arguments_bytes_wherever_they_sit_in_the_body() {
+    // The one pass keys the cache on the arguments' bytes as written, found
+    // in the request text: in the middle of `params`, last in `params` before
+    // another member of the body, last in `params` last in the body, with any
+    // whitespace around them.
+    let built = build(&chinook());
+    let headers = headers();
+    let role = Role::new("admin");
+    let (index, tool, calls) = tool(&built, "admin", "query_albums");
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let envelope = r#""jsonrpc":"2.0","id":1,"method":"tools/call""#;
+    let arguments = [
+        r#"{"limit":1}"#,
+        "{ \"limit\" : 2 ,\n \"fields\" : [ \"Title\" ] }",
+        r#"{"fields":["AlbumId"],"limit":3}"#,
+        r#"{"limit":4,"fields":["Title","AlbumId"]}"#,
+    ];
+    let bodies = [
+        format!(
+            r#"{{{envelope},"params":{{"name":"query_albums","arguments":{},{meta}}}}}"#,
+            arguments[0]
+        ),
+        format!(
+            "{{{envelope},\"params\":{{{meta},\"name\":\"query_albums\",\"arguments\" :\n {} \n,\n\"x\":[1]}}}}",
+            arguments[1]
+        ),
+        format!(
+            "{{\"params\":{{{meta},\"name\":\"query_albums\",\"arguments\":{} \t}} ,\r\n{envelope}}}",
+            arguments[2]
+        ),
+        format!(
+            "{{{envelope},\"params\":{{{meta},\"name\":\"query_albums\",\"arguments\":  {}\n}}\n}}\n",
+            arguments[3]
+        ),
+    ];
+    for (arguments, body) in arguments.iter().zip(&bodies) {
+        let read = built
+            .catalog
+            .read_tools_call(&role, &headers, body.as_bytes());
+        let call = read.call().expect("a decoded call");
+        let keyed = calls
+            .decode(index, tool, arguments.as_bytes())
+            .expect("the call decodes");
+        assert!(Arc::ptr_eq(&call, &keyed), "{body}");
+    }
+    // A key written with an escape is read through the generic path, uncached.
+    let body = format!(
+        r#"{{{envelope},"params":{{{meta},"name":"query_albums","arguments":{{"limit":5}}}}}}"#
+    );
+    let read = built
+        .catalog
+        .read_tools_call(&role, &headers, body.as_bytes());
+    assert_same_call(
+        &read.call().expect("a decoded call"),
+        &tool.decode(br#"{"limit":5}"#).expect("the call decodes"),
+    );
+}
+
+#[test]
 fn a_refused_call_is_never_cached() {
     let built = build(&chinook());
     let (index, tool, calls) = tool(&built, "admin", "query_albums");

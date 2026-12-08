@@ -533,6 +533,90 @@ async fn missing_meta_is_invalid_params() {
     }
 }
 
+// 400 with -32602 and the request's id: `params` of the wrong shape. They are
+// read in the same pass as the envelope, yet answered only after its checks.
+
+#[tokio::test]
+async fn params_of_the_wrong_shape_are_invalid_params() {
+    let meta = meta().to_string();
+    let cases = [
+        r#""params""#.to_owned(),
+        "5".to_owned(),
+        format!(r#"{{ "_meta": {meta}, "name": 5 }}"#),
+        format!(r#"{{ "_meta": {meta}, "uri": null }}"#),
+        format!(r#"{{ "_meta": {meta}, "name": ["query_albums"] }}"#),
+        r#"{ "_meta": "2026-07-28" }"#.to_owned(),
+        r#"{ "_meta": [] }"#.to_owned(),
+        format!(r#"{{ "_meta": {meta}, "_meta": {meta} }}"#),
+        format!(r#"{{ "_meta": {meta}, "cursor": null, "cursor": null }}"#),
+        format!(r#"{{ "_meta": {meta}, "name": "a", "name": "a" }}"#),
+        format!(
+            r#"{{ "_meta": {{ "io.modelcontextprotocol/protocolVersion": "{VERSION}",
+                 "io.modelcontextprotocol/protocolVersion": "{VERSION}",
+                 "io.modelcontextprotocol/clientCapabilities": {{}} }} }}"#
+        ),
+        format!(
+            r#"{{ "_meta": {{ "io.modelcontextprotocol/protocolVersion": "{VERSION}",
+                 "io.modelcontextprotocol/clientCapabilities": {{}},
+                 "io.modelcontextprotocol/clientCapabilities": {{}} }} }}"#
+        ),
+        format!(
+            r#"{{ "_meta": {{ "io.modelcontextprotocol/protocolVersion": null,
+                 "io.modelcontextprotocol/clientCapabilities": {{}} }} }}"#
+        ),
+    ];
+    for params in cases {
+        let body =
+            format!(r#"{{"jsonrpc":"2.0","id":"x","method":"tools/list","params":{params}}}"#);
+        let reply = post(&headers("tools/list"), body.clone()).await;
+        assert_eq!(
+            reply.assert_error(StatusCode::BAD_REQUEST, -32602),
+            "x",
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn params_are_checked_after_the_envelope() {
+    // A notification is accepted whatever its params hold.
+    let body =
+        r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"name":5,"name":6}}"#;
+    let reply = post(&headers("notifications/cancelled"), body).await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{body}");
+    // A method that differs from the header is told before the params.
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"resources/list","params":[]}"#;
+    let reply = post(&headers("tools/list"), body).await;
+    assert_eq!(reply.assert_error(StatusCode::BAD_REQUEST, -32020), 1);
+}
+
+#[tokio::test]
+async fn members_of_params_the_checks_do_not_read_are_skipped() {
+    // `null` is no cursor and no capabilities object; members nobody reads may
+    // hold anything, nested and repeated.
+    let meta = meta().to_string();
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"_meta":{meta},"cursor":null,
+            "other":[{{"a":[1,2,{{"b":null}}]}},"s\"é",true,-1.5e3],"other":{{}},"arguments":{{"x":1}}}}}}"#
+    );
+    let reply = post(&headers("tools/list"), body.clone()).await;
+    assert_eq!(reply.status, StatusCode::OK, "{body}");
+    assert_eq!(reply.json()["id"], 1, "{body}");
+    assert!(reply.json()["result"]["tools"].is_array(), "{body}");
+
+    let body = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"_meta":{{
+            "io.modelcontextprotocol/protocolVersion":"{VERSION}",
+            "io.modelcontextprotocol/clientCapabilities":null}}}}}}"#
+    );
+    let reply = post(&headers("tools/list"), body.clone()).await;
+    assert_eq!(
+        reply.assert_error(StatusCode::BAD_REQUEST, -32602),
+        1,
+        "{body}"
+    );
+}
+
 // 200 with -32602: dispatch refuses the params.
 
 #[tokio::test]

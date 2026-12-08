@@ -22,8 +22,8 @@ use crate::decode::{Decoded, ToolError};
 use crate::decoded_calls::DecodedCalls;
 use crate::jsonrpc::{
     Envelope, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
-    PARSE_ERROR, PROTOCOL_VERSION, Params, RpcError, SUPPORTED_VERSIONS,
-    UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_object, is_valid_id, result_head,
+    PARSE_ERROR, PROTOCOL_VERSION, Params, ParamsRead, RpcError, SUPPORTED_VERSIONS,
+    UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_valid_id, result_head,
 };
 use crate::tools::CompiledTool;
 
@@ -249,7 +249,7 @@ fn read_call<'a>(
         let read = read_request(mcp_headers, body, |_| Ok(call_body))?;
         return Ok(read.map(|(request, call)| (request, call.map(|call| (tool, call)))));
     }
-    let Some((request, raw_params)) = read_request(mcp_headers, body, envelope)? else {
+    let Some((request, arguments)) = read_request(mcp_headers, body, envelope)? else {
         return Ok(None);
     };
     let call = request
@@ -258,10 +258,7 @@ fn read_call<'a>(
         .as_deref()
         .and_then(|name| catalog.tools.get(name))
         .map(|tool| {
-            let arguments = raw_params
-                .and_then(|params| serde_json::from_str::<Arguments>(params.get()).ok())
-                .and_then(|params| params.arguments)
-                .map_or(&b"{}"[..], |arguments| arguments.get().as_bytes());
+            let arguments = arguments.map_or(&b"{}"[..], |arguments| arguments.get().as_bytes());
             (tool, tool.decode(arguments).map(Arc::new))
         });
     Ok(Some((request, call)))
@@ -332,13 +329,6 @@ impl Catalog {
     }
 }
 
-/// `params.arguments` of a tool call the one pass did not decode.
-#[derive(serde::Deserialize)]
-struct Arguments<'a> {
-    #[serde(default, borrow)]
-    arguments: Option<&'a RawValue>,
-}
-
 /// A body read for steps 5 and 6: the generic envelope, or a tool call's one
 /// pass. Each is its own copy of `read_request`, so a list method pays nothing
 /// for the tool call's decoded arguments.
@@ -351,8 +341,9 @@ trait ReadBody<'a> {
     fn params(self, id: &'a RawValue) -> Result<(Params<'a>, Self::Extra), Rejection<'a>>;
 }
 
-/// The generic envelope: its `params` are read after the method checks, and
-/// kept raw beside them. Inlined, like the two below, so that a list method's
+/// The generic envelope, `params` read in the same pass: what is wrong with
+/// them is answered after the method checks, and a tool call's `arguments`
+/// come raw beside them. Inlined, like the two below, so that a list method's
 /// read compiles to one function, as it did before tool calls (the
 /// instruction-count gate's `tools/list`).
 #[allow(clippy::inline_always)] // the `tools/list` instruction count
@@ -383,10 +374,13 @@ impl<'a> ReadBody<'a> for Envelope<'a> {
     fn params(self, id: &'a RawValue) -> Result<(Params<'a>, Self::Extra), Rejection<'a>> {
         match self.params {
             None => Ok((Params::default(), None)),
-            Some(params) if is_object(params) => serde_json::from_str(params.get())
-                .map(|parsed| (parsed, Some(params)))
-                .map_err(|_| Rejection::bad_request(Some(id), INVALID_PARAMS, "Invalid params")),
-            Some(_) => Err(Rejection::bad_request(
+            Some(ParamsRead::Object { params, arguments }) => Ok((params, arguments)),
+            Some(ParamsRead::Invalid) => Err(Rejection::bad_request(
+                Some(id),
+                INVALID_PARAMS,
+                "Invalid params",
+            )),
+            Some(ParamsRead::NotObject) => Err(Rejection::bad_request(
                 Some(id),
                 INVALID_PARAMS,
                 "params must be an object",
@@ -412,7 +406,7 @@ impl<'a> ReadBody<'a> for CallBody<'a> {
             Some(params) => (
                 Params {
                     meta: params.meta,
-                    cursor: params.cursor,
+                    cursor: params.cursor.is_some(),
                     name: params.name,
                     uri: params.uri,
                 },
@@ -423,7 +417,7 @@ impl<'a> ReadBody<'a> for CallBody<'a> {
 }
 
 /// Steps 4 to 6: the MCP headers, then the body, then `_meta`. Only borrowed `&str`
-/// and `&RawValue` are read; nothing allocates except on the error paths (and a
+/// and `&RawValue` are kept; nothing allocates except on the error paths (and a
 /// string with escapes, or a base64 `Mcp-Name`). `None` for a notification.
 fn read_request<'a, B: ReadBody<'a>>(
     mcp_headers: &McpHeaders<'a>,
@@ -513,7 +507,7 @@ fn read_request<'a, B: ReadBody<'a>>(
             "Missing params._meta[\"io.modelcontextprotocol/protocolVersion\"]",
         ));
     };
-    if !meta.client_capabilities.is_some_and(is_object) {
+    if !meta.client_capabilities {
         return Err(Rejection::bad_request(
             Some(id),
             INVALID_PARAMS,
@@ -572,7 +566,7 @@ pub(crate) fn dispatch<'c>(
 ) -> Reply<'c> {
     let list = |prebuilt: &'c Prebuilt| -> Reply<'c> {
         // No cursor was ever issued: every list is one page.
-        if request.params.cursor.is_some() {
+        if request.params.cursor {
             Reply::Error(RpcError::new(INVALID_PARAMS, "Invalid cursor"))
         } else {
             Reply::Result(prebuilt)

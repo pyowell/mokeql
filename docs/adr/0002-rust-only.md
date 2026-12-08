@@ -10,4 +10,4 @@ Spec: [07 Rust only](../spec/07-rust-only.md), [01 Goals and non-goals](../spec/
 
 ## Notes as built
 
-None yet.
+- [As built: the December 2026 cargo-audit triage](0002/as-built/127-cargo-audit-triage.md)

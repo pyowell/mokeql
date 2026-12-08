@@ -10,6 +10,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 
 | File | Why MokeQL edits it |
 |---|---|
+| `.cargo/audit.toml` | ignores RUSTSEC-2026-0387 (crypto-bigint, reached only by a test dependency), with its reason |
 | `.cargo/config.toml` | adds the cargo xtask alias for MokeQL's repository tasks |
 | `.gitignore` | ignores secrets and real data, so they never reach a boat sandbox |
 | `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes; names the engine binary mokeql |

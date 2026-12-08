@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use serde::de::{Deserializer, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -49,7 +49,9 @@ impl RpcError {
     }
 }
 
-/// The request envelope, read from the body without building a `Value`.
+/// The request envelope, read from the body in one pass without building a
+/// `Value`: `params` included, so no member is read twice. Only `id` is kept
+/// raw, as the reply echoes it byte for byte.
 #[derive(Deserialize)]
 pub(crate) struct Envelope<'a> {
     #[serde(default, borrow, deserialize_with = "string")]
@@ -60,46 +62,249 @@ pub(crate) struct Envelope<'a> {
     pub id: Option<&'a RawValue>,
     #[serde(default, borrow, deserialize_with = "string")]
     pub method: Option<Cow<'a, str>>,
+    /// `None` when absent or `null`.
     #[serde(default, borrow)]
-    pub params: Option<&'a RawValue>,
+    pub params: Option<ParamsRead<'a>>,
 }
 
-/// The parts of `params` the protocol checks read. Every other member (a tool's
-/// `arguments`, for one) is skipped here.
-#[derive(Deserialize, Default)]
+/// `params` as the envelope reads them. What is wrong with them never refuses
+/// the body: it is answered after the envelope's own checks, with the request's
+/// id (or not at all, for a notification).
+pub(crate) enum ParamsRead<'a> {
+    /// Not an object.
+    NotObject,
+    /// An object with a member the checks read of the wrong type, or given twice.
+    Invalid,
+    /// The members the checks read, and a tool call's `arguments` as received
+    /// (`None` when missing, `null`, or given twice).
+    Object {
+        params: Params<'a>,
+        arguments: Option<&'a RawValue>,
+    },
+}
+
+/// The parts of `params` the protocol checks read. Every other member is skipped.
+#[derive(Default)]
 pub(crate) struct Params<'a> {
-    #[serde(rename = "_meta", default, borrow)]
     pub meta: Option<Meta<'a>>,
-    #[serde(default, borrow)]
-    pub cursor: Option<&'a RawValue>,
-    #[serde(default, borrow, deserialize_with = "string")]
+    /// Whether a `cursor` other than `null` was sent. None is ever issued.
+    pub cursor: bool,
     pub name: Option<Cow<'a, str>>,
-    #[serde(default, borrow, deserialize_with = "string")]
     pub uri: Option<Cow<'a, str>>,
 }
 
 /// The per-request `_meta` fields 2026-07-28 requires.
-#[derive(Deserialize, Default)]
+#[derive(Default)]
 pub(crate) struct Meta<'a> {
-    #[serde(
-        rename = "io.modelcontextprotocol/protocolVersion",
-        default,
-        borrow,
-        deserialize_with = "string"
-    )]
     pub protocol_version: Option<Cow<'a, str>>,
-    #[serde(rename = "io.modelcontextprotocol/clientCapabilities", default, borrow)]
-    pub client_capabilities: Option<&'a RawValue>,
+    /// Whether `clientCapabilities` is an object. Its members are not read.
+    pub client_capabilities: bool,
+}
+
+const PROTOCOL_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+
+impl<'de: 'a, 'a> Deserialize<'de> for ParamsRead<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match deserializer.deserialize_any(AnyValue(ParamsMap))? {
+            Kind::Map(params) => params,
+            Kind::Null | Kind::Str(_) | Kind::Other => ParamsRead::NotObject,
+        })
+    }
+}
+
+/// `_meta` where it must be well formed (a tool call's one pass, which takes
+/// the generic path on any error).
+impl<'de: 'a, 'a> Deserialize<'de> for Meta<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match deserializer.deserialize_any(AnyValue(MetaMap))? {
+            Kind::Map(Some(meta)) => Ok(meta),
+            _ => Err(serde::de::Error::custom(
+                "_meta must be a well-formed object",
+            )),
+        }
+    }
+}
+
+/// A JSON value of any type, read to its end: what it was, with a string kept
+/// and an object read by `M`.
+enum Kind<'de, T> {
+    Null,
+    Str(Cow<'de, str>),
+    Map(T),
+    Other,
+}
+
+/// Reads the members of an object.
+trait ReadMap<'de> {
+    type Value;
+    fn read<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error>;
+}
+
+/// A value of any type, its object read by `M`, anything else skipped.
+struct AnyValue<M>(M);
+
+impl<'de, M: ReadMap<'de>> DeserializeSeed<'de> for AnyValue<M> {
+    type Value = Kind<'de, M::Value>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de, M: ReadMap<'de>> Visitor<'de> for AnyValue<M> {
+    type Value = Kind<'de, M::Value>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(Kind::Other)
+    }
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(Kind::Other)
+    }
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(Kind::Other)
+    }
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(Kind::Other)
+    }
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        Ok(Kind::Null)
+    }
+    fn visit_borrowed_str<E: serde::de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
+        Ok(Kind::Str(Cow::Borrowed(value)))
+    }
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Kind::Str(Cow::Owned(value.to_owned())))
+    }
+    fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(Kind::Str(Cow::Owned(value)))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(Kind::Other)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        self.0.read(map).map(Kind::Map)
+    }
+}
+
+/// An object skipped.
+struct Skip;
+
+impl<'de> ReadMap<'de> for Skip {
+    type Value = ();
+    fn read<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(())
+    }
+}
+
+/// `params`' members, each of any type, so that the read never fails on them.
+struct ParamsMap;
+
+impl<'de> ReadMap<'de> for ParamsMap {
+    type Value = ParamsRead<'de>;
+    fn read<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut params = Params::default();
+        let mut valid = true;
+        let (mut meta_seen, mut cursor_seen, mut name_seen, mut uri_seen) =
+            (false, false, false, false);
+        let mut arguments: Option<&'de RawValue> = None;
+        let (mut arguments_seen, mut arguments_twice) = (false, false);
+        while let Some(key) = map.next_key_seed(StrSeed)? {
+            match &*key {
+                "_meta" => {
+                    valid &= !std::mem::replace(&mut meta_seen, true);
+                    match map.next_value_seed(AnyValue(MetaMap))? {
+                        Kind::Null => params.meta = None,
+                        Kind::Map(Some(meta)) => params.meta = Some(meta),
+                        Kind::Map(None) | Kind::Str(_) | Kind::Other => valid = false,
+                    }
+                }
+                "cursor" => {
+                    valid &= !std::mem::replace(&mut cursor_seen, true);
+                    params.cursor = !matches!(map.next_value_seed(AnyValue(Skip))?, Kind::Null);
+                }
+                "name" => {
+                    valid &= !std::mem::replace(&mut name_seen, true);
+                    params.name = string_member(&mut map, &mut valid)?;
+                }
+                "uri" => {
+                    valid &= !std::mem::replace(&mut uri_seen, true);
+                    params.uri = string_member(&mut map, &mut valid)?;
+                }
+                // Raw, for the bytes of a tool call's arguments; only a call
+                // has them, so a list method never reads one.
+                "arguments" => {
+                    arguments = map.next_value::<Option<&'de RawValue>>()?;
+                    arguments_twice |= std::mem::replace(&mut arguments_seen, true);
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(if valid {
+            ParamsRead::Object {
+                params,
+                arguments: arguments.filter(|_| !arguments_twice),
+            }
+        } else {
+            ParamsRead::Invalid
+        })
+    }
+}
+
+/// A member that must be a string, or else makes `params` invalid.
+fn string_member<'de, A: MapAccess<'de>>(
+    map: &mut A,
+    valid: &mut bool,
+) -> Result<Option<Cow<'de, str>>, A::Error> {
+    Ok(match map.next_value_seed(AnyValue(Skip))? {
+        Kind::Str(value) => Some(value),
+        Kind::Null | Kind::Map(()) | Kind::Other => {
+            *valid = false;
+            None
+        }
+    })
+}
+
+/// `_meta`'s members: `None` when one the checks read has the wrong type or is
+/// given twice.
+struct MetaMap;
+
+impl<'de> ReadMap<'de> for MetaMap {
+    type Value = Option<Meta<'de>>;
+    fn read<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut meta = Meta::default();
+        let mut valid = true;
+        let (mut version_seen, mut capabilities_seen) = (false, false);
+        while let Some(key) = map.next_key_seed(StrSeed)? {
+            match &*key {
+                PROTOCOL_VERSION_KEY => {
+                    valid &= !std::mem::replace(&mut version_seen, true);
+                    meta.protocol_version = string_member(&mut map, &mut valid)?;
+                }
+                CLIENT_CAPABILITIES_KEY => {
+                    valid &= !std::mem::replace(&mut capabilities_seen, true);
+                    meta.client_capabilities =
+                        matches!(map.next_value_seed(AnyValue(Skip))?, Kind::Map(()));
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(valid.then_some(meta))
+    }
 }
 
 /// A request id may be a string or a number, never `null` (or anything else).
 pub(crate) fn is_valid_id(id: &RawValue) -> bool {
     matches!(id.get().as_bytes().first(), Some(b'"' | b'-' | b'0'..=b'9'))
-}
-
-/// Whether a raw JSON value is an object.
-pub(crate) fn is_object(value: &RawValue) -> bool {
-    value.get().as_bytes().first() == Some(&b'{')
 }
 
 fn present<'de, D>(deserializer: D) -> Result<Option<&'de RawValue>, D::Error>
