@@ -39,12 +39,12 @@ The Checks job adds diff-scoped steps: actionlint when a pull request changes `.
 
 ## CI
 
-Every workflow run is one job on a boat runner, because every job spends one sandbox start:
+Every workflow run is one job on a boat runner, because every job spends one sandbox start. The two small decision jobs below (`Changes` in Checks, `Gate` in Main) run on GitHub-hosted `ubuntu-latest` (the repository is public), read only file lists and check results, and spend no start:
 
 | Workflow | When | Runner | What |
 | --- | --- | --- | --- |
-| `checks.yml` (Checks) | each push to a pull request, with `cancel-in-progress` | `boat-large` | actionlint and cargo-audit when their files change, then `cargo xtask pr`, then the instruction-count gate when Rust code changes |
-| `main.yml` (Main) | each push to `main`, with `cancel-in-progress` | `boat-large` | `cargo xtask pr` |
+| `checks.yml` (Checks) | each push to a pull request, with `cancel-in-progress` | `boat-large` | actionlint and cargo-audit when their files change, then `cargo xtask pr`, then the instruction-count gate when Rust code changes. A pull request that changes only Markdown, `docs/` or `rfcs/` skips this job (a skipped job counts as passed) and runs `Checks (docs only)` on `boat-small`: `cargo xtask patches --check` and `brand-check`. |
+| `main.yml` (Main) | each push to `main`, with `cancel-in-progress` | `boat-large` | `cargo xtask pr`. Skipped when only Markdown, `docs/` or `rfcs/` changed, or when the commit is the squash merge of a pull request whose Checks passed on the commit this one follows. |
 | `nightly.yml` (Nightly) | 09:43 UTC, and by hand | `boat-small` | `cargo-audit audit` (new RustSec advisories). On failure it opens one issue, or comments on the one already open. |
 
 Permissions are `contents: read`; only the nightly job adds `issues: write`. No workflow uses a secret.
