@@ -24,7 +24,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 
 use crate::draw;
 use crate::stages::{TracedRequest, traceparent};
-use crate::workload::{Kind, Phase, Request, SendAs, Workload};
+use crate::workload::{Alone, Kind, Phase, Request, SendAs, Workload};
 
 /// How many distinct error messages a run keeps for its report.
 const ERROR_SAMPLES: usize = 5;
@@ -159,6 +159,36 @@ pub struct Recorded {
     /// Registrations, by request: sendings by id answered
     /// `PersistedQueryNotFound` and sent again with their text.
     pub registrations: Vec<u64>,
+    /// In a profile with `alone`: each request's own measured time, by
+    /// request (`elapsed` is their sum). Empty otherwise.
+    pub alone_elapsed: Vec<Duration>,
+}
+
+impl Recorded {
+    /// Nothing recorded yet, for `requests` requests.
+    fn empty(requests: usize) -> Self {
+        Self {
+            samples: vec![Vec::new(); requests],
+            errors: vec![0; requests],
+            registrations: vec![0; requests],
+            ..Self::default()
+        }
+    }
+
+    /// Adds what `other` recorded (of the same requests) to this, except its
+    /// elapsed time.
+    fn absorb(&mut self, other: Self) {
+        for (i, samples) in other.samples.into_iter().enumerate() {
+            self.samples[i].extend(samples);
+            self.errors[i] += other.errors[i];
+            self.registrations[i] += other.registrations[i];
+        }
+        for error in other.error_samples {
+            keep_error_sample(&mut self.error_samples, error);
+        }
+        self.traced.extend(other.traced);
+        self.sampled += other.sampled;
+    }
 }
 
 /// Which requests of the measured phase ask the engine to trace them: one in
@@ -189,12 +219,20 @@ impl Sampling {
 /// endpoint) for its warm-up phase, throws its samples away, then records its
 /// measured phase, in which `sampling` (if any) marks some requests to be
 /// traced. `run` is the run's index in its profile (see [`draw`]).
+///
+/// With `alone`, each request instead runs by itself, one after another, for
+/// `alone`'s warm-up and measured phases, and [`Recorded::alone_elapsed`]
+/// keeps each one's measured time, so its own throughput can be told.
+///
+/// Before any of that, each twin's two requests are sent once and must
+/// return the same rows ([`check_twins`]); a run whose twins differ fails.
 pub async fn run(
     base_url: &str,
     workload: &Workload,
     concurrency: usize,
     sampling: Option<Sampling>,
     run: u64,
+    alone: Option<Alone>,
 ) -> anyhow::Result<Recorded> {
     anyhow::ensure!(
         run < draw::MAX_RUNS,
@@ -212,8 +250,154 @@ pub async fn run(
         .build()
         .context("could not build the HTTP client")?;
     let shared = Arc::new(Shared::new(workload, run, base_url)?);
-    phase(&client, &shared, concurrency, workload.warmup, None).await;
-    Ok(phase(&client, &shared, concurrency, workload.measure, sampling).await)
+    check_twins(&client, &shared).await?;
+    let Some(alone) = alone else {
+        phase(&client, &shared, concurrency, workload.warmup, None, None).await;
+        return Ok(phase(
+            &client,
+            &shared,
+            concurrency,
+            workload.measure,
+            sampling,
+            None,
+        )
+        .await);
+    };
+    let mut all = Recorded::empty(shared.prepared.len());
+    for index in 0..shared.prepared.len() {
+        phase(
+            &client,
+            &shared,
+            concurrency,
+            alone.warmup,
+            None,
+            Some(index),
+        )
+        .await;
+        let mine = phase(
+            &client,
+            &shared,
+            concurrency,
+            alone.measure,
+            sampling,
+            Some(index),
+        )
+        .await;
+        all.elapsed += mine.elapsed;
+        all.alone_elapsed.push(mine.elapsed);
+        all.absorb(mine);
+    }
+    Ok(all)
+}
+
+/// Sends each twin's GraphQL request and MCP request once, before the
+/// warm-up, and fails unless both return the same rows ([`same_rows`]), so
+/// that a twin's ratios compare the same work (spec 14, item 3). A twin
+/// whose requests draw their values is not checked, since its two sendings
+/// would draw different ones. A workload with users sends both as its first
+/// user.
+async fn check_twins(client: &reqwest::Client, shared: &Shared) -> anyhow::Result<()> {
+    for twin in shared.workload.twins()? {
+        let requests = &shared.workload.requests;
+        let (graphql, mcp) = (&requests[twin.graphql], &requests[twin.mcp]);
+        if graphql.varies() || mcp.varies() {
+            crate::say(&format!(
+                "twin {}: not checked for the same rows, its requests draw their values",
+                twin.name
+            ));
+            continue;
+        }
+        let graphql_body = send_once(client, shared, twin.graphql).await?;
+        let mcp_body = send_once(client, shared, twin.mcp).await?;
+        let rows = same_rows(&graphql_body, &mcp_body).map_err(|error| {
+            anyhow::anyhow!(
+                "twin {}: {} and {} do not return the same rows: {error}",
+                twin.name,
+                graphql.name,
+                mcp.name
+            )
+        })?;
+        crate::say(&format!(
+            "twin {}: {} and {} return the same {rows}",
+            twin.name, graphql.name, mcp.name
+        ));
+    }
+    Ok(())
+}
+
+/// Request `index` sent once, unsampled, with its text if it is sent by id,
+/// as the workload's first user if it has users: the body of its reply,
+/// which must not be an error.
+async fn send_once(
+    client: &reqwest::Client,
+    shared: &Shared,
+    index: usize,
+) -> anyhow::Result<Bytes> {
+    let prepared = &shared.prepared[index];
+    let name = &shared.workload.requests[index].name;
+    let body = prepared
+        .persisted
+        .as_ref()
+        .map_or_else(|| prepared.body.clone(), |p| p.register.clone());
+    let mut headers = prepared.headers.clone();
+    if let Some(token) = shared.tokens.first() {
+        headers.insert(AUTHORIZATION, token.clone());
+    }
+    let (status, answer) = send(client, &prepared.url, body, headers, None)
+        .await
+        .map_err(|error| anyhow::anyhow!("twin check: request {name}: {error}"))?;
+    if let Some(error) = response_error(prepared.kind, status, &answer) {
+        anyhow::bail!("twin check: request {name}: {error}");
+    }
+    Ok(answer)
+}
+
+/// What a reply returns, for comparing twins: the one member of a GraphQL
+/// reply's `data` (its root field), or the one member of an MCP reply's
+/// `result.structuredContent` (`rows`, `row`, `aggregates` or `groups`).
+/// The value is compared, not the member's name: a GraphQL twin names its
+/// root field after the model, a tool after what it returns.
+fn returned(kind: Kind, body: &[u8]) -> Result<serde_json::Value, String> {
+    let json: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| format!("the reply is not JSON: {}", excerpt(body)))?;
+    let (path, holder) = match kind {
+        Kind::Graphql => ("data", json.get("data")),
+        Kind::Mcp => (
+            "result.structuredContent",
+            json.get("result").and_then(|r| r.get("structuredContent")),
+        ),
+    };
+    match holder {
+        Some(serde_json::Value::Object(members)) if members.len() == 1 => {
+            Ok(members.values().next().cloned().unwrap_or_default())
+        }
+        _ => Err(format!(
+            "{path} is not an object of one member: {}",
+            excerpt(body)
+        )),
+    }
+}
+
+/// Whether a GraphQL reply and an MCP reply return the same value
+/// ([`returned`]): the same rows in the same order, each with the same
+/// fields and values (the order of an object's fields is not compared).
+/// `Ok` names what they return, such as `50 rows`.
+fn same_rows(graphql: &[u8], mcp: &[u8]) -> Result<String, String> {
+    let graphql = returned(Kind::Graphql, graphql)?;
+    let mcp = returned(Kind::Mcp, mcp)?;
+    if graphql != mcp {
+        return Err(format!(
+            "GraphQL returns {}, MCP returns {}",
+            excerpt(graphql.to_string().as_bytes()),
+            excerpt(mcp.to_string().as_bytes())
+        ));
+    }
+    Ok(match &graphql {
+        serde_json::Value::Array(rows) if rows.len() == 1 => "1 row".to_string(),
+        serde_json::Value::Array(rows) => format!("{} rows", rows.len()),
+        serde_json::Value::Null => "null".to_string(),
+        _ => "object".to_string(),
+    })
 }
 
 /// What a GraphQL body carries: the text, the id (a SHA-256 in hex), or
@@ -326,12 +510,15 @@ fn prepare(request: &Request, url: Arc<str>) -> anyhow::Result<Prepared> {
     })
 }
 
+/// One phase: `concurrency` workers each sending the requests in turn, or
+/// only request `only`.
 async fn phase(
     client: &reqwest::Client,
     shared: &Arc<Shared>,
     concurrency: usize,
     until: Phase,
     sampling: Option<Sampling>,
+    only: Option<usize>,
 ) -> Recorded {
     let started = Instant::now();
     let budget = Arc::new(AtomicU64::new(0));
@@ -351,13 +538,8 @@ async fn phase(
                     Phase::Seconds(s) => Some(started + Duration::from_secs(s)),
                     Phase::Requests(_) => None,
                 };
-                let mut mine = Recorded {
-                    samples: vec![Vec::new(); shared.prepared.len()],
-                    errors: vec![0; shared.prepared.len()],
-                    registrations: vec![0; shared.prepared.len()],
-                    ..Recorded::default()
-                };
-                let mut next = worker % shared.prepared.len();
+                let mut mine = Recorded::empty(shared.prepared.len());
+                let mut next = only.unwrap_or(worker % shared.prepared.len());
                 loop {
                     let go = match until {
                         Phase::Seconds(_) => deadline.is_some_and(|d| Instant::now() < d),
@@ -367,7 +549,7 @@ async fn phase(
                         break;
                     }
                     let index = next;
-                    next = (next + 1) % shared.prepared.len();
+                    next = only.unwrap_or((next + 1) % shared.prepared.len());
                     // Drawn before the clock starts, so its cost is not timed.
                     let (body, headers, register) = match shared.next(index) {
                         Ok(next) => next,
@@ -443,12 +625,7 @@ async fn phase(
             })
         })
         .collect();
-    let mut all = Recorded {
-        samples: vec![Vec::new(); shared.prepared.len()],
-        errors: vec![0; shared.prepared.len()],
-        registrations: vec![0; shared.prepared.len()],
-        ..Recorded::default()
-    };
+    let mut all = Recorded::empty(shared.prepared.len());
     for worker in workers {
         let mine = match worker.await {
             Ok(mine) => mine,
@@ -457,16 +634,7 @@ async fn phase(
                 continue;
             }
         };
-        for (i, samples) in mine.samples.into_iter().enumerate() {
-            all.samples[i].extend(samples);
-            all.errors[i] += mine.errors[i];
-            all.registrations[i] += mine.registrations[i];
-        }
-        for error in mine.error_samples {
-            keep_error_sample(&mut all.error_samples, error);
-        }
-        all.traced.extend(mine.traced);
-        all.sampled += mine.sampled;
+        all.absorb(mine);
     }
     all.elapsed = started.elapsed();
     all
@@ -877,5 +1045,92 @@ mod tests {
             StatusCode::BAD_REQUEST,
             br#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#
         ));
+    }
+
+    /// A GraphQL reply and the reply of a `tools/call` of `crates/mcp`'s shape.
+    fn replies(graphql_rows: &str, mcp_rows: &str) -> (Vec<u8>, Vec<u8>) {
+        (
+            format!(r#"{{"data":{{"Album":{graphql_rows}}}}}"#).into_bytes(),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{"resultType":"complete","content":[],"structuredContent":{{"rows":{mcp_rows}}}}}}}"#
+            )
+            .into_bytes(),
+        )
+    }
+
+    #[test]
+    fn twins_return_the_same_rows_whatever_their_root_is_called() {
+        let (g, m) = replies(
+            r#"[{"AlbumId":1,"Title":"A","Artist":{"Name":"X"}},{"AlbumId":2,"Title":"B","Artist":null}]"#,
+            // Fields in another order are the same row.
+            r#"[{"Title":"A","AlbumId":1,"Artist":{"Name":"X"}},{"AlbumId":2,"Title":"B","Artist":null}]"#,
+        );
+        assert_eq!(same_rows(&g, &m), Ok("2 rows".to_string()));
+        let (g, m) = replies("[{\"a\":1}]", "[{\"a\":1}]");
+        assert_eq!(same_rows(&g, &m), Ok("1 row".to_string()));
+        // `get_*`: one row or null, under `row`.
+        let g = br#"{"data":{"AlbumByID":{"AlbumId":1}}}"#;
+        let m = br#"{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"row":{"AlbumId":1}}}}"#;
+        assert_eq!(same_rows(g, m), Ok("object".to_string()));
+        let g = br#"{"data":{"AlbumByID":null}}"#;
+        let m = br#"{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"row":null}}}"#;
+        assert_eq!(same_rows(g, m), Ok("null".to_string()));
+    }
+
+    #[test]
+    fn twins_that_differ_are_told() {
+        for (graphql, mcp) in [
+            // Other values, a missing field, an extra row, another order.
+            ("[{\"a\":1}]", "[{\"a\":2}]"),
+            ("[{\"a\":1,\"b\":2}]", "[{\"a\":1}]"),
+            ("[{\"a\":1}]", "[{\"a\":1},{\"a\":1}]"),
+            ("[{\"a\":1},{\"a\":2}]", "[{\"a\":2},{\"a\":1}]"),
+        ] {
+            let (g, m) = replies(graphql, mcp);
+            let error = same_rows(&g, &m).unwrap_err();
+            assert!(error.starts_with("GraphQL returns"), "{error}");
+        }
+        // Replies without one root value.
+        let m = replies("[]", "[]").1;
+        assert!(same_rows(br#"{"data":{"a":[],"b":[]}}"#, &m).is_err());
+        assert!(same_rows(br#"{"data":null}"#, &m).is_err());
+        assert!(same_rows(b"<html>", &m).is_err());
+        let g = replies("[]", "[]").0;
+        assert!(same_rows(&g, br#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#).is_err());
+    }
+
+    #[test]
+    fn alone_each_request_runs_by_itself_for_its_own_phases() {
+        let w: Workload = serde_json::from_value(serde_json::json!({
+            "name": "w",
+            "endpoint": "/graphql",
+            "requests": [{"name": "a", "query": "q"}, {"name": "b", "query": "r"}],
+            "warmup": {"requests": 5},
+            "measure": {"requests": 1000},
+            "profiles": [{
+                "name": "p", "concurrency": 2, "engine_cores": "one",
+                "alone": {"warmup": {"requests": 3}, "measure": {"requests": 40}}
+            }]
+        }))
+        .unwrap();
+        w.check().unwrap();
+        let alone = w.profiles[0].alone;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let recorded = runtime.block_on(async {
+            let stub = crate::stub::Stub::start(crate::stub::Mode::Ok).await;
+            run(&stub.url, &w, 2, None, 0, alone).await.unwrap()
+        });
+        // Each request gets the whole of `alone.measure`, not a share of it.
+        assert_eq!(recorded.samples[0].len(), 40);
+        assert_eq!(recorded.samples[1].len(), 40);
+        assert_eq!(recorded.errors, [0, 0]);
+        assert_eq!(recorded.alone_elapsed.len(), 2);
+        assert_eq!(
+            recorded.elapsed,
+            recorded.alone_elapsed.iter().sum::<Duration>()
+        );
     }
 }

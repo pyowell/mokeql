@@ -237,6 +237,7 @@ fn run(
             profile.concurrency,
             traced.as_ref().map(|(sampling, _)| *sampling),
             run_index,
+            profile.alone,
         )
         .await?;
         let stages = match traced {
@@ -394,6 +395,13 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
                     twin.graphql,
                     pct(twin.p99_pct)
                 );
+                if let Some(throughput) = twin.throughput_pct {
+                    eprintln!(
+                        "latency-harness:   twin {name}: {} serves {throughput} % of {}'s \
+                         requests per second, each alone",
+                        twin.mcp, twin.graphql
+                    );
+                }
             }
         }
         if let Some(spread) = &profile.spread_pct {
@@ -419,6 +427,20 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
                 twin.runs_no_slower_p99,
                 twin.runs
             );
+            if let (Some(throughput), Some(no_lower), Some(with)) = (
+                &twin.throughput_pct,
+                twin.runs_no_lower_throughput,
+                twin.runs_with_throughput,
+            ) {
+                eprintln!(
+                    "latency-harness: {label} twin {name}: {} serves {} of {}'s requests per \
+                     second, each alone (median of the per-run ratios); no lower in {no_lower} \
+                     of {with} runs",
+                    twin.mcp,
+                    pct(Some(throughput.median)),
+                    twin.graphql,
+                );
+            }
         }
     }
     if let Some(open) = &report.open_loop {

@@ -1,0 +1,167 @@
+{
+  "name": "mcp_twins",
+  "description": "Phase 2's MCP number (spec 15; ADR 0017, \"End-to-end tools/call against the same query on /graphql\"): four of the chinook workload's GraphQL queries, each paired with the MCP tools/call that returns the same rows (its twin, spec 14 item 3), on chinook's stack and metadata (noAuth, role admin). Before each run the harness sends each pair once and fails unless both return the same rows. artists_albums_tracks has no twin: it nests two levels, a per-model tool's include goes one deep, and this four-model graph is below the compact threshold. No aggregate pair: the metadata has no AggregateExpression. Profiles: chinook's two one-core profiles, where the pairs share rounds, and one-core-c8-alone, which runs each request by itself for its own throughput per core.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "album_by_id",
+      "twin": "album_by_id",
+      "query": "query AlbumById { AlbumByID(AlbumId: 1) { AlbumId Title } }"
+    },
+    {
+      "name": "album_by_id_mcp",
+      "twin": "album_by_id",
+      "endpoint": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "get_albums_by_album_id",
+          "arguments": { "album_id": 1, "fields": ["AlbumId", "Title"] },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "headers": {
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "get_albums_by_album_id"
+      }
+    },
+    {
+      "name": "tracks_50",
+      "twin": "tracks_50",
+      "query": "query Tracks50 { Track(limit: 50, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId GenreId } }"
+    },
+    {
+      "name": "tracks_50_mcp",
+      "twin": "tracks_50",
+      "endpoint": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "query_tracks",
+          "arguments": {
+            "fields": ["TrackId_opendd", "Name", "AlbumId", "GenreId"],
+            "order_by": [{ "field": "TrackId_opendd", "direction": "asc" }],
+            "limit": 50
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "headers": {
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "query_tracks"
+      }
+    },
+    {
+      "name": "albums_artist_50",
+      "twin": "albums_artist_50",
+      "query": "query AlbumsArtist50 { Album(limit: 50, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }"
+    },
+    {
+      "name": "albums_artist_50_mcp",
+      "twin": "albums_artist_50",
+      "endpoint": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "query_albums",
+          "arguments": {
+            "fields": ["AlbumId", "Title"],
+            "order_by": [{ "field": "AlbumId", "direction": "asc" }],
+            "limit": 50,
+            "include": { "Artist": { "fields": ["ArtistId", "Name"] } }
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "headers": {
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "query_albums"
+      }
+    },
+    {
+      "name": "tracks_by_album",
+      "twin": "tracks_by_album",
+      "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+      "variables": { "albumId": 3 },
+      "operation_name": "TracksByAlbum"
+    },
+    {
+      "name": "tracks_by_album_mcp",
+      "twin": "tracks_by_album",
+      "endpoint": "/mcp",
+      "body": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "query_tracks",
+          "arguments": {
+            "album_id": 3,
+            "fields": ["TrackId_opendd", "Name"],
+            "include": { "Genre": { "fields": ["Name"] } }
+          },
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+          }
+        }
+      },
+      "headers": {
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "query_tracks"
+      }
+    }
+  ],
+  "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" },
+    {
+      "name": "one-core-c8-alone",
+      "concurrency": 8,
+      "engine_cores": "one",
+      "alone": { "warmup": { "seconds": 2 }, "measure": { "seconds": 8 } }
+    }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}
