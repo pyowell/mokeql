@@ -1,0 +1,89 @@
+{
+  "name": "fleet",
+  "description": "The fleet workload of spec 02, \"High concurrency\" (#134): the five chinook queries over /graphql (100 %: /mcp twins come with #104), sent by generated sessions in the open loop (run --open-loop), each session with its own JWT and its own connection, sending on average 0.1 req/s with exponential gaps. Sessions spread over 10 roles with a Zipf exponent of 1 (the first role gets about a third); every role filters rows on per-session variables (variables/metadata.json, the two roles of variables.json and eight more), drawn per session. Each query draws its variable values from fixed sets, and one sending in 10 of each carries a value never sent before (an id or offset past the data, so it costs no more than a repeat): 90 % repeated, 10 % fresh. Sessions default to 50,000, spec 02 H2a's floor per node; --sessions, --rate, --steps and --step-seconds override it. Without --open-loop, the single-user profile sends the same mix as one user at concurrency 1. The JWT key is test data made for the variables workload.",
+  "endpoint": "/graphql",
+  "seed": 134,
+  "requests": [
+    {
+      "name": "album_by_id",
+      "query": "query AlbumById($albumId: Int!) { AlbumByID(AlbumId: $albumId) { AlbumId Title } }",
+      "operation_name": "AlbumById",
+      "draw": { "albumId": { "values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "fresh": { "one_in": 10, "from": 100000 } } }
+    },
+    {
+      "name": "tracks_50",
+      "query": "query Tracks50($offset: Int!) { Track(limit: 50, offset: $offset, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId GenreId } }",
+      "operation_name": "Tracks50",
+      "draw": { "offset": { "values": [0, 50, 100], "fresh": { "one_in": 10, "from": 100000 } } }
+    },
+    {
+      "name": "albums_artist_50",
+      "query": "query AlbumsArtist50($offset: Int!) { Album(limit: 50, offset: $offset, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }",
+      "operation_name": "AlbumsArtist50",
+      "draw": { "offset": { "values": [0, 50, 100], "fresh": { "one_in": 10, "from": 100000 } } }
+    },
+    {
+      "name": "artists_albums_tracks",
+      "query": "query ArtistsAlbumsTracks($offset: Int!) { Artist(limit: 10, offset: $offset, order_by: {ArtistId: Asc}) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }",
+      "operation_name": "ArtistsAlbumsTracks",
+      "draw": { "offset": { "values": [0, 10, 20], "fresh": { "one_in": 10, "from": 100000 } } }
+    },
+    {
+      "name": "tracks_by_album",
+      "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+      "operation_name": "TracksByAlbum",
+      "draw": { "albumId": { "values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "fresh": { "one_in": 10, "from": 100000 } } }
+    }
+  ],
+  "users": [
+    {"name": "single-user", "role": "artist", "session_variables": {"x-mokeql-artist-id": 1}}
+  ],
+  "jwt": { "hs256_key": "variables-workload-test-key-not-a-secret", "claims_namespace": "claims" },
+  "open_loop": {
+    "sessions": 50000,
+    "rate_per_session": 0.1,
+    "http": "http1",
+    "zipf_exponent": 1.0,
+    "roles": [
+      {"role": "artist", "session_variables": {"x-mokeql-artist-id": {"from": 1, "to": 22}}},
+      {"role": "genre", "session_variables": {"x-mokeql-genre-id": {"from": 1, "to": 25}}},
+      {"role": "album", "session_variables": {"x-mokeql-album-id": {"from": 1, "to": 347}}},
+      {"role": "track", "session_variables": {"x-mokeql-track-id": {"from": 1, "to": 3503}}},
+      {"role": "genre_albums", "session_variables": {"x-mokeql-genre-id": {"from": 1, "to": 25}}},
+      {"role": "not_artist", "session_variables": {"x-mokeql-artist-id": {"from": 1, "to": 22}}},
+      {"role": "not_genre", "session_variables": {"x-mokeql-genre-id": {"from": 1, "to": 25}}},
+      {"role": "artist_and_genre", "session_variables": {"x-mokeql-artist-id": {"from": 1, "to": 22}, "x-mokeql-genre-id": {"from": 1, "to": 25}}},
+      {"role": "artist_or_genre", "session_variables": {"x-mokeql-artist-id": {"from": 1, "to": 22}, "x-mokeql-genre-id": {"from": 1, "to": 25}}},
+      {"role": "artist_albums", "session_variables": {"x-mokeql-artist-id": {"from": 1, "to": 22}}}
+    ],
+    "steps": { "percents": [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200], "seconds": 60 },
+    "idle_seconds": 5,
+    "engine_cores": "all"
+  },
+  "warmup": { "seconds": 5 },
+  "measure": { "seconds": 20 },
+  "profiles": [
+    { "name": "single-user", "concurrency": 1, "engine_cores": "all" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/latency-harness/workloads/variables/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+      ],
+      "authn_config": "crates/latency-harness/workloads/variables/auth_config.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}

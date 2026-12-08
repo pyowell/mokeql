@@ -16,6 +16,7 @@ use clap::{Parser, Subcommand};
 
 use latency_harness::bench::{BenchArgs, bench, parse_variants};
 use latency_harness::load::Sampling;
+use latency_harness::open_loop::{self, Overrides, Settings};
 use latency_harness::otlp::{Keep, Receiver};
 use latency_harness::report::{Machine, ProfileReport, Report, RunReport, Stamp, WorkloadInfo};
 use latency_harness::stack::OTLP_RECEIVER;
@@ -61,6 +62,12 @@ enum Commands {
         /// that share an engine draw different fresh values.
         #[arg(long, hide = true, default_value_t = 0)]
         run_index: u64,
+        /// Run the workload's `open_loop` instead of a profile: many
+        /// sessions, each on its own connection, offering load in steps.
+        #[arg(long)]
+        open_loop: bool,
+        #[command(flatten)]
+        open: Overrides,
     },
     /// Replay a workload's draws and print, as JSON, how often a cache
     /// keyed on (role, text, variable values) and one keyed on (every
@@ -100,6 +107,12 @@ enum Commands {
         /// One request in this many is traced in a `--stages` variant.
         #[arg(long, default_value_t = 10)]
         stages_one_in: u64,
+        /// Run the workload's `open_loop` once, against an engine started
+        /// on its `open_loop.engine_cores`, instead of the profiles.
+        #[arg(long)]
+        open_loop: bool,
+        #[command(flatten)]
+        open: Overrides,
     },
 }
 
@@ -115,15 +128,17 @@ fn main() -> ExitCode {
             stages_one_in,
             otlp_listen,
             run_index,
+            open_loop,
+            open,
         } => {
             let print = out.is_none();
             let with_stages = stages_one_in.map(|one_in| (one_in, otlp_listen));
-            (
-                run(&workload, &url, profile.as_deref(), with_stages, run_index),
-                out,
-                print,
-                quiet,
-            )
+            let report = if open_loop {
+                run_open_loop(&workload, &url, &open, run_index)
+            } else {
+                run(&workload, &url, profile.as_deref(), with_stages, run_index)
+            };
+            (report, out, print, quiet)
         }
         Commands::Bench {
             workload,
@@ -134,6 +149,8 @@ fn main() -> ExitCode {
             variants,
             stages,
             stages_one_in,
+            open_loop,
+            open,
         } => {
             let report = parse_variants(&variants, &stages, stages_one_in).and_then(|variants| {
                 bench(&BenchArgs {
@@ -143,6 +160,7 @@ fn main() -> ExitCode {
                     out: out.clone(),
                     repeat,
                     variants,
+                    open_loop: open_loop.then_some(open),
                 })
             });
             (report, Some(out), true, false)
@@ -264,6 +282,42 @@ fn run(
             spread_pct: None,
             across_runs: None,
         }],
+        open_loop: None,
+    })
+}
+
+/// The workload's open loop against the engine at `url`, with the
+/// overrides of the command line.
+fn run_open_loop(
+    workload_file: &Path,
+    url: &str,
+    overrides: &Overrides,
+    run_index: u64,
+) -> anyhow::Result<Report> {
+    let workload = Workload::read(workload_file)?;
+    let settings = Settings::new(
+        workload
+            .open_loop
+            .as_ref()
+            .with_context(|| format!("workload {} has no open_loop", workload.name))?,
+        overrides,
+        run_index,
+    )?;
+    let started_at = now();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("could not start the async runtime")?;
+    let report = runtime.block_on(open_loop::run(url, &workload, &settings))?;
+    Ok(Report {
+        harness: HARNESS.into(),
+        workload: WorkloadInfo::new(&workload, &workload_file.display().to_string()),
+        stamp: Stamp::detect(),
+        machine: Machine::detect(),
+        started_at,
+        finished_at: now(),
+        profiles: Vec::new(),
+        open_loop: Some(report),
     })
 }
 
@@ -294,7 +348,11 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
         .iter()
         .flat_map(|p| &p.runs)
         .map(|r| r.errors)
-        .sum();
+        .sum::<u64>()
+        + report
+            .open_loop
+            .as_ref()
+            .map_or(0, open_loop::OpenLoopReport::failures);
     if print {
         println!("{json}");
     }
@@ -363,6 +421,9 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
             );
         }
     }
+    if let Some(open) = &report.open_loop {
+        summarize_open_loop(open);
+    }
     if let Some(out) = out {
         eprintln!("latency-harness: wrote {}", out.display());
     }
@@ -371,4 +432,62 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
 
 fn pct(value: Option<f64>) -> String {
     value.map_or_else(|| "n/a".to_string(), |v| format!("{v} %"))
+}
+
+/// The open loop's summary on stderr: the role check, memory, each step.
+fn summarize_open_loop(open: &open_loop::OpenLoopReport) {
+    let say = |line: String| eprintln!("latency-harness: {line}");
+    if let Some(check) = &open.role_check {
+        say(format!(
+            "roles: {} checked, {} pairs answer alike, {} errors",
+            check.sessions.len(),
+            check.identical_pairs.len(),
+            check.errors.len()
+        ));
+        for pair in &check.identical_pairs {
+            say(format!("  roles {} and {} answer alike", pair[0], pair[1]));
+        }
+        for error in &check.errors {
+            say(format!("  error: {error}"));
+        }
+    }
+    let connect = &open.connect;
+    say(format!(
+        "{} sessions ({:?}): {} connected in {} s, {} errors, {} shed",
+        open.sessions,
+        open.http,
+        connect.connected,
+        connect.elapsed_s,
+        connect.errors,
+        connect.shed
+    ));
+    if let Some(memory) = &open.memory {
+        let per = |bytes: Option<f64>| bytes.map_or_else(|| "n/a".into(), |b| format!("{b} B"));
+        say(format!(
+            "memory per session {} (budget {} B), after the steps {}, growth {}",
+            per(memory.per_session_bytes),
+            memory.budget_bytes,
+            per(memory.per_session_after_bytes),
+            pct(memory.growth_pct)
+        ));
+    }
+    for step in &open.steps {
+        let latency = step.latency_us.as_ref().map_or_else(
+            || "no successful requests".to_string(),
+            |l| format!("p50 {} us, p95 {} us, p99 {} us", l.p50, l.p95, l.p99),
+        );
+        say(format!(
+            "step {} % ({} req/s offered): {latency}, {} ok, {} errors, {} shed, goodput {} req/s, {} connections",
+            step.percent,
+            step.offered_rps,
+            step.requests,
+            step.errors,
+            step.shed,
+            step.goodput_rps,
+            step.connections_open
+        ));
+        for error in &step.error_samples {
+            say(format!("  error: {error}"));
+        }
+    }
 }

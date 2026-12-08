@@ -50,7 +50,7 @@ struct Persisted {
 }
 
 /// What every worker of a run shares.
-struct Shared {
+pub(crate) struct Shared {
     workload: Workload,
     prepared: Vec<Prepared>,
     /// `Bearer <JWT>` of each user.
@@ -65,7 +65,7 @@ struct Shared {
 impl Shared {
     /// Serializes the bodies that never change and signs every user's JWT.
     /// `base_url` is the engine's, without a path.
-    fn new(workload: &Workload, run: u64, base_url: &str) -> anyhow::Result<Self> {
+    pub(crate) fn new(workload: &Workload, run: u64, base_url: &str) -> anyhow::Result<Self> {
         let tokens = match &workload.jwt {
             Some(jwt) => workload
                 .users
@@ -103,9 +103,14 @@ impl Shared {
         })
     }
 
+    /// Request `index`'s fixed headers (its own and the content type).
+    pub(crate) fn headers(&self, index: usize) -> HeaderMap {
+        self.prepared[index].headers.clone()
+    }
+
     /// The body and headers of the next sending of request `index`, and for
     /// a request sent by id, the body that registers it.
-    fn next(&self, index: usize) -> anyhow::Result<(Bytes, HeaderMap, Option<Bytes>)> {
+    pub(crate) fn next(&self, index: usize) -> anyhow::Result<(Bytes, HeaderMap, Option<Bytes>)> {
         let request = &self.workload.requests[index];
         let prepared = &self.prepared[index];
         let register = prepared.persisted.as_ref().map(|p| p.register.clone());
@@ -214,7 +219,7 @@ pub async fn run(
 /// What a GraphQL body carries: the text, the id (a SHA-256 in hex), or
 /// both.
 #[derive(Debug, Clone, Copy)]
-enum Form<'a> {
+pub(crate) enum Form<'a> {
     Text,
     Id(&'a str),
     IdAndText(&'a str),
@@ -233,7 +238,7 @@ impl<'a> Form<'a> {
 
 /// The JSON body of `request`: its JSON-RPC `body` as it is, or a GraphQL
 /// body of its query with `variables`, in `form`.
-fn body(
+pub(crate) fn body(
     request: &Request,
     variables: Option<&serde_json::Value>,
     form: Form<'_>,
@@ -552,7 +557,7 @@ fn excerpt(body: &[u8]) -> String {
     }
 }
 
-fn keep_error_sample(samples: &mut Vec<String>, error: String) {
+pub(crate) fn keep_error_sample(samples: &mut Vec<String>, error: String) {
     if samples.len() < ERROR_SAMPLES && !samples.contains(&error) {
         samples.push(error);
     }

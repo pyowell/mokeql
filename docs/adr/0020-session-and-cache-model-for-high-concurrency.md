@@ -237,4 +237,4 @@ These are for Paul. Each is decided later, not here.
 
 ## Notes as built
 
-None yet.
+- [As built: the open loop, generated sessions and the fleet workload in the latency harness (#134)](0020/as-built/134-harness-open-loop-and-sessions.md)

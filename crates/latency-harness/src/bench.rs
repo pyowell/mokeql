@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 
 use crate::metadata;
+use crate::open_loop::Overrides;
 use crate::report::{Machine, ProfileReport, Report, Stamp, Variant, WorkloadInfo};
 use crate::stack::{Cpus, OTLP_RECEIVER, Running, pinned};
 use crate::workload::{Cores, Workload};
@@ -29,6 +30,8 @@ pub struct BenchArgs {
     pub repeat: usize,
     /// The engine builds to compare; empty: the `engine` of `bin_dir` alone.
     pub variants: Vec<Variant>,
+    /// Run the open loop once, with these overrides, instead of the profiles.
+    pub open_loop: Option<Overrides>,
 }
 
 pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
@@ -79,6 +82,67 @@ pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
 
     let harness = std::env::current_exe()?;
     let url = format!("http://localhost:{}", stack.engine.port);
+    if let Some(overrides) = &args.open_loop {
+        let open_loop = workload
+            .open_loop
+            .as_ref()
+            .with_context(|| format!("workload {} has no open_loop", workload.name))?;
+        ensure!(args.repeat == 1, "--open-loop runs once: pass --repeat 1");
+        ensure!(
+            args.variants.len() <= 1,
+            "--open-loop measures one engine build"
+        );
+        let engine_bin = args
+            .variants
+            .first()
+            .map_or_else(|| bin_dir.clone(), |v| PathBuf::from(&v.bin_dir));
+        let engine_cpus = match open_loop.engine_cores {
+            Cores::One => &cpus.engine_one,
+            Cores::All => &cpus.all,
+        };
+        let name = "engine-open-loop";
+        crate::say(&format!("starting the engine on cpus {engine_cpus}"));
+        running.start_engine(
+            name,
+            &stack.engine,
+            &metadata_path,
+            &engine_bin,
+            engine_cpus,
+        )?;
+        let pid = running.pid(name).context("the engine has no process id")?;
+        let out = logs.join("open-loop.json");
+        // A run with errors exits 1 but still writes its report.
+        let _ = std::fs::remove_file(&out);
+        let mut client = pinned(&cpus.others, &harness);
+        client
+            .arg("run")
+            .arg("--workload")
+            .arg(&workload_file)
+            .args(["--quiet", "--open-loop", "--url", &url, "--engine-pid"])
+            .arg(pid.to_string())
+            .arg("--out")
+            .arg(&out)
+            .args(overrides.to_args())
+            .current_dir(&root);
+        let status = client.status().context("could not start the client")?;
+        running.stop(name);
+        ensure!(
+            status.success() || out.is_file(),
+            "the client failed ({status})"
+        );
+        let report: Report = serde_json::from_value(read_json(&out)?)?;
+        drop(running);
+        return Ok(Report {
+            harness: crate::HARNESS.into(),
+            workload: WorkloadInfo::new(&workload, &relative(&workload_file, &root)),
+            stamp: Stamp::detect(),
+            machine,
+            started_at,
+            finished_at: crate::now(),
+            profiles: Vec::new(),
+            open_loop: report.open_loop,
+        });
+    }
     let labelled = !args.variants.is_empty();
     let variants = if labelled {
         args.variants.clone()
@@ -200,6 +264,7 @@ pub fn bench(args: &BenchArgs) -> anyhow::Result<Report> {
         started_at,
         finished_at: crate::now(),
         profiles,
+        open_loop: None,
     })
 }
 

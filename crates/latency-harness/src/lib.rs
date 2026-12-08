@@ -24,6 +24,13 @@
 //!   that user's JWT) and variable values drawn from fixed sets in an order
 //!   fixed by its seed ([`draw`]); `latency-harness hit-rates` replays the
 //!   draws to tell how often a cache keyed on them would hit.
+//! - `run --open-loop` (or `bench --open-loop`) runs a workload's
+//!   `open_loop` instead ([`open_loop`]): many [generated
+//!   sessions](sessions), each with its own JWT and its own connection,
+//!   offering load in steps on a fixed schedule, each request timed from
+//!   its scheduled start; `503`s counted as shed, and the engine's memory
+//!   per session read from `/proc` ([`memory`]). The closed loop stays the
+//!   default for every workload.
 //!
 //! `cargo xtask bench` builds the release binaries and runs `bench` on the
 //! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
@@ -31,12 +38,17 @@
 pub mod bench;
 pub mod draw;
 pub mod load;
+pub mod memory;
 pub mod metadata;
+pub mod open_loop;
 pub mod otlp;
 pub mod report;
+pub mod sessions;
 pub mod stack;
 pub mod stages;
 pub mod stats;
+#[cfg(test)]
+mod stub;
 pub mod workload;
 
 /// The harness and its version, as written into every report.
