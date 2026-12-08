@@ -7,9 +7,13 @@
 //! leaf into raw rows when it reaches it (one more validation pass over those
 //! bytes, no `serde_json::Value`).
 //!
-//! The leaf type is the decoder's: `&RawValue` (borrowed from the buffered
-//! body), `Box<RawValue>` (owned, one allocation per value) or sonic-rs's
-//! `LazyValue`. The benches implement [`Decoder`] for each.
+//! The leaf type is the decoder's: the value's text borrowed from the
+//! buffered body, the same copied out (owned, one allocation per value), or
+//! sonic-rs's `LazyValue`. The benches implement [`Decoder`] for each. The
+//! first two were `&RawValue` and `Box<RawValue>` read through serde; since
+//! serde_json 1.0.157 checks a `&RawValue` twice, they are read by
+//! [`decode`], whose scan checks each value once and finds its bytes as it
+//! does (#152).
 //!
 //! A prototype for the benchmark only. It covers what the benchmark's inputs
 //! need, a root of rows with columns, constants, relationships and nested
@@ -22,16 +26,112 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
+use std::ops::Range;
 
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use crate::error::WriteError;
+use crate::members::{self, Columns, Key as Member};
 use crate::shape::{Cardinality, FieldSource, OutputShape, RootShape, ShapeField};
 
 /// A column value as the connector wrote it.
 pub trait Leaf {
     /// The value's JSON bytes, untouched.
     fn raw(&self) -> &[u8];
+}
+
+/// A leaf made from its text, for the one-pass decode ([`decode`],
+/// [`decode_rowset`]): each value is checked once and its bytes found as it
+/// is (`members.rs`, #152).
+pub trait FromText<'a> {
+    fn from_text(text: &'a str) -> Self;
+}
+
+/// The one-pass decode of a query response into raw rows: each value
+/// checked once, its bytes found as it is. Each `RowSet`'s `rows` only, as
+/// the serde decode below.
+///
+/// # Errors
+///
+/// When `json` is not a query response, or may hold serde_json's private
+/// `RawValue` token.
+pub fn decode<'a, L: FromText<'a>>(
+    json: &'a [u8],
+) -> Result<Vec<RawRowSet<'a, L>>, serde_json::Error> {
+    let text =
+        std::str::from_utf8(json).map_err(<serde_json::Error as serde::de::Error>::custom)?;
+    if members::may_hold_raw_value_token(json) {
+        return Err(<serde_json::Error as serde::de::Error>::custom(
+            "a RawValue token in the response",
+        ));
+    }
+    Ok(members::rows_of_response(
+        json,
+        LeafColumns {
+            text,
+            leaf: PhantomData,
+        },
+    )?
+    .into_iter()
+    .map(|rows| RawRowSet { rows })
+    .collect())
+}
+
+/// [`decode`] for one `RowSet` (a relationship's value).
+///
+/// # Errors
+///
+/// When `json` is not a `RowSet`.
+pub fn decode_rowset<'a, L: FromText<'a>>(
+    json: &'a [u8],
+) -> Result<RawRowSet<'a, L>, serde_json::Error> {
+    let text =
+        std::str::from_utf8(json).map_err(<serde_json::Error as serde::de::Error>::custom)?;
+    Ok(RawRowSet {
+        rows: members::rows_of_rowset(
+            json,
+            LeafColumns {
+                text,
+                leaf: PhantomData,
+            },
+        )?,
+    })
+}
+
+/// Rows whose leaves are `L`s, made from the text's ranges.
+struct LeafColumns<'de, L> {
+    text: &'de str,
+    leaf: PhantomData<fn() -> L>,
+}
+
+impl<L> Clone for LeafColumns<'_, L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L> Copy for LeafColumns<'_, L> {}
+
+impl<'de, L: FromText<'de>> Columns for LeafColumns<'de, L> {
+    type Row = RawRow<'de, L>;
+
+    #[inline]
+    fn row(self, capacity: usize) -> Self::Row {
+        RawRow {
+            columns: Vec::with_capacity(capacity),
+        }
+    }
+
+    /// The ranges start and end next to ASCII bytes (quotes, brackets,
+    /// digits, letters), so they are on the text's character boundaries.
+    #[inline]
+    fn push(self, row: &mut Self::Row, name: Member, value: Range<usize>) {
+        let name = match name {
+            Member::Plain(name) => Cow::Borrowed(&self.text[name]),
+            Member::Unescaped(name) => Cow::Owned(name),
+        };
+        row.columns.push((name, L::from_text(&self.text[value])));
+    }
 }
 
 /// A JSON library's raw-leaf decode: how a relationship's leaf becomes raw

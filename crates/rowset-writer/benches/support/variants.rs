@@ -5,18 +5,20 @@
 
 use ndc_models::RowSet;
 use rowset_writer::RootShape;
-use rowset_writer::raw::{self, Decoder, Leaf, RawRowSet};
+use rowset_writer::raw::{self, Decoder, FromText, Leaf, RawRowSet};
 use serde::Deserialize;
-use serde_json::value::RawValue;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
     /// serde_json decode into `Vec<RowSet>`, then `rowset_writer::write`.
     Step1,
-    /// serde_json decode into raw rows whose leaves borrow the body
-    /// (`&RawValue`), then the raw-row path.
+    /// serde_json decode into raw rows whose leaves borrow the body (each
+    /// value read once, its text found in the body: `raw::decode`; #83
+    /// measured `&RawValue`, which serde_json 1.0.157 checks twice), then
+    /// the raw-row path.
     RawBorrowed,
-    /// The same with an owned `Box<RawValue>` per leaf (ADR 0014's fallback).
+    /// The same with each leaf's text copied out, one allocation per value
+    /// (`Box<str>`; #83 measured `Box<RawValue>`, ADR 0014's fallback).
     RawOwned,
     /// sonic-rs decode into raw rows of `LazyValue`s, then the raw-row path.
     SonicLazy,
@@ -74,12 +76,12 @@ impl Variant {
             }
             Variant::RawBorrowed => {
                 let rowsets: Vec<RawRowSet<'_, Borrowed<'_>>> =
-                    serde_json::from_slice(bytes).map_err(|e| text(&e))?;
+                    raw::decode(bytes).map_err(|e| text(&e))?;
                 raw::write_raw::<SerdeBorrowed>(out, &rowsets, root).map_err(|e| text(&e))
             }
             Variant::RawOwned => {
                 let rowsets: Vec<RawRowSet<'_, Owned>> =
-                    serde_json::from_slice(bytes).map_err(|e| text(&e))?;
+                    raw::decode(bytes).map_err(|e| text(&e))?;
                 raw::write_raw::<SerdeOwned>(out, &rowsets, root).map_err(|e| text(&e))
             }
             Variant::SonicLazy => {
@@ -111,13 +113,18 @@ impl Variant {
 }
 
 /// A leaf borrowed from the body.
-#[derive(Debug, Deserialize)]
-#[serde(transparent)]
-pub struct Borrowed<'a>(#[serde(borrow)] &'a RawValue);
+#[derive(Debug)]
+pub struct Borrowed<'a>(&'a str);
+
+impl<'a> FromText<'a> for Borrowed<'a> {
+    fn from_text(text: &'a str) -> Self {
+        Borrowed(text)
+    }
+}
 
 impl Leaf for Borrowed<'_> {
     fn raw(&self) -> &[u8] {
-        self.0.get().as_bytes()
+        self.0.as_bytes()
     }
 }
 
@@ -126,18 +133,23 @@ pub struct SerdeBorrowed;
 impl Decoder for SerdeBorrowed {
     type Leaf<'a> = Borrowed<'a>;
     fn rowset(json: &[u8]) -> Result<RawRowSet<'_, Borrowed<'_>>, String> {
-        serde_json::from_slice(json).map_err(|error| error.to_string())
+        raw::decode_rowset(json).map_err(|error| error.to_string())
     }
 }
 
 /// A leaf copied out of the body: one allocation per value.
-#[derive(Debug, Deserialize)]
-#[serde(transparent)]
-pub struct Owned(Box<RawValue>);
+#[derive(Debug)]
+pub struct Owned(Box<str>);
+
+impl FromText<'_> for Owned {
+    fn from_text(text: &str) -> Self {
+        Owned(text.into())
+    }
+}
 
 impl Leaf for Owned {
     fn raw(&self) -> &[u8] {
-        self.0.get().as_bytes()
+        self.0.as_bytes()
     }
 }
 
@@ -146,7 +158,7 @@ pub struct SerdeOwned;
 impl Decoder for SerdeOwned {
     type Leaf<'a> = Owned;
     fn rowset(json: &[u8]) -> Result<RawRowSet<'_, Owned>, String> {
-        serde_json::from_slice(json).map_err(|error| error.to_string())
+        raw::decode_rowset(json).map_err(|error| error.to_string())
     }
 }
 
