@@ -73,7 +73,9 @@ pub async fn graphql_request_tracing_middleware(
 /// Keeps the current span (the request's root span) open until the server has written the
 /// response body, and times the write in a `write_response` span. The server drops the body
 /// once its last frame is written, or when the client goes away, and both spans end then.
-fn keep_open_until_written(response: axum::response::Response) -> axum::response::Response {
+pub(crate) fn keep_open_until_written(
+    response: axum::response::Response,
+) -> axum::response::Response {
     let guard = WriteGuard {
         _write: tracing_util::global_tracer().start_span_guard(
             "write_response",

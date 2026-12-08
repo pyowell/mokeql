@@ -98,7 +98,9 @@ pub const STAGES: &[Stage] = &[
 /// The stages of a `tools/call` on `/mcp` (`docs/adr/0016/as-built/98-tools-call-rows.md`,
 /// "Spans"): the route's `mcp` span holds `decode` (the whole body read: the
 /// protocol checks and the argument decode, in one pass), `plan`, `execute`
-/// (the connector stages) and `write` (the rows straight to the reply bytes).
+/// (the connector stages) and `write` (the rows straight to the reply bytes);
+/// the root holds `write_response` (the reply written to the socket), which
+/// counts in `write` as it counts in GraphQL's `assemble_and_serialize`.
 /// `mcp_decode` is the `decode` span; `decode` stays the connector response's,
 /// as in [`STAGES`].
 pub const MCP_STAGES: &[Stage] = &[
@@ -139,7 +141,7 @@ pub const MCP_STAGES: &[Stage] = &[
     },
     Stage {
         name: "write",
-        spans: &["write"],
+        spans: &["write", "write_response"],
         required: true,
     },
 ];
@@ -606,7 +608,8 @@ mod tests {
 
     /// A complete trace of a `tools/call` as `crates/mcp` spans it: root
     /// 800 µs, the `mcp` span 700 µs, of which `decode` 12, `plan` 40,
-    /// `execute` 560 (connector 500) and `write` 30.
+    /// `execute` 560 (connector 500) and `write` 30, then `write_response` 15
+    /// under the root.
     fn mcp_trace() -> Vec<SpanRecord> {
         vec![
             span("/mcp", 0, 800),
@@ -621,6 +624,7 @@ mod tests {
             span("read_response_body", 556, 50),
             span("deserialize_response", 610, 20),
             span("write", 660, 30),
+            span("write_response", 725, 15),
         ]
     }
 
@@ -662,12 +666,14 @@ mod tests {
         assert_eq!(named(&m.stages, "mcp_decode").p50, 12.0);
         assert_eq!(named(&m.stages, "decode").p50, 20.0);
         assert_eq!(named(&m.stages, MCP_LAYER).p50, 70.0);
+        // `write` and `write_response`.
+        assert_eq!(named(&m.stages, "write").p50, 45.0);
         assert_eq!(named(&m.stages, ENGINE_OVERHEAD_SERVER).p50, 300.0);
     }
 
     #[test]
     fn an_mcp_trace_without_the_spans_of_its_layer_is_incomplete() {
-        for name in ["mcp", "execute", "write", "decode"] {
+        for name in ["mcp", "execute", "write", "decode", "write_response"] {
             let mut spans = mcp_trace();
             spans.retain(|s| s.name != name);
             assert_eq!(stages_of(&spans), Err(Incomplete::Missing(name)), "{name}");

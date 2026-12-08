@@ -18,7 +18,7 @@ pub struct Workload {
     /// The path requests go to, unless a request names its own
     /// ([`Request::endpoint`]).
     pub endpoint: String,
-    /// Sent round robin; each worker starts at a different one.
+    /// Sent in turn, in the order [`Workload::order`] says.
     pub requests: Vec<Request>,
     /// Run before every measured run; its samples are thrown away.
     pub warmup: Phase,
@@ -46,6 +46,26 @@ pub struct Workload {
     /// every workload does.
     #[serde(default)]
     pub open_loop: Option<OpenLoop>,
+    /// The order each worker of a profile sends the requests in.
+    #[serde(default)]
+    pub order: Order,
+}
+
+/// The order each worker of a closed-loop profile sends the requests in
+/// (`crate::load`). Every request is sent about equally often either way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    /// Round robin in the order of `requests`, each worker starting at a
+    /// different one: every request always follows the same one.
+    #[default]
+    Rotation,
+    /// Every request once per cycle, in an order drawn for each worker and
+    /// cycle from the seed, so a request follows every other about equally
+    /// often. For twins: under `rotation` an MCP twin listed after its
+    /// GraphQL twin always follows it on the same worker and pays for what
+    /// that request leaves behind (`docs/adr/0017/as-built/143-mcp-twins-order.md`).
+    Shuffled,
 }
 
 /// The open loop's settings ([`crate::open_loop`]). Needs `jwt`: every
@@ -1236,6 +1256,8 @@ mod tests {
             assert_eq!(profile(&twins), profile(&chinook));
         }
         let w = Workload::read(&dir.join("mcp_twins.json")).unwrap();
+        // Shuffled, so no MCP twin always follows its GraphQL twin (#143).
+        assert_eq!(w.order, Order::Shuffled);
         let twin_list = w.twins().unwrap();
         let named: BTreeSet<&str> = twin_list.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(

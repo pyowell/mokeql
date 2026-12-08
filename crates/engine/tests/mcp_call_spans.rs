@@ -1,7 +1,8 @@
 //! A `tools/call` on `/mcp` (`docs/adr/0016-crates-mcp-shape.md`, "The request path, in
 //! order"): the `mcp` span with its `decode`, `plan`, `execute` and `write` children, so
 //! ADR 0017's "MCP layer, its own time" (the `mcp` span minus those children) is measurable,
-//! and the `Server-Timing` header on the reply.
+//! and the `Server-Timing` header on the reply. As on `/graphql`, the root span stays open
+//! until the reply is written (`write_response`).
 //!
 //! The call is `query_movies` with its actors, the MCP twin of the stage tests' reference
 //! query (one model and one same-connector relationship). It goes over TCP through the
@@ -180,6 +181,18 @@ async fn a_tool_call_has_its_stage_spans_under_the_mcp_span() {
         );
         previous_end = span.end_time;
     }
+    // As on `/graphql`, the root covers writing the reply: a `write_response` child of the
+    // root, after the `mcp` span, that ends before the root does.
+    let written = once("write_response");
+    assert_eq!(parent_name(written), ROOT);
+    assert!(
+        written.start_time >= mcp.end_time,
+        "`write_response` starts before the `{MCP}` span ends"
+    );
+    assert!(
+        written.end_time <= root.end_time,
+        "the root span ends before the reply is written"
+    );
     // The connector round trip is inside `execute`.
     let send = once("send_request");
     let execute = once("execute");

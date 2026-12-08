@@ -23,6 +23,7 @@ use hasura_authn_core::Session;
 use tower_http::trace::TraceLayer;
 use tracing_util::{SpanVisibility, TraceableHttpResponse, with_server_timing};
 
+use crate::middleware::keep_open_until_written;
 use crate::{EngineState, authentication_middleware};
 
 const PATH: &str = "/mcp";
@@ -65,6 +66,9 @@ fn with_mcp_errors<S>(state: S) -> WithMiddlewareErrorConverter<S> {
 }
 
 /// The request's root span, `/mcp`, with the stage durations in `Server-Timing`.
+/// As on `/graphql`, the root stays open until the body is written (a
+/// `write_response` span), so both roots cover the same work and "outside the
+/// root span" means the same on both (`docs/adr/0017/as-built/143-mcp-twins-order.md`).
 async fn mcp_request_tracing_middleware(request: Request<Body>, next: Next) -> Response {
     tracing_util::global_tracer()
         .in_span_async_with_parent_context(
@@ -75,7 +79,7 @@ async fn mcp_request_tracing_middleware(request: Request<Body>, next: Next) -> R
             || {
                 Box::pin(async move {
                     let response = with_server_timing(next.run(request)).await;
-                    TraceableHttpResponse::new(response, PATH)
+                    TraceableHttpResponse::new(keep_open_until_written(response), PATH)
                 })
             },
         )
