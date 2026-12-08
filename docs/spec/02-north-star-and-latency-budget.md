@@ -69,3 +69,49 @@ The two engine-overhead rows assume tier 1 cache hits, as in a steady run of the
 > **Revised against the baseline** ([ADR 0017](../adr/0017-revised-latency-budgets.md), proposed; Paul can overrule it): budgets and targets with a baseline number are set from it; rows marked unmeasured keep their earlier proposal until their benchmark exists. The proposal these tables replaced is kept in the ADR.
 
 MCP should beat GraphQL end to end, because it skips GraphQL parsing and validation and builds the OpenDD query directly.
+
+## High concurrency
+
+> **Paul's goal (Dec 7, 2026):** "no degradation across 500k concurrent user sessions... if a lot of users connect and are requesting, make sure we can serve them quickly. Caching helps."
+
+This section turns that goal into targets a load test can check. Every number in it is **proposed, to be measured**: it was set before any run at this scale, and the first run of the fleet workload revises it, as [ADR 0017](../adr/0017-revised-latency-budgets.md) did for the budgets above. How the engine is built to meet it is [ADR 0020](../adr/0020-session-and-cache-model-for-high-concurrency.md) (proposed). The load test ([#134](https://github.com/pyowell/mokeql/issues/134), [#135](https://github.com/pyowell/mokeql/issues/135)) runs only on demand: on a pull request labelled `perf-full`, by manual dispatch, or before a release, never on every pull request.
+
+### Terms
+
+| Term | Meaning, as the load test measures it |
+|---|---|
+| Session | One client identity: one JWT with its own `sub` and session-variable values. MokeQL keeps no server state for it ([ADR 0020](../adr/0020-session-and-cache-model-for-high-concurrency.md)); it exists for the engine only as the token on each request and the connection it arrives on. |
+| Connected session | A session that holds one open TCP connection to a node (HTTP/1.1 keep-alive or HTTP/2), has sent at least one successful request on it, and has not closed it. Idle connected sessions count. |
+| Node | One `mokeql` process on one machine of a named type (for the load test, a boat sandbox type, recorded in the result), with its own connector and database capacity sized so they are not the bottleneck (see "Backend-bound" below). |
+| Single-user p50 / p99 | The fleet workload's request mix sent by one session at concurrency 1 to one node of the same build and type, with the same warm-up. Measured in the same round as the loaded run it is compared with. |
+| Offered load | Requests per second the load generator starts on a fixed schedule (open loop), whether or not earlier ones have answered. Latency is timed from each request's scheduled start, so a stalled engine shows up in the tail (no coordinated omission). |
+
+### The fleet workload
+
+The workload that every target below is judged on. Its file, `fleet.json`, lives with the others in `crates/latency-harness/workloads/` once [#134](https://github.com/pyowell/mokeql/issues/134) builds it.
+
+| Property | Value |
+|---|---|
+| Data and connector | The chinook data on ndc-postgres, as the benchmark workload ([14](14-benchmarking-plan.md)). |
+| Sessions | 500,000 distinct JWTs across the fleet, signed as the auth config expects; on one node, that node's connection capacity (below). |
+| Roles | 10 roles; sessions spread over them with a Zipf exponent of 1 (the largest role about a third of the sessions). Each role filters rows on at least one session variable whose value differs between sessions, so session-variable values really vary. |
+| Requests | The five chinook queries and, once their twins exist ([#104](https://github.com/pyowell/mokeql/issues/104)), their `/mcp` `tools/call` twins: 80 % `/graphql`, 20 % `/mcp`. Until the twins exist, 100 % `/graphql`, and the result says so. |
+| Rate per session | Each session sends on average one request every 10 s (0.1 req/s), with exponential gaps; 500,000 sessions offer 50,000 req/s to the fleet. |
+| Cache mix | 90 % of requests repeat a query text, role and variable values that the node has already served (tier 1 hits); 10 % carry a fresh variable value that was never sent before (tier 1 misses). The result reports the measured hit ratio of each tier 1 cache, and of the plan cache and coalescing where they are built. No result cache (phase 5) is on. |
+| Warm-up | Every session connects and sends one request before measuring starts; then 60 s of steady load; then at least 300 s measured. |
+
+### Targets
+
+| # | Target (proposed, to measure) | Checked by |
+|---|---|---|
+| H1 | **Fleet tail.** With about 500,000 connected sessions spread over N nodes, each node at or below its rated capacity (H2), end-to-end p99 over all requests is **at most 105 %** of single-user p99, and p50 at most 105 % of single-user p50. Pass when the median of the per-round ratios meets it and at least 4 of 5 rounds are at or under it, as "Paired" above. | A run of N nodes, or, if the sandbox limits (`boat limits`) do not allow N nodes plus the load generators, H5 on as many nodes as they allow plus H2 on one node, from which N follows. |
+| H2 | **Flat to a rated capacity per node.** A node's rated capacity is three figures measured together: **connected sessions** (C_conn), **requests per second** (C_rps) and **memory per session** (H3). At C_conn connected sessions, at every offered load step of 10 %, 20 % ... 100 % of C_rps, p50 and p99 stay at most 105 % of single-user, with zero errors and zero shed requests. C_rps is the highest step that passes; C_conn the most sessions at which C_rps still passes. | A step test on one node: open C_conn connections, then raise the offered load in 10 % steps of 60 s each and report every step's p50, p99, errors and shed count. |
+| H2a | **Capacity floor.** On the node type the run names, C_conn is at least **50,000** and C_rps at least **5,000 req/s** (50,000 sessions × 0.1 req/s), so 500,000 sessions need at most 10 nodes. | H2's result. A node below the floor fails H2a even if it is flat below its own capacity. |
+| H3 | **Memory per session.** (RSS at C_conn idle connected sessions − RSS at zero connections, both after the same warm-up) ÷ C_conn is at most **16 KiB** for a session on HTTP/1.1 keep-alive and at most **32 KiB** for one on HTTP/2 (its own connection with its own stream and header-table state), each measured and reported apart. Kernel socket memory is reported beside it (from `/proc/net/sockstat`) but not counted, since it is not the engine's. Per-session memory does not grow with time: the same figure after the 300 s measured phase is within 10 % of the one before it. | RSS from `/proc/<pid>/smaps_rollup`, sampled after all sessions have sent one request and been idle for at least 5 s. |
+| H4 | **Bounded overload.** Above C_rps, at offered loads of 1.5 × and 2 × C_rps for 60 s each: (a) the requests waiting for admission on a node never exceed the queue bound Q, and none waits longer than the wait bound W (both from [ADR 0020](../adr/0020-session-and-cache-model-for-high-concurrency.md)); (b) every request that is not admitted gets an explicit overload response, HTTP `503` with `Retry-After`, never a timeout, a reset connection or a `200` with errors; (c) a `503` is answered in at most 1 ms at p99, server side; (d) admitted requests' p99 is at most single-user p99 + W; (e) goodput (successful responses per second) stays at least 95 % of C_rps; (f) RSS stays within 110 % of RSS at C_rps; (g) within 5 s of the offered load dropping back to 50 % of C_rps, p99 is back within H2's 105 %. | The step test continued past 100 %: the result reports, per step, queue depth (maximum), wait (maximum and p99), shed count, `503` latency, goodput, RSS and the recovery time. |
+| H5 | **Horizontal scaling.** The fleet adds nodes, not per-node state: with 2 nodes behind one round-robin balancer, C_rps of the pair is at least 1.9 × one node's, and H1 holds at that load. No request depends on which node served a session before. | The same step test on 2 nodes (more where the limits allow), with sessions spread round robin per request, not per session. |
+| H6 | **Connections above capacity.** A node accepts new connections up to a connection bound (ADR 0020); past it, a new connection's first request gets the same `503` as H4 and the connection is closed, while the sessions already connected keep H2's latency. | The step test opens 10 % more connections than the bound and reports how each was answered and the existing sessions' p99 meanwhile. |
+
+**Backend-bound runs.** The targets are about the engine. If, in a run, the connector round trip (`send_request` + `read_response_body`, from the stage spans) rises above 105 % of its single-user p99, the run is reported as backend-bound, neither pass nor fail, and is repeated with more connector or database capacity. The result records the connector and database resources used.
+
+**What these targets leave out.** TLS termination and the load balancer's own latency (the test runs plain HTTP, as every benchmark here does). Webhook authentication, which adds a network round trip per request. The phase 5 result cache. Working sets ([#42](https://github.com/pyowell/mokeql/issues/42)), which are later-phase state still to be designed. Open, decided later and not settled here: the per-session plan cache's switch and bounds ([#86](https://github.com/pyowell/mokeql/issues/86)), whether request coalescing stays on at high concurrency ([#120](https://github.com/pyowell/mokeql/pull/120), [ADR 0018](../adr/0018-request-coalescing-at-the-connector-client.md)), and which MCP protocol era `/mcp` serves ([#94](https://github.com/pyowell/mokeql/issues/94)); the fleet workload measures whatever is on `main` and reports each one's hit or joined share.
