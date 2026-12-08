@@ -23,7 +23,10 @@ use open_dds::permissions::Role;
 use open_dds::query::ComparisonOperator;
 use open_dds::relationships::RelationshipName;
 use open_dds::types::{FieldName, InbuiltType, OperatorName};
-use rowset_writer::{Cardinality, FieldSource, OutputShape, RootShape};
+use plan_types::{CommandReturnKind, ProcessResponseAs};
+use rowset_writer::{
+    Cardinality, CommandShape, FieldSource, OutputShape, ResponseConfig, RootShape,
+};
 
 use crate::catalog::Warning;
 use crate::names::{MAX_TOOL_NAME, cut, snake_case};
@@ -92,7 +95,8 @@ impl CompiledTool {
     pub(crate) fn row_bytes(&self) -> usize {
         match self {
             CompiledTool::Query(tool) | CompiledTool::GetByKey(tool, _) => tool.row_bytes,
-            CompiledTool::Aggregate(_) | CompiledTool::Command(_) => 0,
+            CompiledTool::Command(tool) => tool.row_bytes,
+            CompiledTool::Aggregate(_) => 0,
         }
     }
 }
@@ -452,6 +456,14 @@ pub(crate) struct CommandTool {
     /// Whether the tool takes `fields`: it returns an object, and no argument
     /// of the command is named `fields`.
     pub fields_argument: bool,
+    /// The output of a call that names no `fields`: every visible field of
+    /// the object (or objects) it returns, or the value as it is.
+    pub default_shape: Arc<RootShape>,
+    /// How execution reads the function's `RowSet`, as `/graphql` reads it.
+    pub process_response_as: ProcessResponseAs,
+    /// About how many bytes its default output takes (one object's worth for
+    /// an object or a list of them, a short value otherwise).
+    pub row_bytes: usize,
 }
 
 /// What compiling a role's tools reads, and where its warnings go.
@@ -849,12 +861,7 @@ fn model_tool(
     }
 
     let shape = fields_shape(&own.fields);
-    let row_bytes = 2 + own
-        .fields
-        .0
-        .keys()
-        .map(|name| name.as_str().len() + FIELD_VALUE_BYTES)
-        .sum::<usize>();
+    let row_bytes = object_bytes(&own.fields);
     ModelTool {
         tables: own.clone(),
         relationship_filters,
@@ -959,15 +966,80 @@ fn command_tool(ctx: &mut Ctx<'_>, function: &FunctionView<'_>) -> CommandTool {
             argument: "fields".to_owned(),
         });
     }
-    let data_connector = command
+    let source = command
         .source
-        .as_ref()
-        .map(|source| source.data_connector.name.clone())
+        .as_deref()
         .expect("a function view has a source");
+    let output_fields = function.output_fields.as_deref().map(FieldTable::new);
+    let (return_kind, cardinality) = match command.output_type.underlying_type {
+        QualifiedBaseType::List(_) => (CommandReturnKind::Array, Cardinality::Many),
+        QualifiedBaseType::Named(_) => (CommandReturnKind::Object, Cardinality::One),
+    };
+    let response_config = source.data_connector.response_config.clone();
+    let default_shape = Arc::new(command_shape(
+        command,
+        cardinality,
+        output_fields.as_ref().map(fields_shape),
+        response_config.as_deref(),
+    ));
+    let row_bytes = output_fields
+        .as_ref()
+        .map_or(FIELD_VALUE_BYTES, object_bytes);
     CommandTool {
         fields_argument: function.output_fields.is_some() && !clash,
         target: command.name.clone(),
-        args: arg_table(ctx.metadata, &function.arguments, &data_connector),
-        output_fields: function.output_fields.as_deref().map(FieldTable::new),
+        args: arg_table(
+            ctx.metadata,
+            &function.arguments,
+            &source.data_connector.name,
+        ),
+        output_fields,
+        default_shape,
+        process_response_as: ProcessResponseAs::CommandResponse {
+            command_name: Arc::new(command.name.clone()),
+            is_nullable: command.output_type.nullable,
+            return_kind,
+            response_config,
+        },
+        row_bytes,
+    }
+}
+
+/// About how many bytes one object of these fields takes, written.
+fn object_bytes(fields: &FieldTable) -> usize {
+    2 + fields
+        .0
+        .keys()
+        .map(|name| name.as_str().len() + FIELD_VALUE_BYTES)
+        .sum::<usize>()
+}
+
+/// The root of a function's result, as `/graphql` writes a command root
+/// field: the value of the `RowSet`'s one row, through `shape` when the
+/// function returns an object (or a list of them), as it is otherwise. With
+/// the connector's `responseHeaders`, the value is read from its result
+/// field; the headers it forwards are not sent on MCP.
+fn command_shape(
+    command: &metadata_resolve::Command,
+    cardinality: Cardinality,
+    shape: Option<OutputShape>,
+    response_config: Option<&metadata_resolve::data_connectors::CommandsResponseConfig>,
+) -> RootShape {
+    RootShape::Command {
+        command: CommandShape {
+            name: command.name.to_string(),
+            shape: shape.unwrap_or_else(|| OutputShape::object(Vec::new())),
+            cardinality,
+            nullable: command.output_type.nullable,
+        },
+        response_config: response_config.map(|config| ResponseConfig {
+            headers_field: config.headers_field.as_str().to_owned(),
+            result_field: config.result_field.as_str().to_owned(),
+            forward_headers: config
+                .forward_headers
+                .iter()
+                .map(|header| header.0.clone())
+                .collect(),
+        }),
     }
 }

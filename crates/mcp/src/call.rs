@@ -198,13 +198,6 @@ async fn plan_execute_write(
         // No procedure is ever listed or decoded.
         return Err(CallError::Internal("a tool call planned a mutation"));
     };
-    let process_response_as = match &*call.shape {
-        RootShape::Rows {
-            cardinality: Cardinality::One,
-            ..
-        } => ProcessResponseAs::Object { is_nullable: true },
-        _ => ProcessResponseAs::Array { is_nullable: false },
-    };
     let results = tracer
         .in_span_async(
             "execute",
@@ -216,7 +209,7 @@ async fn plan_execute_write(
                     session,
                     &forwarded,
                     queries,
-                    &process_response_as,
+                    &call.process_response_as,
                 ))
             },
         )
@@ -288,6 +281,7 @@ fn forwarded_headers(headers: &HeaderMap) -> HeaderMap {
 const CALL_RESULT_HEAD: &[u8] = br#"{"resultType":"complete","content":[],"structuredContent":"#;
 const ROWS_KEY: &[u8] = br#"{"rows":"#;
 const ROW_KEY: &[u8] = br#"{"row":"#;
+const RESULT_KEY: &[u8] = br#"{"result":"#;
 /// Closes `structuredContent`, the result and the reply.
 const CALL_RESULT_TAIL: &[u8] = b"}}}";
 
@@ -323,8 +317,11 @@ fn write_rows(
             cardinality: Cardinality::One,
             ..
         } => ROW_KEY,
+        RootShape::Command { .. } => RESULT_KEY,
         _ => ROWS_KEY,
     });
+    // A function's forwarded response headers (`Written`) have no place in a
+    // JSON-RPC reply: they are dropped.
     rowset_writer::write_response_to(&mut out, response, shape).map_err(CallError::Write)?;
     out.extend_from_slice(CALL_RESULT_TAIL);
     Ok(out)

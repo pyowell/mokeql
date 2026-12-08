@@ -304,18 +304,22 @@ fn function_view<'m>(
                 // The planner would refuse every selection of its output.
                 return None;
             }
-            Some(
-                visible_fields(metadata, role, object_type)
-                    .map(|(name, definition)| VisibleField {
-                        name,
-                        definition,
-                        comparison: None,
-                        equality: false,
-                        eq_operator: None,
-                        orderable: false,
-                    })
-                    .collect(),
-            )
+            let fields: Vec<_> = visible_fields(metadata, role, object_type)
+                .map(|(name, definition)| VisibleField {
+                    name,
+                    definition,
+                    comparison: None,
+                    equality: false,
+                    eq_operator: None,
+                    orderable: false,
+                })
+                .collect();
+            if fields.is_empty() {
+                // An empty selection reads the value as it is: every field,
+                // hidden ones included.
+                return None;
+            }
+            Some(fields)
         }
         None => None,
     };
