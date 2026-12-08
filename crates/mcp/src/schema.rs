@@ -23,7 +23,7 @@ use crate::tools::{
 };
 
 /// The annotations of every tool.
-const ANNOTATIONS: &[u8] = br#"{"readOnlyHint":true,"openWorldHint":false}"#;
+pub(crate) const ANNOTATIONS: &[u8] = br#"{"readOnlyHint":true,"openWorldHint":false}"#;
 
 /// Writes one `tools/list` entry for `tool`.
 pub(crate) fn write_tool(
@@ -60,6 +60,12 @@ pub(crate) fn write_tool(
             let command = command.target.name.as_str();
             (command.to_owned(), format!("Calls the {command} function."))
         }
+        CompiledTool::ListModels(_)
+        | CompiledTool::DescribeModel(_)
+        | CompiledTool::CompactQuery(_)
+        | CompiledTool::CallCommand(_) => {
+            unreachable!("compact mode's tools are written by compact.rs")
+        }
     };
     let description = match description {
         Some(text) => ctx.describe(name, "description", text),
@@ -76,6 +82,10 @@ pub(crate) fn write_tool(
         CompiledTool::GetByKey(model, key) => get_schema(&mut schema, ctx, name, model, *key),
         CompiledTool::Aggregate(aggregate) => aggregate_schema(&mut schema, ctx, name, aggregate),
         CompiledTool::Command(command) => command_schema(&mut schema, ctx, name, command),
+        CompiledTool::ListModels(_)
+        | CompiledTool::DescribeModel(_)
+        | CompiledTool::CompactQuery(_)
+        | CompiledTool::CallCommand(_) => {}
     }
     schema.end();
     entry.raw("annotations", ANNOTATIONS);

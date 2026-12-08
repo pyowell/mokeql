@@ -25,10 +25,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{BuildHasherDefault, Hasher};
 
+use bytes::Bytes;
+use indexmap::IndexMap;
 use metadata_resolve::{QualifiedBaseType, QualifiedTypeName, QualifiedTypeReference};
 use open_dds::types::InbuiltType;
 
 use crate::catalog::{Prebuilt, Warning};
+use crate::compact::text_result;
 use crate::names::cut;
 use crate::schema::Object;
 use crate::settings::McpSettings;
@@ -49,6 +52,9 @@ pub(crate) struct RoleResources {
     pub list: Vec<u8>,
     pub templates: Vec<u8>,
     pub read: ResourceMap,
+    /// Compact mode's `describe_model` results, by model name: each card as
+    /// a `CallToolResult`.
+    pub describe: IndexMap<Box<str>, Bytes>,
 }
 
 /// What phase 4's metadata kinds add to a model's card: AgentContext's text,
@@ -70,6 +76,8 @@ pub(crate) struct CardContext<'a> {
 pub(crate) struct BuiltCard {
     /// The `resources/read` result.
     read: Prebuilt,
+    /// The same card as `describe_model`'s `CallToolResult`.
+    describe: Bytes,
     /// The model's `resources/list` entry.
     entry: Vec<u8>,
     /// The model's section of `mokeql://schema`.
@@ -101,6 +109,7 @@ pub(crate) fn build(
     }
     // The model entries of `resources/list`, each after a comma.
     let mut models: Vec<u8> = Vec::with_capacity(160 * view.models.len());
+    let mut describe = IndexMap::with_capacity(view.models.len());
     for model in &view.models {
         let uri = model_uri(model);
         if read.contains_key(uri.as_str()) {
@@ -120,6 +129,10 @@ pub(crate) fn build(
         schema.push_str(&built.summary);
         models.push(b',');
         models.extend_from_slice(&built.entry);
+        describe.insert(
+            model.model.model.name.name.as_str().into(),
+            built.describe.clone(),
+        );
         read.insert(uri.into_boxed_str(), built.read.clone());
     }
 
@@ -158,6 +171,7 @@ pub(crate) fn build(
         list: entries,
         templates,
         read,
+        describe,
     }
 }
 
@@ -204,6 +218,7 @@ fn build_card(
     );
     BuiltCard {
         read: read_result(settings, uri, &text),
+        describe: text_result(&text),
         entry,
         summary: summary(view, model, one_line.as_deref()),
         warnings: warnings.into_iter().collect(),
@@ -447,7 +462,7 @@ fn summary(view: &RoleView<'_>, model: &ModelView<'_>, one_line: Option<&str>) -
 }
 
 /// The first line of `text`, cut to `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let line = text.trim().lines().next().unwrap_or_default().trim();
     cut(line, max).into_owned()
 }
@@ -474,7 +489,7 @@ fn cell(out: &mut String, text: &str) {
 
 /// A type as GraphQL writes it: `Int!`, `[String]`, a custom scalar by its
 /// name (its subgraph left out).
-fn type_name(type_reference: &QualifiedTypeReference) -> String {
+pub(crate) fn type_name(type_reference: &QualifiedTypeReference) -> String {
     let mut name = match &type_reference.underlying_type {
         QualifiedBaseType::List(inner) => format!("[{}]", type_name(inner)),
         QualifiedBaseType::Named(QualifiedTypeName::Inbuilt(inbuilt)) => match inbuilt {

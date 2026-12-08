@@ -26,14 +26,14 @@ use std::fmt;
 
 use hasura_authn_core::Session;
 use http::{HeaderMap, header::AUTHORIZATION};
-use open_dds::query::Alias;
+use open_dds::query::{Alias, QueryRequest};
 use plan_types::{NDCQueryExecution, ProcessResponseAs, QueryExecutionTree};
 use rowset_writer::{Cardinality, RawResponse, RootShape, WriteError};
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use tracing_util::{ErrorVisibility, SpanVisibility, TraceableError};
 
-use crate::decode::{ArgumentsSeed, DecodedCall, QUERY_ALIAS, ToolError};
+use crate::decode::{ArgumentsSeed, Decoded, QUERY_ALIAS, QueryOutput, ToolError};
 use crate::handle::{EngineContext, MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION};
 use crate::jsonrpc::{Meta, StrSeed, result_head};
 use crate::tools::CompiledTool;
@@ -53,7 +53,7 @@ pub(crate) struct CallParams<'a> {
     pub name: Option<Cow<'a, str>>,
     pub cursor: Option<&'a RawValue>,
     pub uri: Option<Cow<'a, str>>,
-    pub call: Result<DecodedCall, ToolError>,
+    pub call: Result<Decoded, ToolError>,
 }
 
 /// Reads a `tools/call` body once, decoding `params.arguments` with `tool`'s
@@ -165,18 +165,48 @@ fn once<T, E: de::Error>(slot: &mut Option<T>, value: T) -> Result<(), E> {
 }
 
 /// Plans, executes and writes a decoded call: the whole JSON-RPC reply, whose
-/// result is the rows or an `isError` result.
+/// result is the rows (or the prebuilt result) or an `isError` result.
 pub(crate) async fn call_tool(
     engine: EngineContext<'_>,
     session: &Session,
     headers: &HeaderMap,
     id: &RawValue,
-    call: &DecodedCall,
+    call: &Decoded,
     row_bytes: usize,
 ) -> Vec<u8> {
-    match plan_execute_write(engine, session, headers, id, call, row_bytes).await {
+    let (request, outputs) = match call {
+        Decoded::Prebuilt(result) => return prebuilt_result(id, result),
+        Decoded::Call(call) => (
+            &call.request,
+            Outputs::One(&call.shape, &call.process_response_as),
+        ),
+        Decoded::Queries(queries) => (&queries.request, Outputs::ByAlias(&queries.outputs)),
+    };
+    match plan_execute_write(engine, session, headers, id, request, &outputs, row_bytes).await {
         Ok(reply) => reply,
         Err(error) => error_result(id, &error.message(engine.expose_internal_errors)),
+    }
+}
+
+/// How a call's queries are read and written.
+enum Outputs<'c> {
+    /// One query under the alias `tool`: `structuredContent` is its output.
+    One(&'c RootShape, &'c ProcessResponseAs),
+    /// Compact `query`: `structuredContent` has one member per alias.
+    ByAlias(&'c [(Alias, QueryOutput)]),
+}
+
+impl Outputs<'_> {
+    /// How execution reads the `RowSet` of the query `alias`.
+    fn process_response_as(&self, alias: &Alias) -> Result<&ProcessResponseAs, CallError> {
+        match self {
+            Outputs::One(_, process_response_as) => Ok(process_response_as),
+            Outputs::ByAlias(outputs) => outputs
+                .iter()
+                .find(|(name, _)| name == alias)
+                .map(|(_, output)| &output.process_response_as)
+                .ok_or(CallError::Internal("the plan has a query the call has not")),
+        }
     }
 }
 
@@ -185,13 +215,14 @@ async fn plan_execute_write(
     session: &Session,
     headers: &HeaderMap,
     id: &RawValue,
-    call: &DecodedCall,
+    request: &QueryRequest,
+    outputs: &Outputs<'_>,
     row_bytes: usize,
 ) -> Result<Vec<u8>, CallError> {
     let tracer = tracing_util::global_tracer();
     let forwarded = forwarded_headers(headers);
     let plan = tracer.in_span("plan", "Plan the tool call", SpanVisibility::User, || {
-        plan::plan_query_request(&call.request, engine.metadata, session, &forwarded)
+        plan::plan_query_request(request, engine.metadata, session, &forwarded)
             .map_err(CallError::Plan)
     })?;
     let plan::ExecutionPlan::Queries(queries) = plan else {
@@ -203,26 +234,25 @@ async fn plan_execute_write(
             "execute",
             "Execute the tool call",
             SpanVisibility::User,
-            || {
-                Box::pin(execute_all(
-                    engine,
-                    session,
-                    &forwarded,
-                    queries,
-                    &call.process_response_as,
-                ))
-            },
+            || Box::pin(execute_all(engine, session, &forwarded, queries, outputs)),
         )
         .await?;
-    let response = results
-        .into_iter()
-        .find_map(|(alias, response)| (alias.as_str() == QUERY_ALIAS).then_some(response))
-        .ok_or(CallError::Internal("the tool call's query has no result"))?;
     tracer.in_span(
         "write",
         "Write the tool result",
         SpanVisibility::User,
-        || write_rows(id, &response, &call.shape, row_bytes),
+        || match outputs {
+            Outputs::One(shape, _) => {
+                let response = results
+                    .iter()
+                    .find_map(|(alias, response)| {
+                        (alias.as_str() == QUERY_ALIAS).then_some(response)
+                    })
+                    .ok_or(CallError::Internal("the tool call's query has no result"))?;
+                write_rows(id, response, shape, row_bytes)
+            }
+            Outputs::ByAlias(outputs) => write_queries(id, &results, outputs, row_bytes),
+        },
     )
 }
 
@@ -232,14 +262,14 @@ async fn execute_all(
     session: &Session,
     headers: &HeaderMap,
     queries: indexmap::IndexMap<Alias, QueryExecutionTree>,
-    process_response_as: &ProcessResponseAs,
+    outputs: &Outputs<'_>,
 ) -> Result<Vec<(Alias, RawResponse)>, CallError> {
     let execute_one = |alias: Alias, execution_tree: QueryExecutionTree| async move {
         let ndc_query = NDCQueryExecution {
             execution_tree,
             execution_span_attribute: "MCP",
             field_span_attribute: alias.to_string(),
-            process_response_as: process_response_as.clone(),
+            process_response_as: outputs.process_response_as(&alias)?.clone(),
         };
         execute::resolve_ndc_query_execution(
             engine.http_context,
@@ -298,26 +328,83 @@ fn write_rows(
     shape: &RootShape,
     row_bytes: usize,
 ) -> Result<Vec<u8>, CallError> {
-    // Rows, or groups; the one object of aggregates counts as one.
-    let rows = response.rowsets().first().map_or(0, |rowset| {
-        rowset
-            .rows
-            .as_ref()
-            .map(Vec::len)
-            .or_else(|| rowset.groups.as_ref().map(Vec::len))
-            .unwrap_or(1)
-    });
     let head = result_head(id);
     let mut out = Vec::with_capacity(
         head.len()
             + CALL_RESULT_HEAD.len()
             + ROWS_KEY.len()
             + 2
-            + rows.max(1) * row_bytes
+            + rows(response).max(1) * row_bytes
             + CALL_RESULT_TAIL.len(),
     );
     out.extend_from_slice(&head);
     out.extend_from_slice(CALL_RESULT_HEAD);
+    write_output(&mut out, response, shape)?;
+    out.extend_from_slice(CALL_RESULT_TAIL);
+    Ok(out)
+}
+
+/// Compact `query`'s reply: `structuredContent` is `{"<alias>": {"rows" |
+/// "aggregates" | "groups": …}, …}`, in the request's order, each written
+/// straight from its query's rows into the one buffer.
+fn write_queries(
+    id: &RawValue,
+    results: &[(Alias, RawResponse)],
+    outputs: &[(Alias, QueryOutput)],
+    row_bytes: usize,
+) -> Result<Vec<u8>, CallError> {
+    let head = result_head(id);
+    let rows: usize = results
+        .iter()
+        .map(|(_, response)| rows(response).max(1))
+        .sum();
+    let mut out = Vec::with_capacity(
+        head.len()
+            + CALL_RESULT_HEAD.len()
+            + outputs.len() * 64
+            + rows * row_bytes
+            + CALL_RESULT_TAIL.len(),
+    );
+    out.extend_from_slice(&head);
+    out.extend_from_slice(CALL_RESULT_HEAD);
+    out.push(b'{');
+    for (i, (alias, output)) in outputs.iter().enumerate() {
+        let response = results
+            .iter()
+            .find_map(|(name, response)| (name == alias).then_some(response))
+            .ok_or(CallError::Internal("a query of the call has no result"))?;
+        if i > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, alias.as_str()).expect("a string serializes");
+        out.push(b':');
+        write_output(&mut out, response, &output.shape)?;
+        out.push(b'}');
+    }
+    out.extend_from_slice(CALL_RESULT_TAIL);
+    Ok(out)
+}
+
+/// Rows, or groups, of a response's root `RowSet`; the one object of
+/// aggregates counts as one.
+fn rows(response: &RawResponse) -> usize {
+    response.rowsets().first().map_or(0, |rowset| {
+        rowset
+            .rows
+            .as_ref()
+            .map(Vec::len)
+            .or_else(|| rowset.groups.as_ref().map(Vec::len))
+            .unwrap_or(1)
+    })
+}
+
+/// `{"rows":` (or `row`, `result`, `aggregates`, `groups`, by the shape) and
+/// the output written by `rowset-writer`, leaving the object open.
+fn write_output(
+    out: &mut Vec<u8>,
+    response: &RawResponse,
+    shape: &RootShape,
+) -> Result<(), CallError> {
     out.extend_from_slice(match shape {
         RootShape::Rows {
             cardinality: Cardinality::One,
@@ -326,13 +413,22 @@ fn write_rows(
         RootShape::Command { .. } => RESULT_KEY,
         RootShape::Aggregates(_) => AGGREGATES_KEY,
         RootShape::Groups(_) => GROUPS_KEY,
-        _ => ROWS_KEY,
+        RootShape::Rows { .. } => ROWS_KEY,
     });
     // A function's forwarded response headers (`Written`) have no place in a
     // JSON-RPC reply: they are dropped.
-    rowset_writer::write_response_to(&mut out, response, shape).map_err(CallError::Write)?;
-    out.extend_from_slice(CALL_RESULT_TAIL);
-    Ok(out)
+    rowset_writer::write_response_to(out, response, shape).map_err(CallError::Write)?;
+    Ok(())
+}
+
+/// The reply around a prebuilt `CallToolResult` (`list_models`, `describe_model`).
+fn prebuilt_result(id: &RawValue, result: &[u8]) -> Vec<u8> {
+    let head = result_head(id);
+    let mut out = Vec::with_capacity(head.len() + result.len() + 1);
+    out.extend_from_slice(&head);
+    out.extend_from_slice(result);
+    out.push(b'}');
+    out
 }
 
 /// The reply with an `isError` result and one text block.

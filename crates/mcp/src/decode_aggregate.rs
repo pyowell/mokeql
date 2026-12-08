@@ -30,8 +30,7 @@ use serde::de::{self, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor
 
 use super::{
     ARGS, ArgsSeed, CountSeed, DecodedCall, FieldsSeed, Key, LIMIT, OFFSET, ROOT_ALIAS, ToolError,
-    WHERE, WhereSeed, conjunction, field_operand, given_twice, has_where, json_error,
-    required_args, to_usize,
+    WHERE, WhereSeed, conjunction, field_operand, given_twice, has_where, required_args, to_usize,
 };
 use crate::tools::{AggregateTool, FieldSet, quoted_list};
 
@@ -48,15 +47,6 @@ pub(crate) const AGGREGATES_KEY: &str = "aggregates";
 const COUNT: &str = "count";
 /// The function every field with `countDistinct` enabled takes.
 const COUNT_DISTINCT: &str = "count_distinct";
-
-pub(super) fn decode(tool: &AggregateTool, arguments: &[u8]) -> Result<DecodedCall, ToolError> {
-    let mut deserializer = serde_json::Deserializer::from_slice(arguments);
-    let call = AggregateArgs(tool)
-        .deserialize(&mut deserializer)
-        .map_err(|error| json_error(&error))?;
-    deserializer.end().map_err(|error| json_error(&error))?;
-    call.finish(tool)
-}
 
 /// What a call of `aggregate_<model>` gave, as read.
 pub(super) struct AggregateCall {

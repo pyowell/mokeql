@@ -8,7 +8,11 @@
 //!   sees: `visibility.rs`; their tables: `tools.rs`; their JSON Schemas:
 //!   `schema.rs`; the decoder of their arguments, with the guardrails:
 //!   `decode.rs`), and the context resources, `mokeql://schema` and one
-//!   `mokeql://model/{name}` card per model the role sees (`cards.rs`).
+//!   `mokeql://model/{name}` card per model the role sees (`cards.rs`). A role
+//!   past `compact_threshold` (or with `ToolMode::Compact`) gets compact mode's
+//!   tools instead: `list_models`, `describe_model`, `query` over an OpenDD
+//!   `QueryRequest` and `call_command` (`compact.rs`; their decoders and the
+//!   guardrail walk of `query`: `decode_compact.rs`).
 //! - [`check_origin`], run before authentication: a present, invalid `Origin` is `403`.
 //! - [`handle`], which answers one POST for an already resolved session: the MCP
 //!   2026-07-28 header and `_meta` checks, JSON-RPC, and the reply.
@@ -44,6 +48,7 @@
 mod call;
 mod cards;
 mod catalog;
+mod compact;
 mod decode;
 mod handle;
 mod jsonrpc;

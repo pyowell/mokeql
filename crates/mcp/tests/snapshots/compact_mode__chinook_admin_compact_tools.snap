@@ -1,0 +1,82 @@
+---
+source: crates/mcp/tests/compact_mode.rs
+expression: "tools(&built, \"admin\").await.0"
+---
+[
+  {
+    "name": "list_models",
+    "title": "List models",
+    "description": "The models this role can read, one line each, and the functions call_command takes, with their arguments. Start here, then describe_model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "describe_model",
+    "title": "Describe a model",
+    "description": "One model's card: its subgraph, fields with types and descriptions, the operators each field takes in a filter, sortable fields, relationships, unique identifiers and row limits. Read it before writing a query.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "A model name from list_models.",
+          "enum": [
+            "Artist",
+            "Albums",
+            "Tracks",
+            "Genres"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "model"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "query",
+    "title": "Query",
+    "description": "Reads models with an OpenDD QueryRequest and returns {\"<alias>\": {\"rows\" | \"aggregates\" | \"groups\": ...}}. Each query names its model by subgraph and name, with the fields, filter operators and relationships describe_model gives; relationships nest to any depth. Rows per model or array relationship: 50 unless `limit` says otherwise, at most 1000. Commands go through call_command. Example: {\"version\":\"v1\",\"queries\":{\"albums\":{\"model\":{\"subgraph\":\"app\",\"modelName\":\"Albums\",\"filter\":{\"comparison\":{\"operand\":{\"field\":{\"fieldName\":\"ArtistId\"}},\"operator\":\"_eq\",\"argument\":{\"literal\":1}}},\"orderBy\":[{\"operand\":{\"field\":{\"fieldName\":\"AlbumId\"}},\"direction\":\"Asc\"}],\"limit\":10,\"selection\":{\"Title\":{\"field\":{\"fieldName\":\"Title\"}},\"Artist\":{\"relationship\":{\"relationshipName\":\"Artist\",\"selection\":{\"Name\":{\"field\":{\"fieldName\":\"Name\"}}}}}}}}}}. A query may also be {\"modelAggregate\": ...} or {\"modelGroups\": ...}.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object",
+          "description": "An OpenDD QueryRequest: {\"version\": \"v1\", \"queries\": {<alias>: <query>}}.",
+          "properties": {
+            "version": {
+              "const": "v1"
+            },
+            "queries": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "version",
+            "queries"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request"
+      ]
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    }
+  }
+]

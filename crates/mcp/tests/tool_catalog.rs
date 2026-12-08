@@ -498,8 +498,8 @@ async fn functions_follow_their_permissions_and_procedures_never_appear() {
 }
 
 /// `auto` gives a role per-model tools up to `compact_threshold` models it
-/// sees, and compact mode above it. Compact mode's tools come with #102: until
-/// then a role in compact mode lists none.
+/// sees, and compact mode above it: `list_models`, `describe_model` and
+/// `query` (chinook has no function, so no `call_command`).
 #[tokio::test]
 async fn tool_mode_and_the_compact_threshold() {
     let metadata = chinook();
@@ -523,7 +523,7 @@ async fn tool_mode_and_the_compact_threshold() {
         ..McpSettings::default()
     })
     .await;
-    assert_eq!(auto_three, (0, default.1));
+    assert_eq!(auto_three, (3, default.1));
     let auto_four = count(McpSettings {
         tool_mode: ToolMode::Auto,
         compact_threshold: 4,
@@ -544,7 +544,7 @@ async fn tool_mode_and_the_compact_threshold() {
         ..McpSettings::default()
     })
     .await;
-    assert_eq!(compact, (0, 0));
+    assert_eq!(compact, (3, 3));
 }
 
 /// The limits in the schema are the settings'.

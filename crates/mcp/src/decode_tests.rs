@@ -24,7 +24,7 @@ use open_dds::types::{FieldName, OperatorName};
 use rowset_writer::{Cardinality, FieldSource, RootShape};
 use serde_json::{Value as Json, json};
 
-use super::{DecodedCall, QUERY_ALIAS, ToolError};
+use super::{Decoded, DecodedCall, QUERY_ALIAS, ToolError};
 use crate::catalog::Catalog;
 use crate::settings::McpSettings;
 use crate::tools::{CompiledTool, ModelTool, ValueType};
@@ -123,7 +123,7 @@ impl Built {
         body["tools"].as_array().expect("a tools array").clone()
     }
 
-    fn plan(&self, role: &Role, request: &QueryRequest) -> Result<(), String> {
+    pub(super) fn plan(&self, role: &Role, request: &QueryRequest) -> Result<(), String> {
         plan::plan_query_request(
             request,
             &self.metadata,
@@ -155,6 +155,7 @@ pub(super) fn session(role: &Role) -> Session {
 
 fn decode(tool: &CompiledTool, arguments: &Json) -> Result<DecodedCall, ToolError> {
     tool.decode(arguments.to_string().as_bytes())
+        .map(Decoded::into_call)
 }
 
 fn decoded(tool: &CompiledTool, arguments: &Json) -> QueryRequest {
@@ -1241,7 +1242,8 @@ fn the_reference_call_decodes_to_the_reference_query() {
     let tool = built.tool("admin", "query_albums");
     let call = tool
         .decode(br#"{"fields":["AlbumId","Title"],"order_by":[{"field":"AlbumId","direction":"asc"}],"limit":50,"include":{"Artist":{"fields":["ArtistId","Name"]}}}"#)
-        .unwrap();
+        .unwrap()
+        .into_call();
     let mut selection = fields(&["AlbumId", "Title"]);
     selection.extend([relationship(
         "Artist",

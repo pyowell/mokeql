@@ -13,7 +13,8 @@
 //!
 //! - `catalog/default`: `mcp::Catalog::new` with the default settings, what
 //!   `build_state` runs. Every role of these presets sees 500 models, past the
-//!   compact threshold, so it is in compact mode and lists no per-model tools.
+//!   compact threshold, so it is in compact mode: its compact tools and
+//!   their prebuilt `list_models` and `describe_model` results.
 //! - `catalog/per_model`: `mcp::Catalog::new` with `ToolMode::PerModel`: every
 //!   role's per-model tools compiled and their `tools/list` written, the
 //!   largest catalog this metadata can give.

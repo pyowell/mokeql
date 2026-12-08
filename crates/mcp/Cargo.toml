@@ -15,6 +15,13 @@ bench = false
 name = "iai_mcp_tools_list"
 harness = false
 
+# The same request in compact mode on the 50-, 500- and 2,000-model light
+# presets (#102). Not in the gate: its setup resolves 2,000 models under
+# valgrind, so it runs by hand.
+[[bench]]
+name = "mcp_tools_list_presets"
+harness = false
+
 # Catalog build time on the 500-model, 10-role synthetic supergraphs, beside
 # `engine::build_state` (ADR 0017, "Other system targets").
 [[bench]]

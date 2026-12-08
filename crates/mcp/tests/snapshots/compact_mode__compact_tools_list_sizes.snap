@@ -1,0 +1,96 @@
+---
+source: crates/mcp/tests/compact_mode.rs
+expression: "preset_sizes(models).await"
+---
+[
+  {
+    "role": "admin",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role01",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role02",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role03",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role04",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role05",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role06",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role07",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role08",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  },
+  {
+    "role": "role09",
+    "names": [
+      "list_models",
+      "describe_model",
+      "query"
+    ],
+    "bytes": 2469
+  }
+]
