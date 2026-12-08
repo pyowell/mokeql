@@ -293,3 +293,4 @@ Steps 2, 4 and 5 read only borrowed `&str` and `&RawValue` from the request; not
 - [As built: the function tools](0016/as-built/100-command-tools.md)
 - [As built: aggregate_<model>, its decoder and the groups root case of rowset-writer](0016/as-built/99-aggregate-tool.md)
 - [As built: compact mode, list_models, describe_model, query and call_command](0016/as-built/102-compact-mode.md)
+- [As built: the request envelope and a tool call's arguments read in one pass](0016/as-built/127-one-pass-request-envelope.md)

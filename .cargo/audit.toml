@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: ignores RUSTSEC-2026-0387 (crypto-bigint, reached only by a test dependency), with its reason
 # Example audit config file
 #
 # It may be located in the user home (`~/.cargo/audit.toml`) or in the project
@@ -7,7 +8,7 @@
 # permanently specified in this file.
 
 [advisories]
-ignore = ["RUSTSEC-2024-0437", "RUSTSEC-2023-0071", "RUSTSEC-2026-0176", "RUSTSEC-2026-0177", "RUSTSEC-2024-0436", "RUSTSEC-2026-0194", "RUSTSEC-2026-0195", "RUSTSEC-2026-0235"] # advisory IDs to ignore e.g. ["RUSTSEC-2019-0001", ...]
+ignore = ["RUSTSEC-2024-0437", "RUSTSEC-2023-0071", "RUSTSEC-2026-0176", "RUSTSEC-2026-0177", "RUSTSEC-2024-0436", "RUSTSEC-2026-0194", "RUSTSEC-2026-0195", "RUSTSEC-2026-0235", "RUSTSEC-2026-0387"] # advisory IDs to ignore e.g. ["RUSTSEC-2019-0001", ...]
 
 # RUSTSEC-2024-0437
 #
@@ -46,3 +47,15 @@ ignore = ["RUSTSEC-2024-0437", "RUSTSEC-2023-0071", "RUSTSEC-2026-0176", "RUSTSE
 # "rkyv" feature, which is not enabled). It is only present in the lockfile,
 # never compiled. The fix requires rust_decimal to upgrade its optional rkyv
 # dependency from 0.7 to >=0.8.17.
+
+# RUSTSEC-2026-0387
+# https://rustsec.org/advisories/RUSTSEC-2026-0387
+# crypto-bigint 0.5.5 (timing variability in constant-time operations) is
+# compiled only for the tests of the JWT authentication crate
+# (crates/auth/*-authn-jwt): its dev-dependency jsonwebkey, a git dependency,
+# enables "generate", which pulls p256 0.13 and elliptic-curve 0.13 to make
+# throwaway test keys. No shipped binary contains it, and no secret key goes
+# through it. The fix is crypto-bigint >=0.7.6, a breaking bump that
+# elliptic-curve 0.13 cannot take, and the workspace pins jsonwebkey to a git
+# branch that depends on p256 0.13; only a jsonwebkey moved to a newer p256
+# (or a test that makes its keys another way) removes it.
