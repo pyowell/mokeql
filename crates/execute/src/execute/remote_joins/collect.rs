@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: collects join arguments from raw rows, parsing the join columns on demand (ADR 0014 step 2)
+// MokeQL modified this upstream file: collects join arguments from raw rows, parsing the join columns on demand, and notes null rows on the way to a join (ADR 0014 step 2)
 //! Implements the collection phase of Remote Joins execution
 //!
 //! Collection phase is where engine receives a response from a connector, and
@@ -27,6 +27,10 @@ pub(crate) struct ExecutableJoinNode {
     pub(crate) remote_alias: String,
     pub(crate) location_path: Vec<LocationInfo>,
     pub(crate) variable_sets: HashSet<RemoteJoinVariableSet>,
+    /// Whether a local relationship on the way to the join had null rows in
+    /// some left-hand row: upstream's join failed on it ("expected row;
+    /// encountered null") once it had rows to join, so the join does too.
+    pub(crate) null_rows_on_path: bool,
     pub(crate) sub_tree: JoinLocations,
 }
 
@@ -56,7 +60,7 @@ pub(crate) fn collect_next_join_nodes(
         match &location.join_node {
             JoinNode::Remote(join_node) => {
                 let join_fields = get_join_fields(join_node);
-                let arguments = collect_argument_from_rows(
+                let (arguments, null_rows_on_path) = collect_argument_from_rows(
                     lhs_response,
                     lhs_response_type,
                     &join_fields,
@@ -65,6 +69,7 @@ pub(crate) fn collect_next_join_nodes(
 
                 arguments_results.push(ExecutableJoinNode {
                     variable_sets: arguments,
+                    null_rows_on_path,
                     location_path: path.to_owned(),
                     join_node: *join_node.clone(),
                     sub_tree: location.rest.clone(),
@@ -91,14 +96,16 @@ pub(crate) fn collect_next_join_nodes(
 }
 
 /// Iterate over the `Vec<RowSet>` structure to get to each row, and collect
-/// arguments from each row
+/// arguments from each row. Also says whether a local relationship on the
+/// path had null rows (see `ExecutableJoinNode::null_rows_on_path`).
 fn collect_argument_from_rows(
     lhs_response: &rowset_writer::RawResponse,
     lhs_response_type: &ProcessResponseAs,
     join_fields: &Vec<JoinField<'_>>,
     path: &[LocationInfo],
-) -> Result<HashSet<RemoteJoinVariableSet>, error::FieldError> {
+) -> Result<(HashSet<RemoteJoinVariableSet>, bool), error::FieldError> {
     let mut arguments = HashSet::new();
+    let mut null_rows = false;
     let body = lhs_response.body();
     for row_set in lhs_response.rowsets() {
         if let Some(ref rows) = row_set.rows {
@@ -111,6 +118,7 @@ fn collect_argument_from_rows(
                             join_fields,
                             path,
                             &mut arguments,
+                            &mut null_rows,
                         )?;
                     }
                     ProcessResponseAs::Aggregates => {
@@ -139,6 +147,7 @@ fn collect_argument_from_rows(
                                 join_fields,
                                 path,
                                 &mut arguments,
+                                &mut null_rows,
                             )?;
                         }
                     }
@@ -146,7 +155,7 @@ fn collect_argument_from_rows(
             }
         }
     }
-    Ok(arguments)
+    Ok((arguments, null_rows))
 }
 
 /// From each row gather arguments based on join fields
@@ -155,6 +164,7 @@ fn collect_argument_from_row(
     join_fields: &Vec<JoinField<'_>>,
     path: &[LocationInfo],
     arguments: &mut HashSet<RemoteJoinVariableSet>,
+    null_rows: &mut bool,
 ) -> Result<(), error::FieldError> {
     match NonEmpty::from_slice(path) {
         None => {
@@ -177,10 +187,19 @@ fn collect_argument_from_row(
                     ),
                 }
             })?;
-            if let Some(parsed_rows) = rows_from_row_field_value(*location_kind, nested_val)? {
-                for inner_row in parsed_rows {
-                    collect_argument_from_row(&inner_row, join_fields, path_tail, arguments)?;
+            match rows_from_row_field_value(*location_kind, nested_val)? {
+                Some(parsed_rows) => {
+                    for inner_row in parsed_rows {
+                        collect_argument_from_row(
+                            &inner_row,
+                            join_fields,
+                            path_tail,
+                            arguments,
+                            null_rows,
+                        )?;
+                    }
                 }
+                None => *null_rows |= *location_kind == LocationKind::LocalRelationship,
             }
         }
     }
@@ -196,6 +215,7 @@ fn collect_argument_from_raw_row(
     join_fields: &Vec<JoinField<'_>>,
     path: &[LocationInfo],
     arguments: &mut HashSet<RemoteJoinVariableSet>,
+    null_rows: &mut bool,
 ) -> Result<(), error::FieldError> {
     match NonEmpty::from_slice(path) {
         None => {
@@ -219,10 +239,19 @@ fn collect_argument_from_raw_row(
                 }
             })?;
             let nested_val = ndc_models::RowFieldValue(nested_val.to_value()?);
-            if let Some(parsed_rows) = rows_from_row_field_value(*location_kind, &nested_val)? {
-                for inner_row in parsed_rows {
-                    collect_argument_from_row(&inner_row, join_fields, path_tail, arguments)?;
+            match rows_from_row_field_value(*location_kind, &nested_val)? {
+                Some(parsed_rows) => {
+                    for inner_row in parsed_rows {
+                        collect_argument_from_row(
+                            &inner_row,
+                            join_fields,
+                            path_tail,
+                            arguments,
+                            null_rows,
+                        )?;
+                    }
                 }
+                None => *null_rows |= *location_kind == LocationKind::LocalRelationship,
             }
         }
     }

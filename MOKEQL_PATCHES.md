@@ -42,9 +42,9 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2) |
 | `crates/execute/src/execute.rs` | query results are raw rows (rowset_writer::RawResponse) with the connector body kept, not typed RowSets (ADR 0014 step 2) |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
-| `crates/execute/src/execute/remote_joins.rs` | sibling remote join nodes fetch their right-hand sides concurrently, then merge in order; joins on raw rows (rowset_writer::RawResponse), the right-hand rows parsed (ADR 0014 step 2) |
-| `crates/execute/src/execute/remote_joins/collect.rs` | collects join arguments from raw rows, parsing the join columns on demand (ADR 0014 step 2) |
-| `crates/execute/src/execute/remote_joins/join.rs` | writes the right-hand rows into raw left-hand rows as parsed leaves (ADR 0014 step 2) |
+| `crates/execute/src/execute/remote_joins.rs` | sibling remote join nodes fetch their right-hand sides concurrently, then merge in order; joins on raw rows (rowset_writer::RawResponse), the right-hand rows handed to the writer as a side table (ADR 0014 step 2) |
+| `crates/execute/src/execute/remote_joins/collect.rs` | collects join arguments from raw rows, parsing the join columns on demand, and notes null rows on the way to a join (ADR 0014 step 2) |
+| `crates/execute/src/execute/remote_joins/join.rs` | records the right-hand rows in the left-hand response's side table for the writer instead of writing them into the left-hand rows; only a command's value still gets them written in (ADR 0014 step 2) |
 | `crates/execute/src/execute/remote_predicates.rs` | builds the column comparisons from raw rows, parsing only the columns it reads (ADR 0014 step 2) |
 | `crates/execute/src/ndc.rs` | sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2) |
 | `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2) |

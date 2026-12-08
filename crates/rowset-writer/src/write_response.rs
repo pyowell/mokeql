@@ -14,6 +14,16 @@
 //! and anything the raw decode of a relationship refuses. Those columns are
 //! parsed into `Value`s and written by step 1's code, so the output and the
 //! error text are step 1's.
+//!
+//! A remote relationship's rows come from the response's side table of
+//! remote joins (`joins.rs`), not from its row: where the shape reaches a
+//! column the table has a remote join at, the row's join columns are looked
+//! up, and the right-hand rows are written from the right-hand response, raw
+//! like any other rows. Below a local relationship with joins in its rows, the
+//! table's level for that relationship goes down with its rows. A joined
+//! column the writer cannot write that way (a remote relationship to a
+//! command, a nested field with joins below) is put together as upstream's
+//! join wrote it into the row, and written by step 1's code.
 
 use std::borrow::Cow;
 
@@ -22,6 +32,7 @@ use serde_json::value::RawValue;
 
 use crate::COMMAND_VALUE_COLUMN;
 use crate::error::WriteError;
+use crate::joins::{Joined, Joins, NO_JOINS, RemoteRows, join_nested, join_relationship};
 use crate::row::Row;
 use crate::rows::{Cell, RawResponse, RawRow, decode_relationship_rows};
 use crate::shape::{
@@ -71,7 +82,15 @@ pub fn write_response_to(
         .ok_or_else(|| WriteError::bad("missing rowset"))?;
     match root {
         RootShape::Rows { shape, cardinality } => {
-            write_rows(out, body, rowset.rows.as_deref(), shape, *cardinality, None)?;
+            write_rows(
+                out,
+                body,
+                rowset.rows.as_deref(),
+                shape,
+                *cardinality,
+                None,
+                response.joins(),
+            )?;
             Ok(Written::default())
         }
         RootShape::Aggregates(shape) => {
@@ -92,6 +111,8 @@ pub fn write_response_to(
     }
 }
 
+/// `joins` is the side table's level for these rows: the remote joins in
+/// them, and below their local relationships.
 fn write_rows(
     out: &mut Vec<u8>,
     body: &[u8],
@@ -99,6 +120,7 @@ fn write_rows(
     shape: &OutputShape,
     cardinality: Cardinality,
     config: Option<&ResponseConfig>,
+    joins: &Joins,
 ) -> Result<(), WriteError> {
     match (rows, cardinality) {
         (Some(rows), Cardinality::Many) => {
@@ -107,12 +129,12 @@ fn write_rows(
                 if index > 0 {
                     out.push(b',');
                 }
-                write_object(out, body, row, shape, config)?;
+                write_object(out, body, row, shape, config, joins)?;
             }
             out.push(b']');
             Ok(())
         }
-        (Some([row, ..]), Cardinality::One) => write_object(out, body, row, shape, config),
+        (Some([row, ..]), Cardinality::One) => write_object(out, body, row, shape, config, joins),
         (None, _) | (Some([]), Cardinality::One) => {
             out.extend_from_slice(b"null");
             Ok(())
@@ -126,6 +148,7 @@ fn write_object(
     row: &RawRow,
     shape: &OutputShape,
     config: Option<&ResponseConfig>,
+    joins: &Joins,
 ) -> Result<(), WriteError> {
     let fields = shape.shape_fields();
     if fields.is_empty() {
@@ -134,10 +157,123 @@ fn write_object(
     }
     for field in fields {
         out.extend_from_slice(&field.prefix);
-        write_raw_field(out, body, row, field, config)?;
+        let joined = if joins.is_empty() {
+            None
+        } else {
+            field
+                .source
+                .column()
+                .and_then(|column| Some((column, joins.get(column.as_str())?)))
+        };
+        match joined {
+            Some((column, joined)) => {
+                write_joined_field(out, body, row, field, column, joined, config)?;
+            }
+            None => write_raw_field(out, body, row, field, config)?,
+        }
     }
     out.push(b'}');
     Ok(())
+}
+
+/// A field whose column the side table has a join at: a remote
+/// relationship's rows, looked up by the row's join columns, or a local
+/// relationship whose rows have remote joins below.
+fn write_joined_field(
+    out: &mut Vec<u8>,
+    body: &[u8],
+    row: &RawRow,
+    field: &ShapeField,
+    column: &ndc_models::FieldName,
+    joined: &Joined,
+    config: Option<&ResponseConfig>,
+) -> Result<(), WriteError> {
+    // A column an earlier field already read is missing, as when the join
+    // wrote it into the row.
+    if field.taken[0] {
+        return Err(WriteError::missing_field(column.as_str()));
+    }
+    match (joined, &field.source) {
+        (
+            Joined::Remote(remote),
+            FieldSource::Relationship {
+                shape, cardinality, ..
+            },
+        ) => {
+            let key = join_key(remote, body, row)?;
+            // No rows for the key: null, as upstream's join wrote it.
+            let Some(rowset) = remote.rowset(&key) else {
+                out.extend_from_slice(b"null");
+                return Ok(());
+            };
+            let response = remote.response();
+            return write_rows(
+                out,
+                response.body(),
+                rowset.rows.as_deref(),
+                shape,
+                *cardinality,
+                config,
+                response.joins(),
+            );
+        }
+        (
+            Joined::Relationship(inner),
+            FieldSource::Relationship {
+                shape, cardinality, ..
+            },
+        ) => {
+            if let Cell::Raw(bytes) = read(body, row, field, column)?
+                && let Ok(rows) = decode_relationship_rows(body, bytes)
+            {
+                return write_rows(
+                    out,
+                    body,
+                    rows.as_deref(),
+                    shape,
+                    *cardinality,
+                    config,
+                    inner,
+                );
+            }
+        }
+        _ => {}
+    }
+    // Anything else: the column as upstream's join wrote it into the row,
+    // through step 1's code.
+    let value = match joined {
+        Joined::Remote(remote) => remote
+            .value(&join_key(remote, body, row)?)
+            .map_err(WriteError::Json)?,
+        Joined::Relationship(inner) | Joined::Nested(inner) => {
+            let mut value = read(body, row, field, column)?
+                .to_value()
+                .map_err(WriteError::Json)?;
+            let join_below = match joined {
+                Joined::Nested(_) => join_nested,
+                _ => join_relationship,
+            };
+            join_below(inner, &mut value).map_err(WriteError::Json)?;
+            value
+        }
+    };
+    let parsed = Parsed {
+        columns: vec![(column.as_str(), Cow::Owned(value))],
+    };
+    write_field(out, &parsed, field, config)
+}
+
+/// A row's key into a remote join's rows: its join columns' values, null for
+/// a column it does not have, as the join's variable set was made.
+fn join_key(remote: &RemoteRows, body: &[u8], row: &RawRow) -> Result<Vec<Value>, WriteError> {
+    remote
+        .key_columns()
+        .iter()
+        .map(|column| match row.get(body, column) {
+            Some(cell) => cell.to_value().map_err(WriteError::Json),
+            None => Ok(Value::Null),
+        })
+        .collect()
 }
 
 fn write_raw_field(
@@ -172,7 +308,15 @@ fn write_raw_field(
                     return Ok(());
                 }
                 if let Ok(rows) = decode_relationship_rows(body, bytes) {
-                    return write_rows(out, body, rows.as_deref(), shape, *cardinality, config);
+                    return write_rows(
+                        out,
+                        body,
+                        rows.as_deref(),
+                        shape,
+                        *cardinality,
+                        config,
+                        &NO_JOINS,
+                    );
                 }
             }
         }

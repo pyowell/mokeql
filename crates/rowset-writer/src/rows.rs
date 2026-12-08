@@ -7,11 +7,15 @@
 //! untouched, so numbers and strings pass through as the connector wrote
 //! them.
 //!
-//! A leaf can also hold a parsed [`Value`]: a remote join writes its
-//! right-hand rows into left-hand rows that way, and a response that did not
-//! come from [`RawResponse::decode`] (one a pre-NDC-response plugin returned,
-//! or one the raw decode refused) is made of such leaves by
-//! [`RawResponse::from_rowsets`].
+//! A leaf can also hold a parsed [`Value`]: a response that did not come from
+//! [`RawResponse::decode`] (one a pre-NDC-response plugin returned, or one
+//! the raw decode refused) is made of such leaves by
+//! [`RawResponse::from_rowsets`], and a remote join below a command's value
+//! writes its right-hand rows into that value.
+//!
+//! A remote join's right-hand rows are not written into the left-hand rows:
+//! they stay in their own response, in the left-hand response's side table
+//! ([`Joins`], `joins.rs`).
 //!
 //! Ranges, not borrows: the rows are owned and `Send`, so they cross `await`s
 //! in `execute` with no lifetime, and each leaf is 8 bytes of offsets into the
@@ -28,12 +32,15 @@ use serde::de::{
 use serde_json::Value;
 use serde_json::value::RawValue;
 
+use crate::joins::Joins;
+
 /// A connector's query response: one [`RawRowSet`] per variable set, with
-/// leaves into `body`.
+/// leaves into `body`, and the right-hand rows of its remote joins.
 #[derive(Debug, Clone, Default)]
 pub struct RawResponse {
     body: Bytes,
     rowsets: Vec<RawRowSet>,
+    joins: Joins,
 }
 
 /// A `RowSet` with raw leaves.
@@ -237,13 +244,18 @@ impl RawResponse {
         let mut deserializer = serde_json::Deserializer::from_slice(&body);
         let rowsets = ResponseSeed { body: &body }.deserialize(&mut deserializer)?;
         deserializer.end()?;
-        Ok(RawResponse { body, rowsets })
+        Ok(RawResponse {
+            body,
+            rowsets,
+            joins: Joins::default(),
+        })
     }
 
     /// Typed `RowSet`s, every leaf a parsed value.
     pub fn from_rowsets(rowsets: Vec<RowSet>) -> Self {
         RawResponse {
             body: Bytes::new(),
+            joins: Joins::default(),
             rowsets: rowsets
                 .into_iter()
                 .map(|rowset| RawRowSet {
@@ -261,38 +273,51 @@ impl RawResponse {
         }
     }
 
-    /// Typed `RowSet`s, every leaf parsed (JSON:API, and a remote join's
-    /// right-hand rows).
+    /// Typed `RowSet`s, every leaf parsed, and each remote join's right-hand
+    /// `RowSet` written into the left-hand rows as a value, as upstream's join
+    /// did (JSON:API, a mutation's response, the GraphQL frontend's
+    /// differential check, and a remote join below a command's value).
     ///
     /// # Errors
     ///
     /// As [`Cell::to_value`].
     pub fn into_rowsets(self) -> Result<Vec<RowSet>, serde_json::Error> {
-        let body = &self.body;
         self.rowsets
-            .into_iter()
-            .map(|rowset| {
-                Ok(RowSet {
-                    aggregates: rowset
-                        .aggregates
-                        .map(|aggregates| {
-                            aggregates
-                                .to_typed(body)
-                                .map(|row| row.into_iter().map(|(k, v)| (k, v.0)).collect())
-                        })
-                        .transpose()?,
-                    rows: rowset
-                        .rows
-                        .map(|rows| {
-                            rows.iter()
-                                .map(|row| row.to_typed(body))
-                                .collect::<Result<_, _>>()
-                        })
-                        .transpose()?,
-                    groups: rowset.groups,
-                })
-            })
+            .iter()
+            .map(|rowset| self.typed_rowset(rowset))
             .collect()
+    }
+
+    /// One of this response's `RowSet`s typed, as [`RawResponse::into_rowsets`].
+    pub(crate) fn typed_rowset(&self, rowset: &RawRowSet) -> Result<RowSet, serde_json::Error> {
+        let body = &self.body;
+        let mut rows = rowset
+            .rows
+            .as_ref()
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| row.to_typed(body))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
+        if let Some(rows) = rows.as_mut()
+            && !self.joins.is_empty()
+        {
+            self.joins.apply(rows)?;
+        }
+        Ok(RowSet {
+            aggregates: rowset
+                .aggregates
+                .as_ref()
+                .map(|aggregates| {
+                    aggregates
+                        .to_typed(body)
+                        .map(|row| row.into_iter().map(|(k, v)| (k, v.0)).collect())
+                })
+                .transpose()?,
+            rows,
+            groups: rowset.groups.clone(),
+        })
     }
 
     /// The buffered body the leaves point into.
@@ -304,12 +329,25 @@ impl RawResponse {
         &self.rowsets
     }
 
+    /// The right-hand rows of the remote joins on these rows.
+    pub fn joins(&self) -> &Joins {
+        &self.joins
+    }
+
+    /// The side table, to record a remote join's right-hand rows in.
+    pub fn joins_mut(&mut self) -> &mut Joins {
+        &mut self.joins
+    }
+
     /// The body and the rowsets, the rowsets to change in place.
     pub fn parts_mut(&mut self) -> (&[u8], &mut Vec<RawRowSet>) {
         (&self.body, &mut self.rowsets)
     }
 
-    /// The rowsets, out of the response, and its body.
+    /// The rowsets, out of the response, and its body. The side table of
+    /// remote joins is dropped: only a remote predicate's response is taken
+    /// apart this way, and it reads only its comparison columns, never a
+    /// remote relationship's.
     pub fn into_parts(self) -> (Bytes, Vec<RawRowSet>) {
         (self.body, self.rowsets)
     }
