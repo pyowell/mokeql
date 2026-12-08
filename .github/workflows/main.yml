@@ -1,6 +1,10 @@
 # Tests main after every merge, so that a break two green pull requests make
 # together shows at once. The same command as every pull request,
 # `cargo xtask pr`, on one boat runner. Only this repository's main runs it.
+# It is skipped when the commit only repeats a result already known: a squash
+# merge of a pull request whose Checks passed on exactly the main commit this
+# one follows (the tree Checks tested is the tree main now has), or a commit
+# that changes only Markdown, docs/ or rfcs/.
 name: Main
 
 on:
@@ -18,9 +22,57 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decides whether Main has anything new to learn. GitHub-hosted (this
+  # repository is public), so it spends no boat start. Any doubt (an API
+  # error, no single pull request, a changed base) means Main runs.
+  gate:
+    name: Gate
+    if: github.repository == 'pyowell/mokeql'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - name: Does this commit need a run?
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          run=true
+          reason="no earlier result covers this commit"
+          if commit="$(gh api "repos/$GH_REPO/commits/$SHA")" \
+            && [ "$(jq '.parents | length' <<< "$commit")" = 1 ]; then
+            parent="$(jq -r '.parents[0].sha' <<< "$commit")"
+            files="$(jq -r '.files[]? | .filename, (.previous_filename // empty)' <<< "$commit")"
+            if [ "$(jq '.files | length' <<< "$commit")" -lt 300 ] \
+              && [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Ev '(\.md$|^docs/|^rfcs/)' > /dev/null; then
+              run=false; reason="only Markdown, docs/ or rfcs/ changed"
+            elif pr="$(gh api "repos/$GH_REPO/commits/$SHA/pulls" \
+                --jq '[.[] | select(.merge_commit_sha == "'"$SHA"'")]')" \
+              && [ "$(jq length <<< "$pr")" = 1 ] \
+              && [ "$(jq -r '.[0].base.sha' <<< "$pr")" = "$parent" ]; then
+              head="$(jq -r '.[0].head.sha' <<< "$pr")"
+              ok="$(gh api "repos/$GH_REPO/commits/$head/check-runs?per_page=100" \
+                --jq '[.check_runs[] | select(.name == "Checks" or .name == "Checks (docs only)") | select(.conclusion == "success")] | length')" || ok=0
+              if [ "${ok:-0}" -ge 1 ]; then
+                run=false; reason="its pull request's Checks passed on this commit's parent"
+              fi
+            fi
+          fi
+          echo "$reason"
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
   main:
     name: Main
-    if: github.repository == 'pyowell/mokeql'
+    needs: gate
+    # !cancelled() (not always(), so a cancelled run stops): if the Gate job itself fails, Main still runs.
+    if: ${{ !cancelled() && github.repository == 'pyowell/mokeql' && needs.gate.outputs.run != 'false' }}
     runs-on: ${{ vars.BOAT_SNAPSHOT && format('boat-large/from={0}', vars.BOAT_SNAPSHOT) || 'boat-large' }}
     timeout-minutes: 30
     env:

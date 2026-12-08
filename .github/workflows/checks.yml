@@ -1,4 +1,6 @@
-# What every pull request must pass, on one boat runner:
+# What every pull request must pass. A pull request that changes only
+# Markdown, docs/ or rfcs/ runs the two checks that read those files, on a small
+# boat runner; every other pull request runs on one large boat runner:
 # a few diff-scoped steps that take seconds, then `cargo xtask pr`, the same
 # command an agent runs before pushing (`.github/boat/run cargo xtask pr`,
 # CLAUDE.md), then the instruction-count gate `cargo xtask bench-gate`, which
@@ -26,9 +28,70 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decides, from the list of changed files, whether this pull request changes
+  # only documentation. It runs on a GitHub-hosted runner (this repository is
+  # public), so it spends no boat start. Any doubt (an API error, a listing
+  # that is empty) means the full checks run.
+  changes:
+    name: Changes
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      docs_only: ${{ steps.docs.outputs.docs_only }}
+    steps:
+      - name: Only Markdown, docs/ and rfcs/ changed?
+        id: docs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files="$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)')" || files=""
+          printf '%s\n' "$files"
+          docs_only=false
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Ev '(\.md$|^docs/|^rfcs/)' > /dev/null; then
+            docs_only=true
+          fi
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
+
+  # A pull request that changes only documentation: the patch list and the
+  # brand-name count still read Markdown, so they still run. Nothing here can
+  # move an instruction count or break a test.
+  docs-checks:
+    name: Checks (docs only)
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'true'
+    runs-on: boat-small
+    timeout-minutes: 20
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # `cargo xtask patches --check` compares with the upstream base commit
+
+      - name: Wait for boat to finish restoring the disk
+        run: .github/boat/wait-for-restore
+
+      - name: Install the toolchain
+        run: .github/boat/setup
+
+      - name: cargo xtask patches --check and brand-check
+        run: |
+          cargo xtask patches --check
+          cargo xtask brand-check
+
   checks:
     name: Checks
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    needs: changes
+    # Skipped (it then counts as passed) for a documentation-only pull request.
+    # !cancelled() (not always(), so a cancelled run stops): if the Changes job itself fails, the full checks still run.
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository && needs.changes.outputs.docs_only != 'true' }}
     # boat-large: 8 vCPU, 16 GB. From the saved snapshot the repository
     # variable BOAT_SNAPSHOT names, once one exists (.github/boat/README.md,
     # "A snapshot later"); a fresh machine until then.
