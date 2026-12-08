@@ -47,6 +47,16 @@
 //! .github/boat/run cargo xtask bench
 //! ```
 //!
+//! `cargo xtask perf-full` is the one entry point of the expensive,
+//! on-demand performance work (docs/spec/14-benchmarking-plan.md, "Expensive
+//! checks run on demand"): the Perf workflow
+//! (`.github/workflows/perf-full.yml`) runs it for a pull request labelled
+//! `perf-full`, a manual dispatch and a release tag, never on every pull
+//! request. It runs every step of [`perf_full_steps`] (today
+//! `cargo xtask bench`, the latency harness), even after one fails, and
+//! copies each step's report into `target/perf-full/`, which the workflow
+//! uploads. A new measurement joins by adding a step there, not a workflow.
+//!
 //! `cargo xtask supergraphs [arguments]` writes the synthetic supergraphs the
 //! benchmarks use (`crates/utils/synthetic-supergraph`), by default every
 //! preset into `target/synthetic-supergraphs`; `--permissions light` writes
@@ -98,6 +108,9 @@ tasks:
                           its stack, writes target/bench/<workload>.json
                           (.github/boat/run cargo xtask bench); after --, more
                           arguments for `latency-harness bench` (--variant, --stages)
+  perf-full               the expensive on-demand measurements (today `bench`), each
+                          report copied to target/perf-full/; what the Perf workflow runs
+                          for the perf-full label, a manual dispatch and a release tag
   supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
                           models; 1, 10 and 20 roles) to target/synthetic-supergraphs,
                           on boat in the same run as what reads them; --permissions light
@@ -138,6 +151,7 @@ fn main() -> ExitCode {
         Some("brand-check") if rest.is_empty() => brand::run(),
         Some("bench-gate") => bench_gate(&rest),
         Some("bench") => bench(&rest),
+        Some("perf-full") if rest.is_empty() => perf_full(),
         Some("supergraphs") => supergraphs(&rest),
         _ => {
             eprintln!("{USAGE}");
@@ -529,11 +543,7 @@ fn bench(args: &[String]) -> Result<(), String> {
         }
     }
     let workload = workload.unwrap_or(SMOKE_WORKLOAD);
-    let name = Path::new(workload)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| format!("bench: {workload} is not a file name"))?;
-    let out = format!("target/bench/{name}.json");
+    let out = bench_report(workload)?;
     run(
         "cargo",
         &[
@@ -565,6 +575,87 @@ fn bench(args: &[String]) -> Result<(), String> {
         "xtask: cargo xtask bench finished in {}; the report is {out}",
         minutes(start.elapsed().as_secs())
     );
+    Ok(())
+}
+
+/// Where `cargo xtask bench <workload>` writes its report.
+fn bench_report(workload: &str) -> Result<String, String> {
+    let name = Path::new(workload)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("bench: {workload} is not a file name"))?;
+    Ok(format!("target/bench/{name}.json"))
+}
+
+/// Where `cargo xtask perf-full` gathers its steps' reports, for the Perf
+/// workflow to upload as one artifact.
+const PERF_FULL_OUT: &str = "target/perf-full";
+
+/// One measurement of `cargo xtask perf-full`: the task that takes it, and
+/// the report file that task writes.
+struct PerfStep {
+    /// How the log names the step: the xtask command line it amounts to.
+    name: &'static str,
+    run: fn() -> Result<(), String>,
+    report: String,
+}
+
+/// The measurements `cargo xtask perf-full` runs, in order. A later
+/// measurement (size and memory profiling, large load tests) joins here.
+fn perf_full_steps() -> Result<Vec<PerfStep>, String> {
+    Ok(vec![PerfStep {
+        name: "cargo xtask bench",
+        run: || bench(&[]),
+        report: bench_report(SMOKE_WORKLOAD)?,
+    }])
+}
+
+/// Runs every step of [`perf_full_steps`], even after one fails, so one
+/// broken measurement does not hide the others, and copies each report that
+/// was written (a failed step's too) into [`PERF_FULL_OUT`]. Fails when any
+/// step failed.
+fn perf_full() -> Result<(), String> {
+    let start = Instant::now();
+    fs::create_dir_all(PERF_FULL_OUT)
+        .map_err(|err| format!("could not create {PERF_FULL_OUT}: {err}"))?;
+    let mut failed = Vec::new();
+    for step in perf_full_steps()? {
+        eprintln!("\nxtask: perf-full: $ {}", step.name);
+        let report = Path::new(&step.report);
+        // A report left from an earlier run must not pass for this one's.
+        let _ = fs::remove_file(report);
+        let ran = (step.run)();
+        let gathered = gather_report(report);
+        if let Err(err) = ran.and(gathered) {
+            eprintln!("xtask: perf-full: failed: {}: {err}", step.name);
+            failed.push(step.name);
+        }
+    }
+    eprintln!(
+        "xtask: cargo xtask perf-full finished in {}; the reports are in {PERF_FULL_OUT}/",
+        minutes(start.elapsed().as_secs())
+    );
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("perf-full steps failed: {}", failed.join(", ")))
+    }
+}
+
+/// Copies one step's report into [`PERF_FULL_OUT`] under its own file name.
+fn gather_report(report: &Path) -> Result<(), String> {
+    let file = report
+        .file_name()
+        .ok_or_else(|| format!("{} is not a file name", report.display()))?;
+    let copy = Path::new(PERF_FULL_OUT).join(file);
+    fs::copy(report, &copy).map_err(|err| {
+        format!(
+            "could not copy {} to {}: {err}",
+            report.display(),
+            copy.display()
+        )
+    })?;
+    eprintln!("xtask: perf-full: report {}", copy.display());
     Ok(())
 }
 
@@ -738,5 +829,40 @@ mod tests {
         assert_eq!(BenchOutcome::from_code(Some(3)), BenchOutcome::Regressed);
         assert_eq!(BenchOutcome::from_code(Some(1)), BenchOutcome::Failed);
         assert_eq!(BenchOutcome::from_code(None), BenchOutcome::Failed);
+    }
+
+    #[test]
+    fn bench_writes_its_report_under_target_bench_by_workload_name() {
+        assert_eq!(
+            bench_report(SMOKE_WORKLOAD),
+            Ok("target/bench/smoke.json".to_string())
+        );
+        assert_eq!(
+            bench_report("crates/latency-harness/workloads/chinook.json"),
+            Ok("target/bench/chinook.json".to_string())
+        );
+    }
+
+    #[test]
+    fn perf_full_runs_the_latency_harness_and_gathers_its_report() {
+        let steps = perf_full_steps().unwrap();
+        let bench = steps
+            .iter()
+            .find(|step| step.name == "cargo xtask bench")
+            .expect("perf-full runs `cargo xtask bench`");
+        assert_eq!(bench.report, "target/bench/smoke.json");
+    }
+
+    #[test]
+    fn perf_full_reports_keep_distinct_file_names_when_gathered() {
+        // They are copied side by side into target/perf-full/.
+        let steps = perf_full_steps().unwrap();
+        let mut names: Vec<_> = steps
+            .iter()
+            .map(|step| Path::new(&step.report).file_name().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), steps.len());
     }
 }

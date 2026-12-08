@@ -46,10 +46,11 @@ Every workflow run is one job on a boat runner, because every job spends one san
 | `checks.yml` (Checks) | each push to a pull request, with `cancel-in-progress` | `boat-large` | actionlint and cargo-audit when their files change, then `cargo xtask pr`, then the instruction-count gate when Rust code changes. A pull request that changes only Markdown, `docs/` or `rfcs/` skips this job (a skipped job counts as passed) and runs `Checks (docs only)` on `boat-small`: `cargo xtask patches --check` and `brand-check`. |
 | `main.yml` (Main) | each push to `main`, with `cancel-in-progress` | `boat-large` | `cargo xtask pr`. Skipped when only Markdown, `docs/` or `rfcs/` changed, or when the commit is the squash merge of a pull request whose Checks passed on the commit this one follows. |
 | `nightly.yml` (Nightly) | 09:43 UTC, and by hand | `boat-small` | `cargo-audit audit` (new RustSec advisories). On failure it opens one issue, or comments on the one already open. |
+| `perf-full.yml` (Perf, on demand) | a pull request labelled `perf-full` (when the label is put on, and each push while it stays on), a manual dispatch on any ref, and a pushed release tag `v*`; `cancel-in-progress` per pull request or ref | `boat-large` | `cargo xtask perf-full`, the expensive measurements (today the latency harness, `cargo xtask bench`), and uploads their reports from `target/perf-full/` as an artifact. A pull request without the label gets a run whose job is skipped before it reaches a runner, so it spends no start ([spec 14](../../docs/spec/14-benchmarking-plan.md), "Expensive checks run on demand"). |
 
 Permissions are `contents: read`; only the nightly job adds `issues: write`. No workflow uses a secret.
 
-**Public repository.** The Checks job runs only when the pull request's head is a branch of this repository (`github.event.pull_request.head.repo.full_name == github.repository`). Main and Nightly run only when `github.repository == 'pyowell/mokeql'`. No workflow uses `pull_request_target`.
+**Public repository.** The Checks and Perf jobs run only when the pull request's head is a branch of this repository (`github.event.pull_request.head.repo.full_name == github.repository`). Main, Nightly and Perf run only when `github.repository == 'pyowell/mokeql'`. No workflow uses `pull_request_target`.
 
 ## Starts
 
