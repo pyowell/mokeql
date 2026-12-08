@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::load::Recorded;
 use crate::stages::StagesReport;
 use crate::stats::{Summary, median, spread_pct};
-use crate::workload::{Cores, Phase, Request, User, Workload};
+use crate::workload::{Cores, Kind, Phase, Request, User, Workload};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
@@ -261,6 +261,9 @@ pub struct AcrossRuns {
     pub latency_us: Option<AcrossPercentiles>,
     pub throughput_rps: Option<AcrossStat>,
     pub per_request: BTreeMap<String, RequestAcrossRuns>,
+    /// Each twin's per-run ratios, across the runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub twins: BTreeMap<String, TwinAcrossRuns>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -336,8 +339,18 @@ impl ProfileReport {
                 },
             );
         }
+        let twins = runs[0]
+            .twins
+            .keys()
+            .filter_map(|name| {
+                let ratios: Vec<&TwinRatio> =
+                    runs.iter().filter_map(|r| r.twins.get(name)).collect();
+                Some((name.clone(), TwinAcrossRuns::of(&ratios)?))
+            })
+            .collect();
         let throughput: Vec<f64> = runs.iter().map(|r| r.throughput_rps).collect();
         self.across_runs = Some(AcrossRuns {
+            twins,
             runs: runs.len(),
             latency_us: AcrossPercentiles::of(
                 &runs
@@ -369,6 +382,9 @@ pub struct RunReport {
     /// Over every successful request; `None` when there were none.
     pub latency_us: Option<Latency>,
     pub per_request: BTreeMap<String, RequestReport>,
+    /// Each twin's MCP request against its GraphQL request in this run.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub twins: BTreeMap<String, TwinRatio>,
     /// With stages: the traced requests, stage by stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stages: Option<StagesReport>,
@@ -376,9 +392,80 @@ pub struct RunReport {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct RequestReport {
+    /// The path it was sent to.
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twin: Option<String>,
     pub requests: u64,
     pub errors: u64,
     pub latency_us: Option<Latency>,
+}
+
+/// A twin in one run: the MCP request's p50 and p99 as a percentage of the
+/// GraphQL request's, both measured in the same run (the same round, against
+/// the same engine), so their ratio is free of the drift between rounds.
+/// Under 100 is MCP faster.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TwinRatio {
+    /// The GraphQL request's name.
+    pub graphql: String,
+    /// The MCP request's name.
+    pub mcp: String,
+    /// `None` when either had no successful request.
+    pub p50_pct: Option<f64>,
+    pub p99_pct: Option<f64>,
+}
+
+impl TwinRatio {
+    fn new(graphql: (&str, Option<&Latency>), mcp: (&str, Option<&Latency>)) -> Self {
+        let pct = |pick: fn(&Latency) -> f64| {
+            let (g, m) = (pick(graphql.1?), pick(mcp.1?));
+            (g > 0.0).then(|| round1(m / g * 100.0))
+        };
+        Self {
+            graphql: graphql.0.to_string(),
+            mcp: mcp.0.to_string(),
+            p50_pct: pct(|l| l.p50),
+            p99_pct: pct(|l| l.p99),
+        }
+    }
+}
+
+/// A twin's per-run ratios over the runs of a profile: the median of the
+/// per-round ratios (as ADR 0017 pairs end-to-end comparisons), and in how
+/// many of the runs with a ratio MCP was no slower (at most 100 %).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TwinAcrossRuns {
+    pub graphql: String,
+    pub mcp: String,
+    pub p50_pct: Option<AcrossStat>,
+    pub p99_pct: Option<AcrossStat>,
+    /// Runs with a ratio: both requests had successful requests.
+    pub runs: usize,
+    pub runs_no_slower_p50: usize,
+    pub runs_no_slower_p99: usize,
+}
+
+impl TwinAcrossRuns {
+    fn of(ratios: &[&TwinRatio]) -> Option<Self> {
+        let first = ratios.first()?;
+        let values = |pick: fn(&TwinRatio) -> Option<f64>| {
+            ratios.iter().filter_map(|r| pick(r)).collect::<Vec<_>>()
+        };
+        let (p50, p99) = (values(|r| r.p50_pct), values(|r| r.p99_pct));
+        Some(Self {
+            graphql: first.graphql.clone(),
+            mcp: first.mcp.clone(),
+            p50_pct: AcrossStat::of(&p50),
+            p99_pct: AcrossStat::of(&p99),
+            runs: p50.len(),
+            runs_no_slower_p50: p50.iter().filter(|&&p| p <= 100.0).count(),
+            runs_no_slower_p99: p99.iter().filter(|&&p| p <= 100.0).count(),
+        })
+    }
 }
 
 /// A [`Summary`] in microseconds, to 0.1 µs.
@@ -414,23 +501,54 @@ fn round1(x: f64) -> f64 {
 }
 
 impl RunReport {
-    pub fn new(names: &[String], recorded: Recorded) -> Self {
+    /// The run of `workload` that recorded `recorded` (a checked workload,
+    /// whose requests the samples follow, in order).
+    pub fn new(workload: &Workload, recorded: Recorded) -> Self {
         let elapsed_s = recorded.elapsed.as_secs_f64();
         let mut per_request = BTreeMap::new();
         let mut all = Vec::new();
         let mut errors = 0;
-        for ((name, samples), errs) in names.iter().zip(recorded.samples).zip(recorded.errors) {
+        for ((request, samples), errs) in workload
+            .requests
+            .iter()
+            .zip(recorded.samples)
+            .zip(recorded.errors)
+        {
             errors += errs;
             all.extend_from_slice(&samples);
             per_request.insert(
-                name.clone(),
+                request.name.clone(),
                 RequestReport {
+                    endpoint: workload.endpoint_of(request).to_string(),
+                    kind: request.kind(),
+                    twin: request.twin.clone(),
                     requests: samples.len() as u64,
                     errors: errs,
                     latency_us: Summary::from_samples(samples).map(Latency::from),
                 },
             );
         }
+        // A checked workload's twins are well formed.
+        let twins = workload
+            .twins()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|twin| {
+                let side = |index: usize| {
+                    let name = workload.requests[index].name.as_str();
+                    (
+                        name,
+                        per_request
+                            .get(name)
+                            .and_then(|r: &RequestReport| r.latency_us.as_ref()),
+                    )
+                };
+                (
+                    twin.name,
+                    TwinRatio::new(side(twin.graphql), side(twin.mcp)),
+                )
+            })
+            .collect();
         let requests = all.len() as u64;
         #[allow(clippy::cast_precision_loss, reason = "a request count as a rate")]
         let throughput_rps = if elapsed_s > 0.0 {
@@ -446,6 +564,7 @@ impl RunReport {
             throughput_rps,
             latency_us: Summary::from_samples(all).map(Latency::from),
             per_request,
+            twins,
             stages: None,
         }
     }
@@ -460,6 +579,29 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// A checked workload of GraphQL requests called `names`.
+    fn workload_of(names: &[&str]) -> Workload {
+        let requests: Vec<serde_json::Value> = names
+            .iter()
+            .map(|n| serde_json::json!({"name": n, "query": "query { a }"}))
+            .collect();
+        workload_with(&requests)
+    }
+
+    fn workload_with(requests: &[serde_json::Value]) -> Workload {
+        let w: Workload = serde_json::from_value(serde_json::json!({
+            "name": "w",
+            "endpoint": "/graphql",
+            "requests": requests,
+            "warmup": {"seconds": 1},
+            "measure": {"seconds": 1},
+            "profiles": [{"name": "p", "concurrency": 1, "engine_cores": "one"}]
+        }))
+        .unwrap();
+        w.check().unwrap();
+        w
+    }
+
     #[test]
     fn a_run_report_sums_requests_and_errors_and_converts_to_microseconds() {
         let recorded = Recorded {
@@ -470,18 +612,161 @@ mod tests {
             traced: vec![],
             sampled: 0,
         };
-        let report = RunReport::new(&["a".into(), "b".into()], recorded);
+        let report = RunReport::new(&workload_of(&["a", "b"]), recorded);
         assert_eq!((report.requests, report.errors), (3, 4));
         assert!((report.throughput_rps - 1.5).abs() < 1e-9);
-        let latency = report.latency_us.unwrap();
+        let latency = report.latency_us.as_ref().unwrap();
         assert_eq!((latency.min, latency.p50, latency.max), (1.0, 2.0, 3.0));
         assert!((latency.mean - 2.0).abs() < 1e-9);
         assert_eq!(report.per_request["a"].requests, 2);
         assert_eq!(report.per_request["b"].errors, 4);
+        assert_eq!(report.per_request["a"].endpoint, "/graphql");
+        assert_eq!(report.per_request["a"].kind, Kind::Graphql);
+        assert!(report.twins.is_empty());
+        // A workload without twins writes no `twins` and no `twin`.
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(json.get("twins").is_none());
+        assert!(json["per_request"]["a"].get("twin").is_none());
+        assert_eq!(json["per_request"]["a"]["endpoint"], "/graphql");
         assert_eq!(
             report.per_request["b"].latency_us.as_ref().unwrap().p99,
             2.0
         );
+    }
+
+    /// Two twins (GraphQL `g1` with MCP `m1`, `g2` with `m2`) and a request
+    /// without one.
+    fn twins_workload() -> Workload {
+        let mcp = |name: &str, twin: &str| {
+            serde_json::json!({
+                "name": name,
+                "endpoint": "/mcp",
+                "body": {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}},
+                "headers": {"mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list"},
+                "twin": twin
+            })
+        };
+        workload_with(&[
+            serde_json::json!({"name": "g1", "query": "query { a }", "twin": "one"}),
+            mcp("m1", "one"),
+            serde_json::json!({"name": "g2", "query": "query { b }", "twin": "two"}),
+            mcp("m2", "two"),
+            serde_json::json!({"name": "solo", "query": "query { c }"}),
+        ])
+    }
+
+    /// One run: each request's samples (µs, all the same but the last one,
+    /// which is the p99 with 51 samples), in workload order.
+    fn twin_run(w: &Workload, p50_p99_us: &[(u64, u64)]) -> RunReport {
+        let samples = p50_p99_us
+            .iter()
+            .map(|&(p50, p99)| {
+                let mut s = vec![p50 * 1000; 50];
+                s.push(p99 * 1000);
+                s
+            })
+            .collect::<Vec<_>>();
+        RunReport::new(
+            w,
+            Recorded {
+                errors: vec![0; samples.len()],
+                samples,
+                error_samples: vec![],
+                elapsed: Duration::from_secs(1),
+                traced: vec![],
+                sampled: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn a_run_pairs_each_twin_and_names_each_requests_endpoint() {
+        let w = twins_workload();
+        let run = twin_run(
+            &w,
+            &[(1000, 2000), (900, 2200), (500, 800), (550, 800), (1, 1)],
+        );
+        assert_eq!(run.per_request["m1"].endpoint, "/mcp");
+        assert_eq!(run.per_request["m1"].kind, Kind::Mcp);
+        assert_eq!(run.per_request["m1"].twin.as_deref(), Some("one"));
+        assert_eq!(run.per_request["g1"].endpoint, "/graphql");
+        assert_eq!(run.per_request["solo"].twin, None);
+        assert_eq!(
+            run.twins["one"],
+            TwinRatio {
+                graphql: "g1".into(),
+                mcp: "m1".into(),
+                p50_pct: Some(90.0),
+                p99_pct: Some(110.0),
+            }
+        );
+        assert_eq!(
+            (run.twins["two"].p50_pct, run.twins["two"].p99_pct),
+            (Some(110.0), Some(100.0))
+        );
+        assert_eq!(run.twins.len(), 2);
+        let json = serde_json::to_value(&run).unwrap();
+        assert_eq!(json["twins"]["one"]["p50_pct"], 90.0);
+        assert_eq!(json["per_request"]["m1"]["kind"], "mcp");
+    }
+
+    #[test]
+    fn a_twin_without_successes_on_one_side_has_no_ratio() {
+        let w = twins_workload();
+        let run = RunReport::new(
+            &w,
+            Recorded {
+                samples: vec![vec![1_000], vec![], vec![1_000], vec![1_000], vec![1]],
+                errors: vec![0, 3, 0, 0, 0],
+                error_samples: vec![],
+                elapsed: Duration::from_secs(1),
+                traced: vec![],
+                sampled: 0,
+            },
+        );
+        assert_eq!(
+            (run.twins["one"].p50_pct, run.twins["one"].p99_pct),
+            (None, None)
+        );
+        assert_eq!(run.twins["two"].p50_pct, Some(100.0));
+    }
+
+    #[test]
+    fn across_runs_takes_the_median_of_the_per_run_ratios() {
+        let w = twins_workload();
+        // MCP at 90 %, 105 % and 95 % of GraphQL at p50; 100 %, 120 %, 80 % at p99.
+        let runs = vec![
+            twin_run(&w, &[(1000, 2000), (900, 2000), (10, 10), (10, 10), (1, 1)]),
+            twin_run(
+                &w,
+                &[(1000, 2000), (1050, 2400), (10, 10), (10, 10), (1, 1)],
+            ),
+            twin_run(
+                &w,
+                &[(2000, 3000), (1900, 2400), (10, 10), (10, 10), (1, 1)],
+            ),
+        ];
+        let mut profile = ProfileReport {
+            name: "p".into(),
+            variant: None,
+            concurrency: 1,
+            engine_cores: None,
+            engine_cpus: None,
+            others_cpus: None,
+            runs,
+            spread_pct: None,
+            across_runs: None,
+        };
+        profile.compute_across_runs();
+        let across = profile.across_runs.unwrap();
+        let one = &across.twins["one"];
+        assert_eq!((one.graphql.as_str(), one.mcp.as_str()), ("g1", "m1"));
+        let p50 = one.p50_pct.as_ref().unwrap();
+        assert_eq!((p50.median, p50.min, p50.max), (95.0, 90.0, 105.0));
+        assert_eq!(one.p99_pct.as_ref().unwrap().median, 100.0);
+        assert_eq!(one.runs, 3);
+        assert_eq!((one.runs_no_slower_p50, one.runs_no_slower_p99), (2, 2));
+        assert_eq!(across.twins["two"].runs_no_slower_p50, 3);
     }
 
     #[test]
@@ -502,7 +787,7 @@ mod tests {
             traced: vec![],
             sampled: 0,
         };
-        let report = RunReport::new(&["a".into()], recorded);
+        let report = RunReport::new(&workload_of(&["a"]), recorded);
         assert!(report.latency_us.is_none());
         assert!(report.throughput_rps.abs() < f64::EPSILON);
     }
@@ -511,7 +796,7 @@ mod tests {
     fn spread_needs_two_runs() {
         let run = |p50: u64, p99: u64| {
             RunReport::new(
-                &["a".into()],
+                &workload_of(&["a"]),
                 Recorded {
                     samples: vec![
                         vec![p50 * 1000; 50]
@@ -569,7 +854,7 @@ mod tests {
         };
         let run = |p50_us: u64| {
             let mut report = RunReport::new(
-                &["a".into()],
+                &workload_of(&["a"]),
                 Recorded {
                     samples: vec![vec![p50_us * 1000; 10]],
                     errors: vec![0],

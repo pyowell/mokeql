@@ -36,7 +36,8 @@ enum Commands {
         /// The workload file (JSON).
         #[arg(long)]
         workload: PathBuf,
-        /// The engine's base URL; the workload's endpoint is appended.
+        /// The engine's base URL; each request's endpoint (or the
+        /// workload's) is appended.
         #[arg(long, default_value = "http://localhost:3000")]
         url: String,
         /// The workload profile whose concurrency to use (default: the first).
@@ -202,7 +203,6 @@ fn run(
         .enable_all()
         .build()
         .context("could not start the async runtime")?;
-    let target = format!("{}{}", url.trim_end_matches('/'), workload.endpoint);
     let names: Vec<String> = workload.requests.iter().map(|r| r.name.clone()).collect();
     let (recorded, stages) = runtime.block_on(async {
         let traced = match with_stages {
@@ -214,7 +214,7 @@ fn run(
             None => None,
         };
         let recorded = load::run(
-            &target,
+            url,
             &workload,
             profile.concurrency,
             traced.as_ref().map(|(sampling, _)| *sampling),
@@ -244,7 +244,7 @@ fn run(
         };
         anyhow::Ok((recorded, stages))
     })?;
-    let mut run = RunReport::new(&names, recorded);
+    let mut run = RunReport::new(&workload, recorded);
     run.stages = stages;
     Ok(Report {
         harness: HARNESS.into(),
@@ -328,6 +328,15 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
                     stages.complete, stages.traced, stages.spans_received
                 );
             }
+            for (name, twin) in &run.twins {
+                eprintln!(
+                    "latency-harness:   twin {name}: {} is {} of {} at p50, {} at p99",
+                    twin.mcp,
+                    pct(twin.p50_pct),
+                    twin.graphql,
+                    pct(twin.p99_pct)
+                );
+            }
         }
         if let Some(spread) = &profile.spread_pct {
             eprintln!(
@@ -335,6 +344,22 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
                 label,
                 pct(spread.p50),
                 pct(spread.p99)
+            );
+        }
+        let across_twins = profile.across_runs.iter().flat_map(|a| &a.twins);
+        for (name, twin) in across_twins {
+            let median =
+                |stat: Option<&latency_harness::report::AcrossStat>| pct(stat.map(|s| s.median));
+            eprintln!(
+                "latency-harness: {label} twin {name}: {} is {} of {} at p50, {} at p99 \
+                 (medians of the per-run ratios); no slower in {} and {} of {} runs",
+                twin.mcp,
+                median(twin.p50_pct.as_ref()),
+                twin.graphql,
+                median(twin.p99_pct.as_ref()),
+                twin.runs_no_slower_p50,
+                twin.runs_no_slower_p99,
+                twin.runs
             );
         }
     }

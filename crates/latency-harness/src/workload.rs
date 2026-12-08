@@ -15,7 +15,8 @@ pub struct Workload {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// The path requests go to: `/graphql` now, `/mcp` later.
+    /// The path requests go to, unless a request names its own
+    /// ([`Request::endpoint`]).
     pub endpoint: String,
     /// Sent round robin; each worker starts at a different one.
     pub requests: Vec<Request>,
@@ -41,17 +42,30 @@ pub struct Workload {
     pub jwt: Option<Jwt>,
 }
 
-/// One GraphQL request.
+/// One request: GraphQL (`query`, `variables`, `operation_name`) or MCP (a
+/// JSON-RPC `body`), see [`Kind`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// Names the request in the per-request results.
     pub name: String,
-    pub query: String,
+    /// The path this request goes to, such as `/mcp`; without it, the
+    /// workload's `endpoint`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The GraphQL query text. A request has this or `body`, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
     #[serde(default)]
     pub variables: Option<serde_json::Value>,
     #[serde(default)]
     pub operation_name: Option<String>,
+    /// An MCP request: the JSON-RPC 2.0 request object (`jsonrpc`, `id`,
+    /// `method`, `params`), sent as it is. Its `MCP-Protocol-Version`,
+    /// `Mcp-Method` and `Mcp-Name` headers go in `headers`, and must agree with
+    /// it and with its `params._meta`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
     /// Extra request headers, such as a role header.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
@@ -59,7 +73,44 @@ pub struct Request {
     /// `variables`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub draw: BTreeMap<String, Draw>,
+    /// Pairs an MCP tool call with its GraphQL twin (the GraphQL query that
+    /// returns the same rows): exactly two requests share a twin name, one of
+    /// each kind, and the report gives the MCP one's p50 and p99 as a share
+    /// of the GraphQL one's in each run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twin: Option<String>,
 }
+
+/// What a request speaks, which decides its body and when its reply is an
+/// error (see `load::response_error`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// `query`, `variables` and `operationName`; the reply is an error when
+    /// it carries `errors`.
+    #[default]
+    Graphql,
+    /// A JSON-RPC `body`; the reply is an error when it carries a JSON-RPC
+    /// `error` or a result with `isError: true` (a failed `tools/call`).
+    Mcp,
+}
+
+/// An MCP request and its GraphQL twin, by their indices in
+/// [`Workload::requests`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Twin {
+    pub name: String,
+    pub graphql: usize,
+    pub mcp: usize,
+}
+
+/// The MCP headers a server checks against the body, lower case, and the
+/// `params._meta` keys it reads (MCP 2026-07-28).
+const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
+const MCP_METHOD: &str = "mcp-method";
+const MCP_NAME: &str = "mcp-name";
+const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 
 /// Where a drawn variable's values come from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,15 +266,11 @@ impl Workload {
         ensure!(!self.requests.is_empty(), "requests is empty");
         unique("request", self.requests.iter().map(|r| r.name.as_str()))?;
         for request in &self.requests {
-            ensure!(
-                !request.query.trim().is_empty(),
-                "request {} has an empty query",
-                request.name
-            );
             request
-                .check_draw()
+                .check()
                 .with_context(|| format!("request {}", request.name))?;
         }
+        self.twins()?;
         unique("user", self.users.iter().map(|u| u.name.as_str()))?;
         for user in &self.users {
             ensure!(!user.role.is_empty(), "user {} has no role", user.name);
@@ -280,12 +327,53 @@ impl Workload {
         Ok(())
     }
 
-    /// The profile called `name`, or the first one.
     /// Whether sendings draw anything: a user, or variable values.
     pub fn draws(&self) -> bool {
         !self.users.is_empty() || self.requests.iter().any(Request::varies)
     }
 
+    /// The path `request` goes to: its own, or the workload's.
+    pub fn endpoint_of<'a>(&'a self, request: &'a Request) -> &'a str {
+        request.endpoint.as_deref().unwrap_or(&self.endpoint)
+    }
+
+    /// The twins, by name; an error unless every twin name is shared by
+    /// exactly one GraphQL and one MCP request.
+    pub fn twins(&self) -> anyhow::Result<Vec<Twin>> {
+        let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (index, request) in self.requests.iter().enumerate() {
+            if let Some(twin) = &request.twin {
+                by_name.entry(twin.as_str()).or_default().push(index);
+            }
+        }
+        by_name
+            .into_iter()
+            .map(|(name, indices)| {
+                ensure!(!name.is_empty(), "a twin has an empty name");
+                let of = |kind| {
+                    indices
+                        .iter()
+                        .copied()
+                        .filter(|&i| self.requests[i].kind() == kind)
+                        .collect::<Vec<_>>()
+                };
+                match (of(Kind::Graphql).as_slice(), of(Kind::Mcp).as_slice()) {
+                    (&[graphql], &[mcp]) => Ok(Twin {
+                        name: name.to_string(),
+                        graphql,
+                        mcp,
+                    }),
+                    (graphql, mcp) => bail!(
+                        "twin {name} has {} GraphQL and {} MCP requests; it needs one of each",
+                        graphql.len(),
+                        mcp.len()
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    /// The profile called `name`, or the first one.
     pub fn profile(&self, name: Option<&str>) -> anyhow::Result<&Profile> {
         match name {
             None => self.profiles.first().context("workload has no profiles"),
@@ -302,6 +390,115 @@ impl Request {
     /// Whether two sendings of this request can differ in their body.
     pub fn varies(&self) -> bool {
         !self.draw.is_empty()
+    }
+
+    /// MCP when it has a JSON-RPC `body`, else GraphQL.
+    pub fn kind(&self) -> Kind {
+        if self.body.is_some() {
+            Kind::Mcp
+        } else {
+            Kind::Graphql
+        }
+    }
+
+    /// The value of header `name` (lower case), whatever its case here.
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn check(&self) -> anyhow::Result<()> {
+        if let Some(endpoint) = &self.endpoint {
+            ensure!(
+                endpoint.starts_with('/'),
+                "endpoint {endpoint:?} must start with /"
+            );
+        }
+        // Only one of them would be sent.
+        let mut seen = BTreeSet::new();
+        for name in self.headers.keys() {
+            ensure!(
+                seen.insert(name.to_ascii_lowercase()),
+                "header {name} is given twice"
+            );
+        }
+        match (&self.query, &self.body) {
+            (Some(query), None) => {
+                ensure!(!query.trim().is_empty(), "the query is empty");
+                self.check_draw()
+            }
+            (None, Some(body)) => self.check_mcp(body),
+            (Some(_), Some(_)) => bail!("has both a query and a body"),
+            (None, None) => bail!("has neither a query nor a body"),
+        }
+    }
+
+    /// A JSON-RPC request that expects a reply, whose headers agree with its
+    /// body the way an MCP 2026-07-28 server checks them (`crates/mcp`'s
+    /// `handle.rs`): the version in `params._meta`, the method, and the name
+    /// of a `tools/call` or the URI of a `resources/read`. Whether the server
+    /// supports that version is the server's to answer, at run time.
+    fn check_mcp(&self, body: &serde_json::Value) -> anyhow::Result<()> {
+        use serde_json::Value;
+        ensure!(
+            self.variables.is_none() && self.operation_name.is_none() && self.draw.is_empty(),
+            "a body comes without variables, operation_name or draw"
+        );
+        ensure!(body.is_object(), "the body is not a JSON object");
+        ensure!(
+            body.get("jsonrpc").and_then(Value::as_str) == Some("2.0"),
+            "the body's jsonrpc is not \"2.0\""
+        );
+        ensure!(
+            matches!(body.get("id"), Some(Value::String(_) | Value::Number(_))),
+            "the body has no id (a string or a number): a notification gets no reply to check"
+        );
+        let Some(method) = body.get("method").and_then(Value::as_str) else {
+            bail!("the body has no method");
+        };
+        let Some(version) = self.header(MCP_PROTOCOL_VERSION).filter(|v| !v.is_empty()) else {
+            bail!("an MCP request needs the {MCP_PROTOCOL_VERSION} header");
+        };
+        ensure!(
+            self.header(MCP_METHOD) == Some(method),
+            "the {MCP_METHOD} header must be the body's method, {method:?}"
+        );
+        let meta = body.pointer("/params/_meta");
+        ensure!(
+            meta.and_then(|m| m.get(META_PROTOCOL_VERSION))
+                .and_then(Value::as_str)
+                == Some(version),
+            "params._meta[{META_PROTOCOL_VERSION:?}] must be the {MCP_PROTOCOL_VERSION} \
+             header, {version:?}"
+        );
+        ensure!(
+            meta.and_then(|m| m.get(META_CLIENT_CAPABILITIES))
+                .is_some_and(Value::is_object),
+            "params._meta[{META_CLIENT_CAPABILITIES:?}] must be an object"
+        );
+        let named = match method {
+            "tools/call" => Some("/params/name"),
+            "resources/read" => Some("/params/uri"),
+            _ => None,
+        };
+        if let Some(pointer) = named {
+            let Some(name) = body.pointer(pointer).and_then(Value::as_str) else {
+                bail!("a {method} needs a string at {pointer}");
+            };
+            let Some(header) = self.header(MCP_NAME) else {
+                bail!("a {method} needs the {MCP_NAME} header");
+            };
+            // The base64 form (`=?base64?…?=`, for names that are not header
+            // text) is left to the server.
+            let encoded = header.starts_with("=?base64?") && header.ends_with("?=");
+            ensure!(
+                encoded || header == name,
+                "the {MCP_NAME} header must be {pointer}, {name:?}"
+            );
+        }
+        Ok(())
     }
 
     fn check_draw(&self) -> anyhow::Result<()> {
@@ -416,6 +613,145 @@ mod tests {
             *v.pointer_mut(pointer).unwrap() = bad;
             assert!(parse(v).is_err(), "{pointer} was accepted");
         }
+    }
+
+    /// A GraphQL request on the workload's endpoint and its MCP twin on
+    /// `/mcp`.
+    fn with_twins() -> serde_json::Value {
+        let mut v = minimal();
+        v["requests"] = serde_json::json!([
+            {"name": "albums", "query": "query { albums { id } }", "twin": "albums"},
+            {
+                "name": "albums_mcp",
+                "endpoint": "/mcp",
+                "body": {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "query_albums", "arguments": {"limit": 50}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}
+                },
+                "headers": {
+                    "MCP-Protocol-Version": "2026-07-28",
+                    "Mcp-Method": "tools/call",
+                    "Mcp-Name": "query_albums"
+                },
+                "twin": "albums"
+            },
+            {
+                "name": "list",
+                "endpoint": "/mcp",
+                "body": {"jsonrpc": "2.0", "id": "l", "method": "tools/list", "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}},
+                "headers": {"mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list"}
+            }
+        ]);
+        v
+    }
+
+    #[test]
+    fn requests_name_their_own_endpoint_and_carry_a_json_rpc_body() {
+        let w = parse(with_twins()).unwrap();
+        let [graphql, call, list] = &w.requests[..] else {
+            panic!("three requests");
+        };
+        assert_eq!(w.endpoint_of(graphql), "/graphql");
+        assert_eq!(w.endpoint_of(call), "/mcp");
+        assert_eq!(
+            (graphql.kind(), call.kind(), list.kind()),
+            (Kind::Graphql, Kind::Mcp, Kind::Mcp)
+        );
+        assert_eq!(
+            call.body.as_ref().unwrap()["params"]["name"],
+            "query_albums"
+        );
+        assert_eq!(
+            w.twins().unwrap(),
+            [Twin {
+                name: "albums".into(),
+                graphql: 0,
+                mcp: 1
+            }]
+        );
+        assert!(parse(minimal()).unwrap().twins().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mcp_request_mistakes_are_refused() {
+        let cases: [(&str, serde_json::Value); 16] = [
+            ("/requests/1/endpoint", "mcp".into()),
+            ("/requests/1/body/params/_meta", "x".into()),
+            (
+                "/requests/1/headers/MCP-Protocol-Version",
+                "2025-06-18".into(),
+            ),
+            ("/requests/1/body/params/name", 5.into()),
+            ("/requests/1/headers/mcp-method", "tools/call".into()),
+            ("/requests/1/query", "query { a }".into()),
+            ("/requests/1/variables", serde_json::json!({"a": 1})),
+            ("/requests/1/body", serde_json::json!([1])),
+            ("/requests/1/body/jsonrpc", "1.0".into()),
+            ("/requests/1/body/id", serde_json::Value::Null),
+            ("/requests/1/body/method", 3.into()),
+            ("/requests/1/headers/Mcp-Method", "tools/list".into()),
+            ("/requests/1/headers/Mcp-Name", "query_tracks".into()),
+            ("/requests/1/headers/MCP-Protocol-Version", "".into()),
+            ("/requests/0/twin", "other".into()),
+            ("/requests/2/twin", "albums".into()),
+        ];
+        for (pointer, bad) in cases {
+            let mut v = with_twins();
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            v.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(key.to_string(), bad);
+            assert!(parse(v).is_err(), "{pointer} was accepted");
+        }
+        // Neither a query nor a body.
+        let mut v = with_twins();
+        v["requests"][0].as_object_mut().unwrap().remove("query");
+        assert!(parse(v).is_err(), "a request without query or body");
+        // A missing header.
+        let mut v = with_twins();
+        v["requests"][1]["headers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("Mcp-Name");
+        assert!(parse(v).is_err(), "a tools/call without Mcp-Name");
+        // Two GraphQL twins.
+        let mut v = with_twins();
+        v["requests"][1] = serde_json::json!({"name": "b", "query": "q", "twin": "albums"});
+        assert!(parse(v).is_err(), "two GraphQL twins");
+    }
+
+    /// What the server checks itself, or does not check, is left to it.
+    #[test]
+    fn mcp_checks_go_no_further_than_the_server_s() {
+        // The base64 form of Mcp-Name is the server's to decode.
+        let mut v = with_twins();
+        v["requests"][1]["headers"]["Mcp-Name"] = "=?base64?cXVlcnlfYWxidW1z?=".into();
+        parse(v).unwrap();
+        // Only tools/call and resources/read carry Mcp-Name.
+        let mut v = with_twins();
+        v["requests"][2]["body"]["params"]["name"] = "anything".into();
+        parse(v).unwrap();
+        // A resources/read is named by its URI.
+        let mut v = with_twins();
+        v["requests"][2]["body"]["method"] = "resources/read".into();
+        v["requests"][2]["headers"]["mcp-method"] = "resources/read".into();
+        v["requests"][2]["body"]["params"]["uri"] = "mokeql://schema".into();
+        v["requests"][2]["body"]["params"]["name"] = "schema".into();
+        assert!(
+            parse(v.clone()).is_err(),
+            "a resources/read without Mcp-Name"
+        );
+        v["requests"][2]["headers"]["mcp-name"] = "schema".into();
+        assert!(
+            parse(v.clone()).is_err(),
+            "Mcp-Name compared with params.name"
+        );
+        v["requests"][2]["headers"]["mcp-name"] = "mokeql://schema".into();
+        parse(v).unwrap();
     }
 
     fn with_draws_and_users() -> serde_json::Value {

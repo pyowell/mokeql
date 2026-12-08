@@ -23,3 +23,4 @@ Decided Dec 6, 2026, on [#5](https://github.com/pyowell/mokeql/issues/5), as a t
 - [As built: the latency-harness crate](0013/as-built/5-latency-harness-crate.md)
 - [As built: variants and stages in the latency harness (#9)](0013/as-built/9-variants-and-stages.md)
 - [As built: drawn variables, users and JWTs in the latency harness (#79)](0005/as-built/79-variables-workload.md#harness-changes-for-this-ticket)
+- [As built: per-request endpoints, MCP requests and twins in the latency harness (#103)](0013/as-built/103-per-request-endpoint.md)

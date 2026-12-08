@@ -19,16 +19,18 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 
 use crate::draw;
 use crate::stages::{TracedRequest, traceparent};
-use crate::workload::{Phase, Request, Workload};
+use crate::workload::{Kind, Phase, Request, Workload};
 
 /// How many distinct error messages a run keeps for its report.
 const ERROR_SAMPLES: usize = 5;
 
-/// A request ready to send: its body serialized once, up front (unless it
-/// draws variables), and its headers.
+/// A request ready to send: its URL, its body serialized once, up front
+/// (unless it draws variables), its headers, and what it speaks.
 struct Prepared {
+    url: Arc<str>,
     body: Bytes,
     headers: HeaderMap,
+    kind: Kind,
 }
 
 /// What every worker of a run shares.
@@ -46,7 +48,8 @@ struct Shared {
 
 impl Shared {
     /// Serializes the bodies that never change and signs every user's JWT.
-    fn new(workload: &Workload, run: u64) -> anyhow::Result<Self> {
+    /// `base_url` is the engine's, without a path.
+    fn new(workload: &Workload, run: u64, base_url: &str) -> anyhow::Result<Self> {
         let tokens = match &workload.jwt {
             Some(jwt) => workload
                 .users
@@ -64,7 +67,14 @@ impl Shared {
             prepared: workload
                 .requests
                 .iter()
-                .map(prepare)
+                .map(|request| {
+                    let url = format!(
+                        "{}{}",
+                        base_url.trim_end_matches('/'),
+                        workload.endpoint_of(request)
+                    );
+                    prepare(request, url.into())
+                })
                 .collect::<anyhow::Result<Vec<_>>>()?,
             tokens,
             sendings: workload
@@ -143,12 +153,12 @@ impl Sampling {
     }
 }
 
-/// Sends the workload's requests to `url` for its warm-up phase, throws its
-/// samples away, then records its measured phase, in which `sampling` (if
-/// any) marks some requests to be traced. `run` is the run's index in its
-/// profile (see [`draw`]).
+/// Sends the workload's requests to the engine at `base_url` (each to its
+/// endpoint) for its warm-up phase, throws its samples away, then records its
+/// measured phase, in which `sampling` (if any) marks some requests to be
+/// traced. `run` is the run's index in its profile (see [`draw`]).
 pub async fn run(
-    url: &str,
+    base_url: &str,
     workload: &Workload,
     concurrency: usize,
     sampling: Option<Sampling>,
@@ -169,24 +179,22 @@ pub async fn run(
         .pool_max_idle_per_host(concurrency)
         .build()
         .context("could not build the HTTP client")?;
-    let shared = Arc::new(Shared::new(workload, run)?);
-    let url: Arc<str> = url.into();
-    phase(&client, &url, &shared, concurrency, workload.warmup, None).await;
-    Ok(phase(
-        &client,
-        &url,
-        &shared,
-        concurrency,
-        workload.measure,
-        sampling,
-    )
-    .await)
+    let shared = Arc::new(Shared::new(workload, run, base_url)?);
+    phase(&client, &shared, concurrency, workload.warmup, None).await;
+    Ok(phase(&client, &shared, concurrency, workload.measure, sampling).await)
 }
 
-/// The JSON body of `request` with `variables`.
+/// The JSON body of `request`: its JSON-RPC `body` as it is, or a GraphQL
+/// body of its query with `variables`.
 fn body(request: &Request, variables: Option<&serde_json::Value>) -> anyhow::Result<Bytes> {
+    if let Some(body) = &request.body {
+        return Ok(serde_json::to_vec(body)?.into());
+    }
     let mut body = serde_json::Map::new();
-    body.insert("query".into(), request.query.clone().into());
+    body.insert(
+        "query".into(),
+        request.query.clone().unwrap_or_default().into(),
+    );
     if let Some(variables) = variables {
         body.insert("variables".into(), variables.clone());
     }
@@ -196,7 +204,7 @@ fn body(request: &Request, variables: Option<&serde_json::Value>) -> anyhow::Res
     Ok(serde_json::to_vec(&serde_json::Value::Object(body))?.into())
 }
 
-fn prepare(request: &Request) -> anyhow::Result<Prepared> {
+fn prepare(request: &Request, url: Arc<str>) -> anyhow::Result<Prepared> {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     for (name, value) in &request.headers {
@@ -207,14 +215,15 @@ fn prepare(request: &Request) -> anyhow::Result<Prepared> {
         headers.insert(name, value);
     }
     Ok(Prepared {
+        url,
         body: body(request, request.variables.as_ref())?,
         headers,
+        kind: request.kind(),
     })
 }
 
 async fn phase(
     client: &reqwest::Client,
-    url: &Arc<str>,
     shared: &Arc<Shared>,
     concurrency: usize,
     until: Phase,
@@ -227,9 +236,8 @@ async fn phase(
         Arc::new(shared.prepared.iter().map(|_| AtomicU64::new(0)).collect());
     let workers: Vec<_> = (0..concurrency)
         .map(|worker| {
-            let (client, url, shared, budget, sent_count) = (
+            let (client, shared, budget, sent_count) = (
                 client.clone(),
-                url.clone(),
                 shared.clone(),
                 budget.clone(),
                 sent_count.clone(),
@@ -274,12 +282,15 @@ async fn phase(
                     let header = trace.and_then(|(id, parent)| {
                         HeaderValue::try_from(traceparent(id, parent)).ok()
                     });
+                    let prepared = &shared.prepared[index];
                     let sent = Instant::now();
-                    let response = send(&client, &url, body, headers, header).await;
+                    let response = send(&client, &prepared.url, body, headers, header).await;
                     let latency = sent.elapsed();
-                    match response.and_then(|(status, body)| match response_error(status, &body) {
-                        None => Ok(()),
-                        Some(error) => Err(error),
+                    match response.and_then(|(status, body)| {
+                        match response_error(prepared.kind, status, &body) {
+                            None => Ok(()),
+                            Some(error) => Err(error),
+                        }
                     }) {
                         Ok(()) => {
                             let latency_ns = u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX);
@@ -355,9 +366,11 @@ async fn send(
 }
 
 /// Why a response counts as an error, or `None` when it does not: a status
-/// other than 2xx, a body that is not JSON, or a JSON object with a
-/// non-empty `errors` array (a GraphQL error, which comes with status 200).
-pub fn response_error(status: reqwest::StatusCode, body: &[u8]) -> Option<String> {
+/// other than 2xx or a body that is not JSON, for every kind; then, for
+/// GraphQL, a non-empty `errors` array (a GraphQL error comes with status
+/// 200), and for MCP, a JSON-RPC `error`, a reply without a `result`, or a
+/// result with `isError: true` (a `tools/call` whose tool failed).
+pub fn response_error(kind: Kind, status: reqwest::StatusCode, body: &[u8]) -> Option<String> {
     if !status.is_success() {
         return Some(format!("HTTP {status}: {}", excerpt(body)));
     }
@@ -365,12 +378,41 @@ pub fn response_error(status: reqwest::StatusCode, body: &[u8]) -> Option<String
         Ok(json) => json,
         Err(_) => return Some(format!("response is not JSON: {}", excerpt(body))),
     };
-    match json.get("errors") {
-        Some(serde_json::Value::Array(errors)) if !errors.is_empty() => Some(format!(
-            "GraphQL errors: {}",
-            excerpt(errors[0].to_string().as_bytes())
-        )),
-        _ => None,
+    match kind {
+        Kind::Graphql => match json.get("errors") {
+            Some(serde_json::Value::Array(errors)) if !errors.is_empty() => Some(format!(
+                "GraphQL errors: {}",
+                excerpt(errors[0].to_string().as_bytes())
+            )),
+            _ => None,
+        },
+        Kind::Mcp => {
+            if let Some(error) = json.get("error") {
+                return Some(format!(
+                    "JSON-RPC error: {}",
+                    excerpt(error.to_string().as_bytes())
+                ));
+            }
+            match json.get("result") {
+                None => Some(format!(
+                    "JSON-RPC reply without a result: {}",
+                    excerpt(body)
+                )),
+                Some(result) if result.get("isError") == Some(&serde_json::Value::Bool(true)) => {
+                    Some(format!(
+                        "tool error: {}",
+                        excerpt(
+                            result
+                                .get("content")
+                                .unwrap_or(result)
+                                .to_string()
+                                .as_bytes()
+                        )
+                    ))
+                }
+                Some(_) => None,
+            }
+        }
     }
 }
 
@@ -397,29 +439,119 @@ mod tests {
     #[test]
     fn a_graphql_answer_with_data_is_not_an_error() {
         let body = br#"{"data": {"AuthorMany": []}}"#;
-        assert_eq!(response_error(StatusCode::OK, body), None);
+        assert_eq!(response_error(Kind::Graphql, StatusCode::OK, body), None);
         let body = br#"{"data": {"a": 1}, "errors": []}"#;
-        assert_eq!(response_error(StatusCode::OK, body), None);
+        assert_eq!(response_error(Kind::Graphql, StatusCode::OK, body), None);
     }
 
     #[test]
     fn graphql_errors_are_errors_even_with_status_200() {
         let body = br#"{"data": null, "errors": [{"message": "no such field"}]}"#;
-        let error = response_error(StatusCode::OK, body).unwrap();
+        let error = response_error(Kind::Graphql, StatusCode::OK, body).unwrap();
         assert!(error.contains("no such field"), "{error}");
     }
 
     #[test]
     fn other_statuses_and_bodies_that_are_not_json_are_errors() {
-        let error = response_error(StatusCode::INTERNAL_SERVER_ERROR, b"boom").unwrap();
+        let error =
+            response_error(Kind::Graphql, StatusCode::INTERNAL_SERVER_ERROR, b"boom").unwrap();
         assert!(error.starts_with("HTTP 500"), "{error}");
-        assert!(response_error(StatusCode::OK, b"<html>").is_some());
+        assert!(response_error(Kind::Graphql, StatusCode::OK, b"<html>").is_some());
+    }
+
+    /// Replies of the shape `crates/mcp` sends (MCP 2026-07-28, JSON-RPC
+    /// over one POST).
+    #[test]
+    fn mcp_results_are_not_errors() {
+        let tools_list = br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"query_albums"}],"resultType":"complete"}}"#;
+        assert_eq!(response_error(Kind::Mcp, StatusCode::OK, tools_list), None);
+        let call = br#"{"jsonrpc":"2.0","id":"c","result":{"content":[{"type":"text","text":"[]"}],"structuredContent":{"rows":[]},"isError":false}}"#;
+        assert_eq!(response_error(Kind::Mcp, StatusCode::OK, call), None);
+        // An MCP result may carry a field called `errors`; only GraphQL reads it.
+        let odd = br#"{"jsonrpc":"2.0","id":1,"result":{"errors":["x"]}}"#;
+        assert_eq!(response_error(Kind::Mcp, StatusCode::OK, odd), None);
+        assert!(response_error(Kind::Graphql, StatusCode::OK, br#"{"errors":["x"]}"#).is_some());
+    }
+
+    #[test]
+    fn json_rpc_errors_are_errors_even_with_status_200() {
+        let body = br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool: query_nope"}}"#;
+        let error = response_error(Kind::Mcp, StatusCode::OK, body).unwrap();
+        assert!(error.starts_with("JSON-RPC error"), "{error}");
+        assert!(error.contains("query_nope"), "{error}");
+        // The same reply on a GraphQL request is not read as JSON-RPC.
+        assert_eq!(response_error(Kind::Graphql, StatusCode::OK, body), None);
+    }
+
+    #[test]
+    fn a_tool_result_with_is_error_true_is_an_error() {
+        let body = br#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"limit must be at most 1000"}],"isError":true}}"#;
+        let error = response_error(Kind::Mcp, StatusCode::OK, body).unwrap();
+        assert!(error.starts_with("tool error"), "{error}");
+        assert!(error.contains("limit must be at most 1000"), "{error}");
+    }
+
+    #[test]
+    fn mcp_replies_without_a_result_or_not_2xx_are_errors() {
+        let error =
+            response_error(Kind::Mcp, StatusCode::OK, br#"{"jsonrpc":"2.0","id":1}"#).unwrap();
+        assert!(error.contains("without a result"), "{error}");
+        // A notification's 202 has no body: not a reply the harness can check.
+        assert!(response_error(Kind::Mcp, StatusCode::ACCEPTED, b"").is_some());
+        let body = br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"Missing or malformed Mcp-Method header"}}"#;
+        let error = response_error(Kind::Mcp, StatusCode::BAD_REQUEST, body).unwrap();
+        assert!(error.starts_with("HTTP 400"), "{error}");
+        let error = response_error(Kind::Mcp, StatusCode::NOT_FOUND, b"").unwrap();
+        assert!(error.starts_with("HTTP 404"), "{error}");
+        assert!(response_error(Kind::Mcp, StatusCode::OK, b"event: message").is_some());
+    }
+
+    #[test]
+    fn each_request_goes_to_its_own_endpoint_with_its_own_body_and_headers() {
+        let w: Workload = serde_json::from_value(serde_json::json!({
+            "name": "w",
+            "endpoint": "/graphql",
+            "requests": [
+                {"name": "g", "query": "query { a }", "twin": "a"},
+                {
+                    "name": "m",
+                    "endpoint": "/mcp",
+                    "body": {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": "query_a", "arguments": {}, "_meta": {
+                                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                 "io.modelcontextprotocol/clientCapabilities": {}}}},
+                    "headers": {"MCP-Protocol-Version": "2026-07-28",
+                                "Mcp-Method": "tools/call", "Mcp-Name": "query_a"},
+                    "twin": "a"
+                }
+            ],
+            "warmup": {"seconds": 1},
+            "measure": {"seconds": 1},
+            "profiles": [{"name": "p", "concurrency": 1, "engine_cores": "one"}]
+        }))
+        .unwrap();
+        w.check().unwrap();
+        let shared = Shared::new(&w, 0, "http://127.0.0.1:3000/").unwrap();
+        let [graphql, mcp] = &shared.prepared[..] else {
+            panic!("two requests");
+        };
+        assert_eq!(&*graphql.url, "http://127.0.0.1:3000/graphql");
+        assert_eq!(&*mcp.url, "http://127.0.0.1:3000/mcp");
+        assert_eq!((graphql.kind, mcp.kind), (Kind::Graphql, Kind::Mcp));
+        let (body, headers) = shared.next(1).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(&body, w.requests[1].body.as_ref().unwrap());
+        assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+        assert_eq!(headers["mcp-method"], "tools/call");
+        assert_eq!(headers["mcp-name"], "query_a");
+        assert_eq!(headers[CONTENT_TYPE], "application/json");
     }
 
     #[test]
     fn long_bodies_are_cut_in_error_messages() {
         let body = "x".repeat(10_000);
-        let error = response_error(StatusCode::BAD_GATEWAY, body.as_bytes()).unwrap();
+        let error =
+            response_error(Kind::Graphql, StatusCode::BAD_GATEWAY, body.as_bytes()).unwrap();
         assert!(error.len() < 400, "{}", error.len());
     }
 
@@ -463,17 +595,20 @@ mod tests {
     fn request_bodies_carry_query_variables_and_operation_name() {
         let request = Request {
             name: "r".into(),
-            query: "query Q($n: Int) { a(n: $n) }".into(),
+            endpoint: None,
+            query: Some("query Q($n: Int) { a(n: $n) }".into()),
             variables: Some(serde_json::json!({"n": 1})),
             operation_name: Some("Q".into()),
+            body: None,
             headers: [("x-mokeql-role".to_string(), "user".to_string())].into(),
             draw: std::collections::BTreeMap::new(),
+            twin: None,
         };
-        let prepared = prepare(&request).unwrap();
+        let prepared = prepare(&request, "http://e/graphql".into()).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&prepared.body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"query": request.query, "variables": {"n": 1}, "operationName": "Q"})
+            serde_json::json!({"query": request.query.as_deref().unwrap(), "variables": {"n": 1}, "operationName": "Q"})
         );
         assert_eq!(prepared.headers["x-mokeql-role"], "user");
         assert_eq!(prepared.headers[CONTENT_TYPE], "application/json");
@@ -509,7 +644,7 @@ mod tests {
     #[test]
     fn each_sending_carries_its_drawn_variables_and_its_users_token() {
         let w = workload(true);
-        let shared = Shared::new(&w, 0).unwrap();
+        let shared = Shared::new(&w, 0, "http://e:1/").unwrap();
         let token = format!(
             "Bearer {}",
             draw::token(w.jwt.as_ref().unwrap(), &w.users[0]).unwrap()
@@ -518,7 +653,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"query": w.requests[1].query, "variables": {"id": 7}, "operationName": "Q"})
+            serde_json::json!({"query": w.requests[1].query.as_deref().unwrap(), "variables": {"id": 7}, "operationName": "Q"})
         );
         assert_eq!(headers[AUTHORIZATION], token.as_str());
         // A request without draws keeps its body and headers and gets the token.
@@ -535,7 +670,7 @@ mod tests {
     #[test]
     fn without_users_no_token_is_sent() {
         let w = workload(false);
-        let shared = Shared::new(&w, 0).unwrap();
+        let shared = Shared::new(&w, 0, "http://e:1/").unwrap();
         let (_, headers) = shared.next(1).unwrap();
         assert!(headers.get(AUTHORIZATION).is_none());
         let (body, _) = shared.next(0).unwrap();
