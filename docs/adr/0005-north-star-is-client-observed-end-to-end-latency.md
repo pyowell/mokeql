@@ -20,3 +20,4 @@ Decided Nov 9, 2026 (spec v0.3). Spec: [02 North-star metric and latency budget]
 - [As built: the upstream baseline on the benchmark workload, end to end and per stage (#9)](0005/as-built/9-upstream-baseline.md)
 - [As built: the Server-Timing header](0005/as-built/7-server-timing-header.md)
 - [As built: the variables workload, with drawn variable values and two JWT roles (#79)](0005/as-built/79-variables-workload.md)
+- [As built: sibling remote joins run concurrently, measured on a new remote-join workload (#80)](0005/as-built/80-parallel-sibling-remote-joins.md)

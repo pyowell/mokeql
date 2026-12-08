@@ -41,6 +41,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/engine/tests/common.rs` | compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1) |
 | `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
+| `crates/execute/src/execute/remote_joins.rs` | sibling remote join nodes fetch their right-hand sides concurrently, then merge in order |
 | `crates/execute/src/ndc.rs` | sends the connector name header as x-mokeql-connector-name, from mokeql-brand |
 | `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it |
 | `crates/graphql/frontend/Cargo.toml` | adds rowset-writer, which writes GraphQL responses (ADR 0014 step 1), and the process-response-differential feature the tests use to check it against the old code; depends on tier1-cache for the tier 1 caches on the GraphQL path (ADR 0015) |
