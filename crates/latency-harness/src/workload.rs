@@ -40,6 +40,101 @@ pub struct Workload {
     /// How the users' JWTs are signed; required with `users`.
     #[serde(default)]
     pub jwt: Option<Jwt>,
+    /// The open loop (`run --open-loop`): many generated sessions, each on
+    /// its own connection, offering load on a schedule (spec 02, "High
+    /// concurrency"). Without `--open-loop` the profiles run closed loop, as
+    /// every workload does.
+    #[serde(default)]
+    pub open_loop: Option<OpenLoop>,
+}
+
+/// The open loop's settings ([`crate::open_loop`]). Needs `jwt`: every
+/// session signs its own token with it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenLoop {
+    /// How many sessions to generate (`--sessions` overrides it).
+    pub sessions: u64,
+    /// Each session's mean rate at 100 %, in requests per second, with
+    /// exponential gaps. The stated rate (100 %) is `sessions` times this,
+    /// unless `--rate` states another.
+    pub rate_per_session: f64,
+    /// HTTP/1.1 keep-alive, or HTTP/2 with prior knowledge.
+    #[serde(default)]
+    pub http: Http,
+    /// The roles sessions are spread over, largest first: role `k` (from 0)
+    /// gets a share proportional to `1 / (k + 1)^zipf_exponent`.
+    pub roles: Vec<SessionRole>,
+    #[serde(default = "one")]
+    pub zipf_exponent: f64,
+    /// The offered-load steps (`--steps`, `--step-seconds` override them).
+    #[serde(default)]
+    pub steps: Steps,
+    /// How long every session stays idle after its first request before
+    /// the idle memory is read (spec 02 H3: at least 5).
+    #[serde(default = "five")]
+    pub idle_seconds: u64,
+    /// The cores `bench --open-loop` gives the engine.
+    pub engine_cores: Cores,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn five() -> u64 {
+    5
+}
+
+/// The HTTP version of every session's connection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Http {
+    /// HTTP/1.1 with keep-alive: one request at a time on the connection.
+    #[default]
+    Http1,
+    /// HTTP/2 with prior knowledge (h2c): no upgrade round trip.
+    Http2,
+}
+
+/// A role sessions are generated in, and where each session's values of
+/// its session variables come from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRole {
+    pub role: String,
+    /// Each an `x-mokeql-*` session variable; every session draws its own
+    /// value, fixed by the seed.
+    pub session_variables: BTreeMap<String, Pick>,
+}
+
+/// Where a session variable's values come from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Pick {
+    /// An integer from `from` to `to`, both included.
+    Range { from: i64, to: i64 },
+    /// One of these values.
+    Values { values: Vec<serde_json::Value> },
+}
+
+/// The offered-load steps: each a percentage of the stated rate, held for
+/// `seconds`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Steps {
+    pub percents: Vec<u32>,
+    pub seconds: u64,
+}
+
+impl Default for Steps {
+    /// 10 %, 20 % ... 200 %, 60 s each (spec 02 H2 and H4).
+    fn default() -> Self {
+        Self {
+            percents: (1..=20).map(|k| k * 10).collect(),
+            seconds: 60,
+        }
+    }
 }
 
 /// One request: GraphQL (`query`, `variables`, `operation_name`) or MCP (a
@@ -410,6 +505,17 @@ impl Workload {
                 profile.name
             );
         }
+        if let Some(open_loop) = &self.open_loop {
+            open_loop.check().context("open_loop")?;
+            ensure!(
+                self.jwt.is_some(),
+                "open_loop needs jwt: each session signs its own token"
+            );
+            ensure!(
+                self.requests.iter().all(|r| r.send.is_text()),
+                "the open loop sends every request as text"
+            );
+        }
         if let Some(stack) = &self.stack {
             ensure!(
                 !stack.engine.metadata.is_empty(),
@@ -483,6 +589,67 @@ impl Workload {
                 .with_context(|| format!("workload {} has no profile {name}", self.name)),
         }
     }
+}
+
+impl OpenLoop {
+    fn check(&self) -> anyhow::Result<()> {
+        ensure!(self.sessions > 0, "sessions is 0");
+        ensure!(
+            self.rate_per_session.is_finite() && self.rate_per_session > 0.0,
+            "rate_per_session must be above 0"
+        );
+        ensure!(
+            self.zipf_exponent.is_finite() && self.zipf_exponent >= 0.0,
+            "zipf_exponent must be 0 or more"
+        );
+        self.steps.check()?;
+        ensure!(!self.roles.is_empty(), "roles is empty");
+        unique("role", self.roles.iter().map(|r| r.role.as_str()))?;
+        for role in &self.roles {
+            for (name, pick) in &role.session_variables {
+                check_session_variable(name).with_context(|| format!("role {}", role.role))?;
+                match pick {
+                    Pick::Range { from, to } => ensure!(
+                        from <= to,
+                        "role {}: {name} has from {from} above to {to}",
+                        role.role
+                    ),
+                    Pick::Values { values } => ensure!(
+                        !values.is_empty(),
+                        "role {}: {name} has no values",
+                        role.role
+                    ),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Steps {
+    pub fn check(&self) -> anyhow::Result<()> {
+        ensure!(!self.percents.is_empty(), "steps.percents is empty");
+        ensure!(
+            self.percents.iter().all(|&p| p > 0),
+            "a step of 0 % offers nothing"
+        );
+        ensure!(self.seconds > 0, "steps.seconds is 0");
+        Ok(())
+    }
+}
+
+/// A session variable a JWT may carry: a lower-case `x-mokeql-*` name other
+/// than the role's.
+fn check_session_variable(name: &str) -> anyhow::Result<()> {
+    ensure!(
+        name.starts_with(mokeql_brand::NAME_PREFIX)
+            && name != mokeql_brand::ROLE_SESSION_VARIABLE
+            && *name == name.to_lowercase(),
+        "session variable {name:?} is not a lower-case {}* name other than {}",
+        mokeql_brand::NAME_PREFIX,
+        mokeql_brand::ROLE_SESSION_VARIABLE
+    );
+    Ok(())
 }
 
 impl Request {
@@ -1058,6 +1225,180 @@ mod tests {
         let mut v = with_a_pair();
         v["requests"][1]["send"] = "carrier-pigeon".into();
         assert!(parse(v).is_err());
+    }
+
+    fn with_open_loop() -> serde_json::Value {
+        let mut v = with_draws_and_users();
+        v["open_loop"] = serde_json::json!({
+            "sessions": 10,
+            "rate_per_session": 0.1,
+            "engine_cores": "all",
+            "roles": [{"role": "artist", "session_variables": {"x-mokeql-artist-id": {"from": 1, "to": 22}}}]
+        });
+        v
+    }
+
+    #[test]
+    fn an_open_loop_reads_with_its_defaults() {
+        let w = parse(with_open_loop()).unwrap();
+        let open = w.open_loop.unwrap();
+        assert_eq!(open.http, Http::Http1);
+        assert!((open.zipf_exponent - 1.0).abs() < f64::EPSILON);
+        assert_eq!(open.steps, Steps::default());
+        assert_eq!(open.idle_seconds, 5);
+        assert_eq!(
+            open.roles[0].session_variables["x-mokeql-artist-id"],
+            Pick::Range { from: 1, to: 22 }
+        );
+        assert!(parse(minimal()).unwrap().open_loop.is_none());
+    }
+
+    #[test]
+    fn open_loop_mistakes_are_refused() {
+        let cases: [(&str, serde_json::Value); 9] = [
+            ("/open_loop/sessions", 0.into()),
+            ("/open_loop/rate_per_session", 0.into()),
+            ("/open_loop/roles", serde_json::json!([])),
+            ("/open_loop/http", "http3".into()),
+            (
+                "/open_loop/roles/0/session_variables",
+                serde_json::json!({"x-mokeql-a": {"from": 5, "to": 1}}),
+            ),
+            (
+                "/open_loop/roles/0/session_variables",
+                serde_json::json!({"x-mokeql-a": {"values": []}}),
+            ),
+            (
+                "/open_loop/roles/0/session_variables",
+                serde_json::json!({"x-mokeql-role": {"values": ["admin"]}}),
+            ),
+            (
+                "/open_loop/steps",
+                serde_json::json!({"percents": [], "seconds": 60}),
+            ),
+            (
+                "/open_loop/steps",
+                serde_json::json!({"percents": [10], "seconds": 0}),
+            ),
+        ];
+        for (pointer, bad) in cases {
+            let mut v = with_open_loop();
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            v.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(key.to_string(), bad);
+            assert!(parse(v).is_err(), "{pointer} was accepted");
+        }
+        let mut v = with_open_loop();
+        v["open_loop"]["roles"] = serde_json::json!([
+            {"role": "a", "session_variables": {}},
+            {"role": "a", "session_variables": {}}
+        ]);
+        assert!(parse(v).is_err(), "two roles called a");
+        let mut v = with_open_loop();
+        v["requests"][0]["send"] = "persisted".into();
+        assert!(parse(v).is_err(), "a request sent by id");
+        let mut v = with_open_loop();
+        v.as_object_mut().unwrap().remove("jwt");
+        v.as_object_mut().unwrap().remove("users");
+        assert!(parse(v).is_err(), "an open loop without jwt");
+    }
+
+    /// Every `sessionVariable` a permission filter reads.
+    fn session_variables_in(filter: &serde_json::Value, out: &mut BTreeSet<String>) {
+        match filter {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    match (key.as_str(), value) {
+                        ("sessionVariable", serde_json::Value::String(name)) => {
+                            out.insert(name.clone());
+                        }
+                        _ => session_variables_in(value, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    session_variables_in(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// spec 02, "The fleet workload": 10 roles with a Zipf spread of
+    /// exponent 1, 0.1 req/s per session, the five chinook queries on
+    /// `/graphql`, one sending in 10 fresh. In the metadata, every role has
+    /// permissions on every model and type, filters rows on exactly the
+    /// session variables its sessions draw, and no two roles filter alike.
+    #[test]
+    fn the_fleet_workload_s_roles_each_filter_rows_their_own_way() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = crate_dir.join("../..");
+        let w = Workload::read_in(&crate_dir.join("workloads/fleet.json"), &root).unwrap();
+        let open = w.open_loop.as_ref().unwrap();
+        assert_eq!(open.roles.len(), 10);
+        assert!((open.zipf_exponent - 1.0).abs() < f64::EPSILON);
+        assert!((open.rate_per_session - 0.1).abs() < f64::EPSILON);
+        let chinook = Workload::read_in(&crate_dir.join("workloads/chinook.json"), &root).unwrap();
+        let names = |w: &Workload| {
+            w.requests
+                .iter()
+                .map(|r| r.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&w), names(&chinook));
+        for request in &w.requests {
+            assert_eq!(w.endpoint_of(request), "/graphql");
+            let fresh: Vec<u64> = request
+                .draw
+                .values()
+                .filter_map(|d| d.fresh.map(|f| f.one_in))
+                .collect();
+            assert_eq!(fresh, [10], "{}", request.name);
+        }
+
+        let stack = w.stack.as_ref().unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join(&stack.engine.metadata[0])).unwrap(),
+        )
+        .unwrap();
+        let objects = metadata["subgraphs"][0]["objects"].as_array().unwrap();
+        let mut filters: BTreeMap<&str, Vec<&serde_json::Value>> = BTreeMap::new();
+        for object in objects {
+            let kind = object["kind"].as_str().unwrap_or_default();
+            if kind != "ModelPermissions" && kind != "TypePermissions" {
+                continue;
+            }
+            let permissions = object["definition"]["permissions"].as_array().unwrap();
+            for role in &open.roles {
+                let found = permissions
+                    .iter()
+                    .find(|p| p["role"] == role.role.as_str())
+                    .unwrap_or_else(|| panic!("{kind} has no role {}", role.role));
+                if kind == "ModelPermissions" {
+                    filters
+                        .entry(role.role.as_str())
+                        .or_default()
+                        .push(&found["select"]["filter"]);
+                }
+            }
+        }
+        for role in &open.roles {
+            let mut read = BTreeSet::new();
+            for filter in &filters[role.role.as_str()] {
+                session_variables_in(filter, &mut read);
+            }
+            let drawn: BTreeSet<String> = role.session_variables.keys().cloned().collect();
+            assert_eq!(read, drawn, "role {}", role.role);
+        }
+        let distinct: BTreeSet<String> = filters
+            .values()
+            .map(|f| serde_json::to_string(f).unwrap())
+            .collect();
+        assert_eq!(distinct.len(), open.roles.len(), "two roles filter alike");
     }
 
     #[test]

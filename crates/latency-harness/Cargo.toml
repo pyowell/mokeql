@@ -19,6 +19,13 @@ anyhow = { workspace = true }
 bytes = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
+# The open loop's own connections, one per session (src/open_loop.rs):
+# HTTP/1.1 or HTTP/2 with prior knowledge on a socket bound to a chosen
+# source address. The versions and features reqwest already brings.
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 # Signs the JWTs of a workload's users (src/draw.rs).
 jsonwebtoken = { workspace = true }
 mokeql-brand = { path = "../mokeql-brand" }
@@ -32,6 +39,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["net", "sync"] }
 tonic = { version = "0.14", default-features = false, features = ["codegen", "server"] }
+
+[dev-dependencies]
+# The offline tests' stub engine (src/stub.rs) reads and writes its sockets.
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true

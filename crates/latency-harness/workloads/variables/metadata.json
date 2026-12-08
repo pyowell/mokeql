@@ -827,6 +827,78 @@
                     "Name"
                   ]
                 }
+              },
+              {
+                "role": "album",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "track",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "genre_albums",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "not_artist",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "not_genre",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "artist_albums",
+                "output": {
+                  "allowedFields": [
+                    "ArtistId",
+                    "Name"
+                  ]
+                }
               }
             ]
           }
@@ -849,6 +921,86 @@
               },
               {
                 "role": "genre",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "album",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "track",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "genre_albums",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "not_artist",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "not_genre",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "output": {
+                  "allowedFields": [
+                    "AlbumId",
+                    "Title",
+                    "ArtistId"
+                  ]
+                }
+              },
+              {
+                "role": "artist_albums",
                 "output": {
                   "allowedFields": [
                     "AlbumId",
@@ -887,6 +1039,94 @@
                     "GenreId"
                   ]
                 }
+              },
+              {
+                "role": "album",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
+              },
+              {
+                "role": "track",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
+              },
+              {
+                "role": "genre_albums",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
+              },
+              {
+                "role": "not_artist",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
+              },
+              {
+                "role": "not_genre",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
+              },
+              {
+                "role": "artist_albums",
+                "output": {
+                  "allowedFields": [
+                    "TrackId_opendd",
+                    "Name",
+                    "AlbumId",
+                    "GenreId"
+                  ]
+                }
               }
             ]
           }
@@ -908,6 +1148,78 @@
               },
               {
                 "role": "genre",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "album",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "track",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "genre_albums",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "not_artist",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "not_genre",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "output": {
+                  "allowedFields": [
+                    "GenreId",
+                    "Name"
+                  ]
+                }
+              },
+              {
+                "role": "artist_albums",
                 "output": {
                   "allowedFields": [
                     "GenreId",
@@ -943,6 +1255,85 @@
                 "select": {
                   "filter": null
                 }
+              },
+              {
+                "role": "album",
+                "select": {
+                  "filter": {
+                    "relationship": {
+                      "name": "Albums",
+                      "predicate": {
+                        "fieldComparison": {
+                          "field": "AlbumId",
+                          "operator": "_eq_opendd",
+                          "value": {
+                            "sessionVariable": "x-mokeql-album-id"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "track",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "genre_albums",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "not_artist",
+                "select": {
+                  "filter": {
+                    "not": {
+                      "fieldComparison": {
+                        "field": "ArtistId",
+                        "operator": "_eq_opendd",
+                        "value": {
+                          "sessionVariable": "x-mokeql-artist-id"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "not_genre",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "ArtistId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-artist-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "artist_albums",
+                "select": {
+                  "filter": null
+                }
               }
             ]
           }
@@ -971,6 +1362,114 @@
                 "role": "genre",
                 "select": {
                   "filter": null
+                }
+              },
+              {
+                "role": "album",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "AlbumId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-album-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "track",
+                "select": {
+                  "filter": {
+                    "relationship": {
+                      "name": "Tracks",
+                      "predicate": {
+                        "fieldComparison": {
+                          "field": "TrackId_opendd",
+                          "operator": "_eq_opendd",
+                          "value": {
+                            "sessionVariable": "x-mokeql-track-id"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "genre_albums",
+                "select": {
+                  "filter": {
+                    "relationship": {
+                      "name": "Tracks",
+                      "predicate": {
+                        "fieldComparison": {
+                          "field": "GenreId",
+                          "operator": "_eq_opendd",
+                          "value": {
+                            "sessionVariable": "x-mokeql-genre-id"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "not_artist",
+                "select": {
+                  "filter": {
+                    "not": {
+                      "fieldComparison": {
+                        "field": "ArtistId",
+                        "operator": "_eq_opendd",
+                        "value": {
+                          "sessionVariable": "x-mokeql-artist-id"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "not_genre",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "ArtistId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-artist-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "artist_albums",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "ArtistId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-artist-id"
+                      }
+                    }
+                  }
                 }
               }
             ]
@@ -1014,6 +1513,155 @@
                     }
                   }
                 }
+              },
+              {
+                "role": "album",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "AlbumId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-album-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "track",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "TrackId_opendd",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-track-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "genre_albums",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "GenreId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-genre-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "not_artist",
+                "select": {
+                  "filter": {
+                    "not": {
+                      "relationship": {
+                        "name": "Album",
+                        "predicate": {
+                          "fieldComparison": {
+                            "field": "ArtistId",
+                            "operator": "_eq_opendd",
+                            "value": {
+                              "sessionVariable": "x-mokeql-artist-id"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "not_genre",
+                "select": {
+                  "filter": {
+                    "not": {
+                      "fieldComparison": {
+                        "field": "GenreId",
+                        "operator": "_eq_opendd",
+                        "value": {
+                          "sessionVariable": "x-mokeql-genre-id"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "select": {
+                  "filter": {
+                    "and": [
+                      {
+                        "relationship": {
+                          "name": "Album",
+                          "predicate": {
+                            "fieldComparison": {
+                              "field": "ArtistId",
+                              "operator": "_eq_opendd",
+                              "value": {
+                                "sessionVariable": "x-mokeql-artist-id"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "fieldComparison": {
+                          "field": "GenreId",
+                          "operator": "_eq_opendd",
+                          "value": {
+                            "sessionVariable": "x-mokeql-genre-id"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "select": {
+                  "filter": {
+                    "or": [
+                      {
+                        "relationship": {
+                          "name": "Album",
+                          "predicate": {
+                            "fieldComparison": {
+                              "field": "ArtistId",
+                              "operator": "_eq_opendd",
+                              "value": {
+                                "sessionVariable": "x-mokeql-artist-id"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "fieldComparison": {
+                          "field": "GenreId",
+                          "operator": "_eq_opendd",
+                          "value": {
+                            "sessionVariable": "x-mokeql-genre-id"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "role": "artist_albums",
+                "select": {
+                  "filter": null
+                }
               }
             ]
           }
@@ -1032,6 +1680,80 @@
               },
               {
                 "role": "genre",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "album",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "track",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "genre_albums",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "GenreId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-genre-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "not_artist",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "not_genre",
+                "select": {
+                  "filter": {
+                    "not": {
+                      "fieldComparison": {
+                        "field": "GenreId",
+                        "operator": "_eq_opendd",
+                        "value": {
+                          "sessionVariable": "x-mokeql-genre-id"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "artist_and_genre",
+                "select": {
+                  "filter": {
+                    "fieldComparison": {
+                      "field": "GenreId",
+                      "operator": "_eq_opendd",
+                      "value": {
+                        "sessionVariable": "x-mokeql-genre-id"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "role": "artist_or_genre",
+                "select": {
+                  "filter": null
+                }
+              },
+              {
+                "role": "artist_albums",
                 "select": {
                   "filter": null
                 }

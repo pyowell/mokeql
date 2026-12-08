@@ -138,6 +138,14 @@ impl Running {
         self.wait_ready_of(name, &format!("http://localhost:{}/health", engine.port))
     }
 
+    /// The process id of the process called `name`.
+    pub fn pid(&self, name: &str) -> Option<u32> {
+        self.processes
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, child)| child.id())
+    }
+
     /// Kills the process called `name` and waits for it to exit.
     pub fn stop(&mut self, name: &str) {
         if let Some(index) = self.processes.iter().position(|(n, _)| n == name) {

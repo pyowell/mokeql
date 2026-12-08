@@ -21,6 +21,9 @@ pub struct Report {
     pub started_at: String,
     pub finished_at: String,
     pub profiles: Vec<ProfileReport>,
+    /// `run --open-loop` (and `bench --open-loop`): the sessions and the steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_loop: Option<crate::open_loop::OpenLoopReport>,
 }
 
 /// The settings every run of a report shares, with the requests in full, so
@@ -1054,5 +1057,72 @@ mod tests {
             (95.0, 90.0, 105.0)
         );
         assert_eq!((pair.p50_lower_runs, pair.p99_lower_runs), (2, 2));
+    }
+
+    /// A closed-loop report keeps the fields it had before the open loop
+    /// (#134): `open_loop` is written only by `run --open-loop`.
+    #[test]
+    fn a_closed_loop_report_has_the_same_fields_as_before() {
+        let w = workload_of(&["a"]);
+        let run = twin_run(&w, &[(100, 200)]);
+        let report = Report {
+            harness: "h".into(),
+            workload: WorkloadInfo::new(&w, "w.json"),
+            stamp: Stamp {
+                engine_commit: None,
+                engine_dirty: None,
+                upstream_commit: None,
+                upstream_origin_rev_id: None,
+            },
+            machine: Machine::detect(),
+            started_at: "s".into(),
+            finished_at: "f".into(),
+            profiles: vec![ProfileReport {
+                name: "p".into(),
+                variant: None,
+                concurrency: 1,
+                engine_cores: None,
+                engine_cpus: None,
+                others_cpus: None,
+                runs: vec![run],
+                spread_pct: None,
+                across_runs: None,
+            }],
+            open_loop: None,
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        let keys = |v: &serde_json::Value| -> Vec<String> {
+            let mut keys: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(
+            keys(&json),
+            [
+                "finished_at",
+                "harness",
+                "machine",
+                "profiles",
+                "stamp",
+                "started_at",
+                "workload"
+            ]
+        );
+        assert_eq!(
+            keys(&json["profiles"][0]["runs"][0]),
+            [
+                "elapsed_s",
+                "error_samples",
+                "errors",
+                "latency_us",
+                "per_request",
+                "requests",
+                "throughput_rps"
+            ]
+        );
+        assert_eq!(
+            keys(&json["workload"]),
+            ["endpoint", "file", "measure", "name", "requests", "warmup"]
+        );
     }
 }
