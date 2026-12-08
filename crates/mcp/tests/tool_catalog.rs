@@ -291,7 +291,9 @@ async fn aggregates_catalog_sizes() {
     insta::assert_json_snapshot!("aggregates_admin_aggregate_invoice", aggregate);
     let schema = &aggregate["inputSchema"];
     assert!(schema["properties"]["aggregates"].is_object(), "{schema}");
-    assert!(schema["properties"]["group_by"].is_object(), "{schema}");
+    // ndc-postgres does not group (no `query.aggregates.group_by`), so the
+    // tool offers no `group_by` (#99).
+    assert!(schema["properties"].get("group_by").is_none(), "{schema}");
 }
 
 /// Every `$ref` points at a `$defs` entry of the same tool; every tool is

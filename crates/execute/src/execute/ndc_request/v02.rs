@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: sends the groups' limit and offset to the connector (#99)
 use core::{convert::From, iter::IntoIterator};
 use std::collections::BTreeMap;
 
@@ -499,8 +500,8 @@ fn make_group_by(grouping: plan_types::Grouping) -> ndc_models_v02::Grouping {
     ndc_models_v02::Grouping {
         aggregates,
         dimensions,
-        limit: None,
-        offset: None,
+        limit: grouping.limit,
+        offset: grouping.offset,
         order_by: None,
         predicate: None,
     }

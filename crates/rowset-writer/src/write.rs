@@ -16,8 +16,8 @@ use crate::COMMAND_VALUE_COLUMN;
 use crate::error::WriteError;
 use crate::row::Row;
 use crate::shape::{
-    AggregateField, AggregateShape, Cardinality, CommandShape, FieldSource, OutputShape,
-    ResponseConfig, RootShape, ShapeField,
+    AggregateField, AggregateShape, Cardinality, CommandShape, FieldSource, GroupsShape,
+    OutputShape, ResponseConfig, RootShape, ShapeField,
 };
 
 /// What a write gives back besides the bytes.
@@ -48,6 +48,10 @@ pub fn write(
         }
         RootShape::Aggregates(shape) => {
             write_rowset_aggregates(out, rowset.aggregates.as_ref(), shape)?;
+            Ok(Written::default())
+        }
+        RootShape::Groups(shape) => {
+            write_groups(out, rowset.groups.as_deref(), shape)?;
             Ok(Written::default())
         }
         RootShape::Command {
@@ -385,6 +389,50 @@ fn write_aggregates<A: Row>(
         }
     }
     out.push(b'}');
+    Ok(())
+}
+
+/// A `RowSet`'s groups: an array of `{"<group key>":{…},"<aggregates>":{…}}`.
+/// Each group's dimension values are copied in the shape's order, and its
+/// aggregates are written through the shape's aggregate shape. A `RowSet`
+/// with no groups, or a group with fewer dimension values than the shape
+/// names, is an error.
+pub(crate) fn write_groups(
+    out: &mut Vec<u8>,
+    groups: Option<&[ndc_models::Group]>,
+    shape: &GroupsShape,
+) -> Result<(), WriteError> {
+    let groups = groups.ok_or_else(|| {
+        WriteError::bad(
+            "Unable to parse response from NDC, RowSet groups property was null when it was expected to be an array",
+        )
+    })?;
+    out.push(b'[');
+    for (index, group) in groups.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(&shape.head);
+        if shape.dimension_prefixes.is_empty() {
+            out.extend_from_slice(b"{}");
+        } else {
+            for (position, prefix) in shape.dimension_prefixes.iter().enumerate() {
+                out.extend_from_slice(prefix);
+                let value = group.dimensions.get(position).ok_or_else(|| {
+                    WriteError::bad(format!(
+                        "missing dimension: {}",
+                        shape.dimensions()[position]
+                    ))
+                })?;
+                write_value(out, value)?;
+            }
+            out.push(b'}');
+        }
+        out.extend_from_slice(&shape.middle);
+        write_aggregates(out, &group.aggregates, &shape.aggregates)?;
+        out.push(b'}');
+    }
+    out.push(b']');
     Ok(())
 }
 

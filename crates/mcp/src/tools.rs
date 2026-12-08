@@ -89,14 +89,18 @@ pub(crate) struct ModelTool {
 /// string or a number, the quotes, the colon and the comma.
 const FIELD_VALUE_BYTES: usize = 16;
 
+/// What one group of `aggregate_<model>`, or its one object of aggregates, is
+/// guessed to take: a group key and a few aggregates.
+const AGGREGATE_ROW_BYTES: usize = 128;
+
 impl CompiledTool {
-    /// About how many bytes one row of this tool's output takes (0 for the
-    /// tools whose calls are not served yet).
+    /// About how many bytes one row (or one group, or the one object of
+    /// aggregates) of this tool's output takes.
     pub(crate) fn row_bytes(&self) -> usize {
         match self {
             CompiledTool::Query(tool) | CompiledTool::GetByKey(tool, _) => tool.row_bytes,
             CompiledTool::Command(tool) => tool.row_bytes,
-            CompiledTool::Aggregate(_) => 0,
+            CompiledTool::Aggregate(_) => AGGREGATE_ROW_BYTES,
         }
     }
 }
@@ -429,6 +433,9 @@ pub(crate) struct UniqueKey {
 pub(crate) struct AggregateTool {
     pub model: Arc<ModelTool>,
     pub functions: Arc<AggregateTable>,
+    /// Whether the model's connector groups (`group_by`): a connector without
+    /// the capability gets no `group_by` argument.
+    pub group_by: bool,
 }
 
 #[derive(Debug, Default)]
@@ -687,6 +694,7 @@ fn build_model(
             CompiledTool::Aggregate(AggregateTool {
                 model: tool,
                 functions: Arc::new(functions),
+                group_by: supports_grouping(model),
             }),
             None,
         ));
@@ -910,6 +918,20 @@ fn arg_table(
             })
             .collect(),
     )
+}
+
+/// Whether the model's connector can group (NDC `query.aggregates.group_by`).
+/// The planner does not check it, so a `group_by` the catalog offered on a
+/// connector without it would fail at the connector.
+fn supports_grouping(model: &ModelView<'_>) -> bool {
+    model.model.model.source.as_ref().is_some_and(|source| {
+        source
+            .data_connector
+            .capabilities
+            .supports_aggregates
+            .as_ref()
+            .is_some_and(|aggregates| aggregates.supports_grouping.is_some())
+    })
 }
 
 /// The functions the model's AggregateExpression allows, per field the role sees.

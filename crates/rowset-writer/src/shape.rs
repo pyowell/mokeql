@@ -123,6 +123,61 @@ pub enum AggregateField {
     Object(AggregateShape),
 }
 
+/// The output of each group of a `RowSet`'s groups:
+/// `{"<group key>":{"<dimension>":…,…},"<aggregates>":{…}}`.
+///
+/// A connector gives each group's dimensions as an array, in the order of the
+/// query's dimensions, so the shape names them in that order.
+#[derive(Debug, Clone)]
+pub struct GroupsShape {
+    /// The dimensions' output keys, in the query's order.
+    dimensions: Vec<String>,
+    /// `{"<group key>":`.
+    pub(crate) head: Box<[u8]>,
+    /// `{"key":` for the first dimension, `,"key":` for the others.
+    pub(crate) dimension_prefixes: Box<[Box<[u8]>]>,
+    /// `,"<aggregates>":`.
+    pub(crate) middle: Box<[u8]>,
+    pub(crate) aggregates: AggregateShape,
+}
+
+impl GroupsShape {
+    /// Each group as an object with two keys: `group_key`, the object of the
+    /// group's `dimensions` (one key per dimension, in this order), and
+    /// `aggregates_key`, the group's aggregates through `aggregates`.
+    pub fn new(
+        group_key: &str,
+        dimensions: Vec<String>,
+        aggregates_key: &str,
+        aggregates: AggregateShape,
+    ) -> Self {
+        let head = key_prefix(0, group_key);
+        let middle = key_prefix(1, aggregates_key);
+        let dimension_prefixes = dimensions
+            .iter()
+            .enumerate()
+            .map(|(index, key)| key_prefix(index, key))
+            .collect();
+        Self {
+            dimensions,
+            head,
+            dimension_prefixes,
+            middle,
+            aggregates,
+        }
+    }
+
+    /// The dimensions' output keys, in the order a group gives their values.
+    pub fn dimensions(&self) -> &[String] {
+        &self.dimensions
+    }
+
+    /// The shape of each group's aggregates.
+    pub fn aggregates(&self) -> &AggregateShape {
+        &self.aggregates
+    }
+}
+
 /// How a command's value is written.
 #[derive(Debug, Clone)]
 pub struct CommandShape {
@@ -154,6 +209,9 @@ pub enum RootShape {
     },
     /// The `RowSet`'s aggregates.
     Aggregates(AggregateShape),
+    /// The `RowSet`'s groups (a `group_by` query): an array with one object
+    /// per group.
+    Groups(GroupsShape),
     /// A command's value, from the one row of the `RowSet`. With a response
     /// config, its forwarded headers come back in [`crate::Written`]. The
     /// config also applies to relationships to commands below it, as today.

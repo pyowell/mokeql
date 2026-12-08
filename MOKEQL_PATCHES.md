@@ -29,6 +29,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/compatibility/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand; the schema description names the MokeQL engine, from mokeql-brand |
 | `crates/compatibility/src/config.rs` | schema descriptions name the MokeQL engine |
+| `crates/custom-connector/src/query.rs` | groups rows with equal dimensions even when they are not adjacent, as NDC groups are distinct (#99) |
 | `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015) |
 | `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route |
 | `crates/engine/src/cors.rs` | exposes Server-Timing to cross-origin clients |
@@ -42,6 +43,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2) |
 | `crates/execute/src/execute.rs` | query results are raw rows (rowset_writer::RawResponse) with the connector body kept, not typed RowSets (ADR 0014 step 2) |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
+| `crates/execute/src/execute/ndc_request/v02.rs` | sends the groups' limit and offset to the connector (#99) |
 | `crates/execute/src/execute/remote_joins.rs` | sibling remote join nodes fetch their right-hand sides concurrently, then merge in order; joins on raw rows (rowset_writer::RawResponse), the right-hand rows handed to the writer as a side table (ADR 0014 step 2) |
 | `crates/execute/src/execute/remote_joins/collect.rs` | collects join arguments from raw rows, parsing the join columns on demand, and notes null rows on the way to a join (ADR 0014 step 2) |
 | `crates/execute/src/execute/remote_joins/join.rs` | records the right-hand rows in the left-hand response's side table for the writer instead of writing them into the left-hand rows; only a command's value still gets them written in (ADR 0014 step 2) |

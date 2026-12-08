@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: groups rows with equal dimensions even when they are not adjacent, as NDC groups are distinct (#99)
 pub mod relational;
 
 use std::{
@@ -7,7 +8,6 @@ use std::{
 
 use axum::{Json, http::StatusCode};
 use indexmap::IndexMap;
-use itertools::Itertools;
 use ndc_models;
 use regex::Regex;
 
@@ -297,15 +297,22 @@ fn eval_groups(
     grouping: &ndc_models::Grouping,
     paginated: &[Row],
 ) -> Result<Vec<ndc_models::Group>> {
-    let chunks: Vec<Chunk> = paginated
-        .iter()
-        .chunk_by(|row| eval_dimensions(row, &grouping.dimensions).expect("cannot eval dimensions"))
-        .into_iter()
-        .map(|(dimensions, rows)| Chunk {
-            dimensions,
-            rows: rows.cloned().collect(),
-        })
-        .collect();
+    // One chunk per distinct dimension tuple, in first-seen order: rows with
+    // the same dimensions need not be adjacent.
+    let mut chunks: Vec<Chunk> = vec![];
+    for row in paginated {
+        let dimensions = eval_dimensions(row, &grouping.dimensions)?;
+        match chunks
+            .iter_mut()
+            .find(|chunk| chunk.dimensions == dimensions)
+        {
+            Some(chunk) => chunk.rows.push(row.clone()),
+            None => chunks.push(Chunk {
+                dimensions,
+                rows: vec![row.clone()],
+            }),
+        }
+    }
 
     let sorted = group_sort(chunks, grouping.order_by.as_ref())?;
 

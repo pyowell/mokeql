@@ -81,6 +81,7 @@ pub fn write(
             (value, None)
         }
         RootShape::Aggregates(shape) => (process_aggregate_requested_fields(rowset, shape)?, None),
+        RootShape::Groups(_) => return Err(bad("groups are not on today's path")),
         RootShape::Command {
             command,
             response_config,

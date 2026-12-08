@@ -56,7 +56,9 @@ pub fn write_tape(
             let rows = member(rowset, "rows");
             write_rows(out, rows, shape, *cardinality)
         }
-        RootShape::Aggregates(_) | RootShape::Command { .. } => Err(unsupported("this root")),
+        RootShape::Aggregates(_) | RootShape::Groups(_) | RootShape::Command { .. } => {
+            Err(unsupported("this root"))
+        }
     }
 }
 

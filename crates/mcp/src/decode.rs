@@ -94,10 +94,7 @@ impl CompiledTool {
             CompiledTool::Query(tool) => decode_model(tool, None, arguments),
             CompiledTool::GetByKey(tool, key) => decode_model(tool, Some(*key), arguments),
             CompiledTool::Command(tool) => command::decode(tool, arguments),
-            // Aggregates (#99) decode with their own ticket.
-            CompiledTool::Aggregate(_) => {
-                Err(ToolError::new("calls of this tool are not served yet"))
-            }
+            CompiledTool::Aggregate(tool) => aggregate::decode(tool, arguments),
         }
     }
 }
@@ -127,9 +124,9 @@ impl<'de> DeserializeSeed<'de> for ArgumentsSeed<'_> {
             CompiledTool::Command(tool) => command::CommandToolArgs(tool)
                 .deserialize(deserializer)
                 .map(|call| tool.call(call)),
-            CompiledTool::Aggregate(_) => {
-                de::IgnoredAny::deserialize(deserializer).map(|_| self.0.decode(b"{}"))
-            }
+            CompiledTool::Aggregate(tool) => aggregate::AggregateArgs(tool)
+                .deserialize(deserializer)
+                .map(|call| call.finish(tool)),
         }
     }
 }
@@ -1286,6 +1283,9 @@ impl<'de> Visitor<'de> for ArgsSeed<'_> {
 
 #[path = "decode_command.rs"]
 mod command;
+
+#[path = "decode_aggregate.rs"]
+mod aggregate;
 
 #[cfg(test)]
 #[path = "decode_tests.rs"]
