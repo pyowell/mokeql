@@ -77,6 +77,24 @@ pub(crate) struct ModelTool {
     pub default_rows: Arc<RootShape>,
     /// The output of `get_<model>_by_<key>` when the call names no `fields` and no `include`.
     pub default_row: Arc<RootShape>,
+    /// About how many bytes one row of the default output takes, for sizing a
+    /// call's reply buffer before the rows are written.
+    pub row_bytes: usize,
+}
+
+/// What a row's value is guessed to take per field, besides its key: a short
+/// string or a number, the quotes, the colon and the comma.
+const FIELD_VALUE_BYTES: usize = 16;
+
+impl CompiledTool {
+    /// About how many bytes one row of this tool's output takes (0 for the
+    /// tools whose calls are not served yet).
+    pub(crate) fn row_bytes(&self) -> usize {
+        match self {
+            CompiledTool::Query(tool) | CompiledTool::GetByKey(tool, _) => tool.row_bytes,
+            CompiledTool::Aggregate(_) | CompiledTool::Command(_) => 0,
+        }
+    }
 }
 
 /// A model's tables: what a tool reads of it, and what an include of it reads.
@@ -831,6 +849,12 @@ fn model_tool(
     }
 
     let shape = fields_shape(&own.fields);
+    let row_bytes = 2 + own
+        .fields
+        .0
+        .keys()
+        .map(|name| name.as_str().len() + FIELD_VALUE_BYTES)
+        .sum::<usize>();
     ModelTool {
         tables: own.clone(),
         relationship_filters,
@@ -846,6 +870,7 @@ fn model_tool(
             shape,
             cardinality: Cardinality::One,
         }),
+        row_bytes,
     }
 }
 

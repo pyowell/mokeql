@@ -14,31 +14,41 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::json;
 use serde_json::value::RawValue;
 
+use crate::call::{self, CallBody};
 use crate::catalog::{Catalog, Prebuilt, RoleCatalog};
+use crate::decode::{DecodedCall, ToolError};
 use crate::jsonrpc::{
     Envelope, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
     PARSE_ERROR, PROTOCOL_VERSION, Params, RpcError, SUPPORTED_VERSIONS,
     UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_object, is_valid_id, result_head,
 };
+use crate::tools::CompiledTool;
+
+/// The MCP headers' names, lowercase as `HeaderMap` holds them.
+pub(crate) const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
+pub(crate) const MCP_METHOD: &str = "mcp-method";
+pub(crate) const MCP_NAME: &str = "mcp-name";
 
 /// The MCP headers of a request, each its first value, found in one pass over
 /// the header map: cheaper than a hashed lookup per name, which a request
 /// with `Mcp-Name` (`tools/call`, `resources/read`) would pay three times.
 #[derive(Default)]
-struct McpHeaders<'h> {
+pub(crate) struct McpHeaders<'h> {
     version: Option<&'h HeaderValue>,
     method: Option<&'h HeaderValue>,
     name: Option<&'h HeaderValue>,
 }
 
 impl<'h> McpHeaders<'h> {
+    #[allow(clippy::inline_always)] // the `tools/list` instruction count
+    #[inline(always)]
     fn find(headers: &'h HeaderMap) -> Self {
         let mut found = Self::default();
         for (name, value) in headers {
             let slot = match name.as_str() {
-                "mcp-protocol-version" => &mut found.version,
-                "mcp-method" => &mut found.method,
-                "mcp-name" => &mut found.name,
+                MCP_PROTOCOL_VERSION => &mut found.version,
+                MCP_METHOD => &mut found.method,
+                MCP_NAME => &mut found.name,
                 _ => continue,
             };
             slot.get_or_insert(value);
@@ -62,9 +72,8 @@ pub struct EngineContext<'a> {
 
 /// Answers one POST to `/mcp` for an already resolved session. Never fails: every
 /// error is a response, with `Content-Type` and an exact `Content-Length`.
-// Async and taking the body by value as ADR 0016 fixes the interface: `tools/call`
-// (#98) awaits planning and execution here.
-#[allow(clippy::unused_async, clippy::needless_pass_by_value)]
+// Taking the body by value as ADR 0016 fixes the interface.
+#[allow(clippy::needless_pass_by_value)]
 pub async fn handle(
     catalog: &Catalog,
     engine: EngineContext<'_>,
@@ -72,31 +81,96 @@ pub async fn handle(
     headers: &HeaderMap,
     body: Bytes,
 ) -> Response {
-    match read_request(headers, &body) {
+    let catalog = catalog.role(&session.role);
+    let mcp_headers = McpHeaders::find(headers);
+    if mcp_headers
+        .method
+        .is_some_and(|method| method.as_bytes() == b"tools/call")
+    {
+        // Boxed, so that `handle`'s own future stays as small as a list method
+        // needs: the call's plan and execution live on the heap.
+        return Box::pin(call_response(
+            catalog,
+            engine,
+            session,
+            headers,
+            &mcp_headers,
+            &body,
+        ))
+        .await;
+    }
+    match read_request(&mcp_headers, &body, envelope) {
         Err(rejection) => error_response(rejection.status, rejection.id, &rejection.error),
-        Ok(Incoming::Notification) => {
-            // `notifications/cancelled` and any other notification: accepted, no body.
-            let mut response = Response::new(Body::empty());
-            *response.status_mut() = StatusCode::ACCEPTED;
-            response
+        Ok(None) => notification_response(),
+        Ok(Some((request, _))) => match dispatch(catalog, engine, session, &request) {
+            Reply::Result(prebuilt) => prebuilt_response(request.id, prebuilt),
+            Reply::Error(error) => reply_error(request.id, &error),
+        },
+    }
+}
+
+/// `tools/call`: the body read and its arguments decoded under the `decode`
+/// span, then the call planned, executed and written (`call.rs`).
+async fn call_response(
+    catalog: &RoleCatalog,
+    engine: EngineContext<'_>,
+    session: &Session,
+    headers: &HeaderMap,
+    mcp_headers: &McpHeaders<'_>,
+    body: &[u8],
+) -> Response {
+    // The whole body is the call's decode: its own span, under `mcp`.
+    let read = tracing_util::global_tracer()
+        .in_span(
+            "decode",
+            "Decode the tool call",
+            tracing_util::SpanVisibility::User,
+            || tracing_util::Successful::new(read_call(catalog, mcp_headers, body)),
+        )
+        .into_inner();
+    match read {
+        Err(rejection) => error_response(rejection.status, rejection.id, &rejection.error),
+        Ok(None) => notification_response(),
+        Ok(Some((request, None))) => {
+            reply_error(request.id, &RpcError::new(INVALID_PARAMS, "Unknown tool"))
         }
-        Ok(Incoming::Request(request)) => {
-            match dispatch(catalog.role(&session.role), engine, session, &request) {
-                Reply::Result(prebuilt) => prebuilt_response(request.id, prebuilt),
-                Reply::Error(error) => {
-                    // The one JSON-RPC error whose HTTP status 2026-07-28 pins; the
-                    // others from dispatch (unknown tool or resource, a cursor) are
-                    // answered with `200`.
-                    let status = if error.code == METHOD_NOT_FOUND {
-                        StatusCode::NOT_FOUND
-                    } else {
-                        StatusCode::OK
-                    };
-                    error_response(status, Some(request.id), &error)
+        Ok(Some((request, Some((tool, call))))) => {
+            let reply = match *call {
+                Err(error) => call::error_result(request.id, error.message()),
+                Ok(call) => {
+                    call::call_tool(
+                        engine,
+                        session,
+                        headers,
+                        request.id,
+                        &call,
+                        tool.row_bytes(),
+                    )
+                    .await
                 }
-            }
+            };
+            json_response(StatusCode::OK, reply, None)
         }
     }
+}
+
+/// `notifications/cancelled` and any other notification: accepted, no body.
+fn notification_response() -> Response {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = StatusCode::ACCEPTED;
+    response
+}
+
+/// A JSON-RPC error from dispatch. The one whose HTTP status 2026-07-28 pins is
+/// `METHOD_NOT_FOUND`; the others (unknown tool or resource, a cursor) are
+/// answered with `200`.
+fn reply_error(id: &RawValue, error: &RpcError) -> Response {
+    let status = if error.code == METHOD_NOT_FOUND {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::OK
+    };
+    error_response(status, Some(id), error)
 }
 
 /// The converter given to `WithMiddlewareErrorConverter` for the auth layers on
@@ -116,11 +190,6 @@ pub(crate) struct Request<'a> {
     pub id: &'a RawValue,
     pub method: Cow<'a, str>,
     pub params: Params<'a>,
-}
-
-enum Incoming<'a> {
-    Request(Request<'a>),
-    Notification,
 }
 
 /// A request refused before dispatch.
@@ -148,14 +217,148 @@ impl<'a> Rejection<'a> {
     }
 }
 
+/// A listed tool and its decoded arguments (or why they were refused).
+type ToolCall<'a> = (&'a CompiledTool, Box<Result<DecodedCall, ToolError>>);
+
+/// Steps 4 to 6 for `tools/call`, with the call decoded: in one pass over the
+/// body with the seed of the tool `Mcp-Name` names, or, when that pass fails or
+/// names no listed tool, through the generic path and then the tool named in
+/// the body (whose name the checks made equal to `Mcp-Name`). `None` for a
+/// notification; a request with no tool names no listed tool.
+#[allow(clippy::type_complexity)]
+fn read_call<'a>(
+    catalog: &'a RoleCatalog,
+    mcp_headers: &McpHeaders<'a>,
+    body: &'a [u8],
+) -> Result<Option<(Request<'a>, Option<ToolCall<'a>>)>, Rejection<'a>> {
+    if let Some(tool) = mcp_headers
+        .name
+        .and_then(mcp_name)
+        .and_then(|name| catalog.tools.get(&*name))
+        && let Some(call_body) = call::decode_body(body, tool)
+    {
+        let read = read_request(mcp_headers, body, |_| Ok(call_body))?;
+        return Ok(read.map(|(request, call)| (request, call.map(|call| (tool, call)))));
+    }
+    let Some((request, raw_params)) = read_request(mcp_headers, body, envelope)? else {
+        return Ok(None);
+    };
+    let call = request
+        .params
+        .name
+        .as_deref()
+        .and_then(|name| catalog.tools.get(name))
+        .map(|tool| {
+            let arguments = raw_params
+                .and_then(|params| serde_json::from_str::<Arguments>(params.get()).ok())
+                .and_then(|params| params.arguments)
+                .map_or(&b"{}"[..], |arguments| arguments.get().as_bytes());
+            (tool, Box::new(tool.decode(arguments)))
+        });
+    Ok(Some((request, call)))
+}
+
+/// `params.arguments` of a tool call the one pass did not decode.
+#[derive(serde::Deserialize)]
+struct Arguments<'a> {
+    #[serde(default, borrow)]
+    arguments: Option<&'a RawValue>,
+}
+
+/// A body read for steps 5 and 6: the generic envelope, or a tool call's one
+/// pass. Each is its own copy of `read_request`, so a list method pays nothing
+/// for the tool call's decoded arguments.
+trait ReadBody<'a> {
+    /// What the body gives besides `Params`.
+    type Extra;
+    fn jsonrpc(&self) -> Option<&str>;
+    fn id(&self) -> Option<&'a RawValue>;
+    fn take_method(&mut self) -> Option<Cow<'a, str>>;
+    fn params(self, id: &'a RawValue) -> Result<(Params<'a>, Self::Extra), Rejection<'a>>;
+}
+
+/// The generic envelope: its `params` are read after the method checks, and
+/// kept raw beside them. Inlined, like the two below, so that a list method's
+/// read compiles to one function, as it did before tool calls (the
+/// instruction-count gate's `tools/list`).
+#[allow(clippy::inline_always)] // the `tools/list` instruction count
+#[inline(always)]
+fn envelope(body: &[u8]) -> Result<Envelope<'_>, Rejection<'_>> {
+    serde_json::from_slice(body).map_err(|error| {
+        if error.is_data() {
+            Rejection::bad_request(None, INVALID_REQUEST, "Invalid JSON-RPC request")
+        } else {
+            Rejection::bad_request(None, PARSE_ERROR, "Parse error")
+        }
+    })
+}
+
+impl<'a> ReadBody<'a> for Envelope<'a> {
+    type Extra = Option<&'a RawValue>;
+    fn jsonrpc(&self) -> Option<&str> {
+        self.jsonrpc.as_deref()
+    }
+    fn id(&self) -> Option<&'a RawValue> {
+        self.id
+    }
+    fn take_method(&mut self) -> Option<Cow<'a, str>> {
+        self.method.take()
+    }
+    #[allow(clippy::inline_always)] // the `tools/list` instruction count
+    #[inline(always)]
+    fn params(self, id: &'a RawValue) -> Result<(Params<'a>, Self::Extra), Rejection<'a>> {
+        match self.params {
+            None => Ok((Params::default(), None)),
+            Some(params) if is_object(params) => serde_json::from_str(params.get())
+                .map(|parsed| (parsed, Some(params)))
+                .map_err(|_| Rejection::bad_request(Some(id), INVALID_PARAMS, "Invalid params")),
+            Some(_) => Err(Rejection::bad_request(
+                Some(id),
+                INVALID_PARAMS,
+                "params must be an object",
+            )),
+        }
+    }
+}
+
+impl<'a> ReadBody<'a> for CallBody<'a> {
+    type Extra = Option<Box<Result<DecodedCall, ToolError>>>;
+    fn jsonrpc(&self) -> Option<&str> {
+        self.jsonrpc.as_deref()
+    }
+    fn id(&self) -> Option<&'a RawValue> {
+        self.id
+    }
+    fn take_method(&mut self) -> Option<Cow<'a, str>> {
+        self.method.take()
+    }
+    fn params(self, _id: &'a RawValue) -> Result<(Params<'a>, Self::Extra), Rejection<'a>> {
+        Ok(match self.params {
+            None => (Params::default(), None),
+            Some(params) => (
+                Params {
+                    meta: params.meta,
+                    cursor: params.cursor,
+                    name: params.name,
+                    uri: params.uri,
+                },
+                Some(Box::new(params.call)),
+            ),
+        })
+    }
+}
+
 /// Steps 4 to 6: the MCP headers, then the body, then `_meta`. Only borrowed `&str`
 /// and `&RawValue` are read; nothing allocates except on the error paths (and a
-/// string with escapes, or a base64 `Mcp-Name`).
-fn read_request<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<Incoming<'a>, Rejection<'a>> {
+/// string with escapes, or a base64 `Mcp-Name`). `None` for a notification.
+fn read_request<'a, B: ReadBody<'a>>(
+    mcp_headers: &McpHeaders<'a>,
+    body: &'a [u8],
+    read: impl FnOnce(&'a [u8]) -> Result<B, Rejection<'a>>,
+) -> Result<Option<(Request<'a>, B::Extra)>, Rejection<'a>> {
     // Step 4: the headers every POST must carry, and the version.
     // A client of 2025-11-25 or older sends neither header, so these errors name the
     // supported versions, as 2026-07-28 asks of an answer to its `initialize`.
-    let mcp_headers = McpHeaders::find(headers);
     let Some(version) = mcp_headers.version.and_then(|value| value.to_str().ok()) else {
         return Err(Rejection::missing_header(
             "Missing or malformed MCP-Protocol-Version header",
@@ -183,14 +386,8 @@ fn read_request<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<Incoming<'a>,
             "Batches are not supported",
         ));
     }
-    let envelope: Envelope<'a> = serde_json::from_slice(body).map_err(|error| {
-        if error.is_data() {
-            Rejection::bad_request(None, INVALID_REQUEST, "Invalid JSON-RPC request")
-        } else {
-            Rejection::bad_request(None, PARSE_ERROR, "Parse error")
-        }
-    })?;
-    let id = match envelope.id {
+    let mut read = read(body)?;
+    let id = match read.id() {
         Some(id) if !is_valid_id(id) => {
             return Err(Rejection::bad_request(
                 None,
@@ -200,14 +397,14 @@ fn read_request<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<Incoming<'a>,
         }
         id => id,
     };
-    if envelope.jsonrpc.as_deref() != Some("2.0") {
+    if read.jsonrpc() != Some("2.0") {
         return Err(Rejection::bad_request(
             id,
             INVALID_REQUEST,
             "jsonrpc must be \"2.0\"",
         ));
     }
-    let Some(method) = envelope.method else {
+    let Some(method) = read.take_method() else {
         return Err(Rejection::bad_request(
             id,
             INVALID_REQUEST,
@@ -224,21 +421,10 @@ fn read_request<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<Incoming<'a>,
 
     // Step 6: a notification is accepted as it is.
     let Some(id) = id else {
-        return Ok(Incoming::Notification);
+        return Ok(None);
     };
 
-    let params: Params<'a> = match envelope.params {
-        None => Params::default(),
-        Some(params) if is_object(params) => serde_json::from_str(params.get())
-            .map_err(|_| Rejection::bad_request(Some(id), INVALID_PARAMS, "Invalid params"))?,
-        Some(_) => {
-            return Err(Rejection::bad_request(
-                Some(id),
-                INVALID_PARAMS,
-                "params must be an object",
-            ));
-        }
-    };
+    let (params, extra) = read.params(id)?;
     let Some(meta) = &params.meta else {
         return Err(Rejection::bad_request(
             Some(id),
@@ -298,11 +484,12 @@ fn read_request<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<Incoming<'a>,
         }
     }
 
-    Ok(Incoming::Request(Request { id, method, params }))
+    Ok(Some((Request { id, method, params }, extra)))
 }
 
 /// Step 7: the answer from the role's catalog. Only JSON-RPC: the HTTP adapter
-/// (and, from phase 4, stdio) turns it into a response.
+/// (and, from phase 4, stdio) turns it into a response. `tools/call` never gets
+/// here: `call_response` answers it.
 pub(crate) fn dispatch<'c>(
     catalog: &'c RoleCatalog,
     _engine: EngineContext<'_>,
@@ -322,14 +509,6 @@ pub(crate) fn dispatch<'c>(
         "tools/list" => list(&catalog.tools_list),
         "resources/list" => list(&catalog.resources_list),
         "resources/templates/list" => list(&catalog.resource_templates),
-        // Listed tools are decoded and called from #97 and #98.
-        "tools/call" => Reply::Error(RpcError::new(
-            INVALID_PARAMS,
-            match request.params.name.as_deref() {
-                Some(name) if catalog.tools.contains_key(name) => "Tool calls are not served yet",
-                _ => "Unknown tool",
-            },
-        )),
         // A model the role cannot see has no card, so it is not found either.
         "resources/read" => match request
             .params

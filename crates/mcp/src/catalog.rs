@@ -57,6 +57,11 @@ pub enum Warning {
     /// A description in a context resource longer than
     /// `max_description_chars`, cut there.
     ResourceDescriptionCut { resource: String, what: String },
+    /// A data connector link whose `argumentPresets` forward `Authorization`:
+    /// a tool call never forwards it (forwarding the client's token to a
+    /// connector is token passthrough), so the connector gets it from
+    /// `/graphql` and not from `/mcp`.
+    AuthorizationNotForwarded { data_connector: String },
 }
 
 impl fmt::Display for Warning {
@@ -94,6 +99,11 @@ impl fmt::Display for Warning {
                     "resource {resource}: the {what} is cut to the maximum length"
                 )
             }
+            Warning::AuthorizationNotForwarded { data_connector } => write!(
+                f,
+                "data connector {data_connector}: its argumentPresets forward Authorization, \
+                 which tool calls on /mcp never forward"
+            ),
         }
     }
 }
@@ -120,7 +130,9 @@ impl Warning {
                 role: role.clone(),
                 resource,
             },
-            Warning::DescriptionCut { .. } | Warning::ResourceDescriptionCut { .. } => self,
+            Warning::DescriptionCut { .. }
+            | Warning::ResourceDescriptionCut { .. }
+            | Warning::AuthorizationNotForwarded { .. } => self,
         }
     }
 }
@@ -132,6 +144,7 @@ impl Catalog {
         settings: &McpSettings,
     ) -> (Catalog, Vec<Warning>) {
         let mut warnings = BTreeSet::new();
+        authorization_presets(metadata, &mut warnings);
         let mut cache = ModelCache::new();
         let mut cards = CardCache::new();
         let roles = metadata
@@ -196,6 +209,35 @@ impl Catalog {
             .get(tool)
             .map(|tool| tool.decode(arguments))
     }
+}
+
+/// Warns about each data connector link whose `argumentPresets` forward
+/// `Authorization`, as a model or command reading through it sees them.
+fn authorization_presets(metadata: &metadata_resolve::Metadata, warnings: &mut BTreeSet<Warning>) {
+    let forwards_authorization = |presets: &BTreeMap<_, metadata_resolve::ArgumentPresetValue>| {
+        presets.values().any(|preset| {
+            preset
+                .http_headers
+                .forward
+                .iter()
+                .any(|name| name.0 == http::header::AUTHORIZATION)
+        })
+    };
+    let models = metadata.models.values().filter_map(|model| {
+        let source = model.model.source.as_deref()?;
+        forwards_authorization(&source.data_connector_link_argument_presets)
+            .then(|| source.data_connector.name.to_string())
+    });
+    let commands = metadata.commands.values().filter_map(|command| {
+        let source = command.command.source.as_deref()?;
+        forwards_authorization(&source.data_connector_link_argument_presets)
+            .then(|| source.data_connector.name.to_string())
+    });
+    warnings.extend(
+        models
+            .chain(commands)
+            .map(|data_connector| Warning::AuthorizationNotForwarded { data_connector }),
+    );
 }
 
 /// Whether a catalog is for a role of the metadata, with its context

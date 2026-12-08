@@ -41,15 +41,20 @@ harness = false
 
 [dependencies]
 engine-types = { path = "../engine-types" }
+execute = { path = "../execute" }
 hasura-authn-core = { path = "../auth/hasura-authn-core" }
 metadata-resolve = { path = "../metadata-resolve" }
 mokeql-brand = { path = "../mokeql-brand" }
 open-dds = { path = "../open-dds" }
+plan = { path = "../plan" }
+plan-types = { path = "../plan-types" }
 rowset-writer = { path = "../rowset-writer" }
+tracing-util = { path = "../utils/tracing-util" }
 
 axum = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
+futures-util = { workspace = true }
 http = { workspace = true }
 # A prebuilt reply is sent as chunks, so its body is never copied.
 http-body = "1"
@@ -67,8 +72,6 @@ sha2 = { workspace = true }
 # tests link the one library both see.
 engine = { path = "../engine" }
 synthetic-supergraph = { path = "../utils/synthetic-supergraph" }
-# The invariant test plans every decoded call (planning does no I/O).
-plan = { path = "../plan" }
 
 criterion = { workspace = true }
 http-body-util = { workspace = true }

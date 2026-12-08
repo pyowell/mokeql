@@ -34,11 +34,14 @@
 //! 6. A notification (no id): `202`, no body.
 //! 7. Dispatch: the prebuilt bytes; a `cursor` is `-32602`; an unknown method,
 //!    `initialize`, `ping` and `subscriptions/listen` included, is `404` with
-//!    `-32601`. `resources/read` of a URI the role
-//!    has no resource for is `-32602`; `tools/call` answers `-32602` until calls
-//!    (#98) exist.
+//!    `-32601`. `resources/read` of a URI the role has no resource for is `-32602`.
+//!    `tools/call` of a listed tool is decoded in the one pass of step 5 (span
+//!    `decode`), planned (`plan`), executed (`execute`) and written straight from the
+//!    connector's rows (`write`), `call.rs`; any refusal from its decode on is an
+//!    `isError` result at `200`. An unknown tool is `-32602`.
 //! 8. `200`, `application/json`, an exact `Content-Length`.
 
+mod call;
 mod cards;
 mod catalog;
 mod decode;

@@ -113,9 +113,10 @@ const SMOKE_WORKLOAD: &str = "crates/latency-harness/workloads/smoke.json";
 /// with no services (2026-12-05): these, and only these, failed with
 /// "connection refused".
 const NEEDS_SERVICES: &[&str] = &[
-    // crates/engine/tests/{execution,explain,plugins,relationship}.rs call
-    // connectors and plugins over HTTP.
-    "package(engine) & (binary(=execution) | binary(=explain) | binary(=plugins) | binary(=relationship))",
+    // crates/engine/tests/{execution,explain,plugins,relationship,mcp_tools_call}.rs
+    // call connectors and plugins over HTTP.
+    "package(engine) & (binary(=execution) | binary(=explain) | binary(=plugins) | binary(=relationship) \
+     | binary(=mcp_tools_call))",
     // A connection_init with headers is checked by the auth webhook at
     // 127.0.0.1:3060 (tests/static/auth_config_v3.json).
     "package(graphql-ws) & (test(=test_graphql_ws_connection_init_client_headers) \

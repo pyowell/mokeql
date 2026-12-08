@@ -546,7 +546,7 @@ async fn a_cursor_is_invalid_params() {
 }
 
 #[tokio::test]
-async fn tools_call_names_nothing_yet_and_resources_read_only_known_uris() {
+async fn an_unknown_tool_is_invalid_params_and_resources_read_only_known_uris() {
     let mut call_headers = headers("tools/call");
     call_headers.push(("mcp-name", "query_albums".to_owned()));
     let call = json!({
@@ -590,6 +590,146 @@ async fn tools_call_names_nothing_yet_and_resources_read_only_known_uris() {
     });
     let reply = post(&read_headers, read.to_string()).await;
     assert_eq!(reply.assert_error(StatusCode::OK, -32602), 3);
+}
+
+// 200 with `isError`: a listed tool's call refused after the protocol checks.
+
+impl Reply {
+    /// Asserts a `CallToolResult` with `isError: true` and one text block under
+    /// `200`, and returns the text.
+    fn assert_tool_error(&self, id: &Value) -> String {
+        let body = self.json();
+        assert_eq!(self.status, StatusCode::OK, "{body}");
+        assert_eq!(body["jsonrpc"], "2.0", "{body}");
+        assert_eq!(&body["id"], id, "{body}");
+        assert!(body.get("error").is_none(), "{body}");
+        let result = &body["result"];
+        assert_eq!(result["resultType"], "complete", "{result}");
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(result.get("structuredContent").is_none(), "{result}");
+        let content = result["content"].as_array().expect("content");
+        assert_eq!(content.len(), 1, "{result}");
+        assert_eq!(content[0]["type"], "text", "{result}");
+        self.assert_json_headers();
+        content[0]["text"]
+            .as_str()
+            .expect("a text block")
+            .to_owned()
+    }
+}
+
+/// A `tools/call` of `tool` with `arguments` (left out when `None`).
+async fn call_tool(role: &str, tool: &str, arguments: Option<Value>) -> Reply {
+    let mut call_headers = headers("tools/call");
+    call_headers.push(("mcp-name", tool.to_owned()));
+    let mut params = json!({ "_meta": meta(), "name": tool });
+    if let Some(arguments) = arguments {
+        params["arguments"] = arguments;
+    }
+    let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params });
+    send(&fixture().catalog, role, &call_headers, call.to_string()).await
+}
+
+#[tokio::test]
+async fn a_call_whose_plan_fails_on_permissions_is_an_error_result() {
+    // The planner reads the role from the session's variables, which these
+    // sessions do not carry: every model is refused, as for a role without
+    // select permission. The arguments themselves are fine.
+    let reply = call_tool(
+        "admin",
+        "query_album",
+        Some(json!({ "fields": ["AlbumId", "Title"], "limit": 5 })),
+    )
+    .await;
+    let text = reply.assert_tool_error(&json!(7));
+    assert!(text.contains("no permission"), "{text}");
+
+    // `user_1` sees `Album` too; its call is refused the same way.
+    let reply = call_tool(
+        "user_1",
+        "get_album_by_album_id",
+        Some(json!({ "album_id": 1 })),
+    )
+    .await;
+    let text = reply.assert_tool_error(&json!(7));
+    assert!(text.contains("no permission"), "{text}");
+}
+
+#[tokio::test]
+async fn a_call_with_refused_arguments_is_an_error_result() {
+    // Over the maximum limit: the guardrail's message names the maximum.
+    let reply = call_tool("admin", "query_album", Some(json!({ "limit": 1_000_000 }))).await;
+    let text = reply.assert_tool_error(&json!(7));
+    assert!(text.contains("over the maximum of 1000"), "{text}");
+
+    // An unknown argument: the message names the allowed ones.
+    let reply = call_tool("admin", "query_album", Some(json!({ "bogus": 1 }))).await;
+    let text = reply.assert_tool_error(&json!(7));
+    assert!(text.contains("unknown argument `bogus`"), "{text}");
+    assert!(text.contains(r#""limit""#), "{text}");
+
+    // No arguments at all are an empty object: the key is then missing.
+    let reply = call_tool("admin", "get_album_by_album_id", None).await;
+    let text = reply.assert_tool_error(&json!(7));
+    assert!(text.contains("`album_id` is required"), "{text}");
+}
+
+#[tokio::test]
+async fn a_tool_call_is_checked_like_any_request() {
+    // The one pass over a call's body takes the generic path's errors: a
+    // missing `_meta`, a body method other than the header's, a missing
+    // `jsonrpc`, broken JSON.
+    let mut call_headers = headers("tools/call");
+    call_headers.push(("mcp-name", "query_album".to_owned()));
+    let arguments = json!({ "limit": 5 });
+    for (body, status, code) in [
+        (
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "query_album", "arguments": arguments } })
+            .to_string(),
+            StatusCode::BAD_REQUEST,
+            -32602,
+        ),
+        (
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                    "params": { "_meta": meta(), "name": "query_album", "arguments": arguments } })
+            .to_string(),
+            StatusCode::BAD_REQUEST,
+            -32020,
+        ),
+        (
+            json!({ "id": 1, "method": "tools/call",
+                    "params": { "_meta": meta(), "name": "query_album", "arguments": arguments } })
+            .to_string(),
+            StatusCode::BAD_REQUEST,
+            -32600,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_album","arguments":{"limit":5}"#
+                .to_owned(),
+            StatusCode::BAD_REQUEST,
+            -32700,
+        ),
+    ] {
+        post(&call_headers, body).await.assert_error(status, code);
+    }
+
+    // A notification of a call is accepted with no body.
+    let notification = json!({ "jsonrpc": "2.0", "method": "tools/call",
+        "params": { "_meta": meta(), "name": "query_album", "arguments": arguments } });
+    let reply = post(&call_headers, notification.to_string()).await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED);
+    assert!(reply.body.is_empty());
+
+    // Members in any order, `arguments` first, and unknown members, are read.
+    let call = format!(
+        r#"{{"params":{{"arguments":{{"limit":5}},"extra":[1],"name":"query_album","_meta":{}}},"method":"tools/call","id":"x","jsonrpc":"2.0"}}"#,
+        meta()
+    );
+    let text = post(&call_headers, call)
+        .await
+        .assert_tool_error(&json!("x"));
+    assert!(text.contains("no permission"), "{text}");
 }
 
 // 404 with -32601: methods this server does not have.
