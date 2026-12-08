@@ -1,0 +1,37 @@
+---
+source: crates/mcp/tests/context_resources.rs
+expression: card
+---
+# Albums
+
+Albums of every artist.
+One row per release.
+
+Model `Albums` of subgraph `default`. Names below are written as `fields`, `where`, `order_by` and `include` take them.
+
+## Fields
+
+| Field | Type | `where` operators | Sortable | Description |
+| --- | --- | --- | --- | --- |
+| `AlbumId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |
+| `Title` | `String` | `_eq`, `_ilike`, `_is_null` | yes | The album's title \| as released on the cover. |
+| `ArtistId` | `Int` | `_eq_opendd`, `_is_null` | yes |  |
+
+`where` also takes `_and`, `_or` and `_not`.
+
+## Relationships
+
+Each target's card is `mokeql://model/{name}`. In `where`, a relationship marked filterable takes the target's fields.
+
+| Relationship | Returns | Target model | Filterable | Description |
+| --- | --- | --- | --- | --- |
+| `Artist` | one row | `Artist` | yes | Who recorded the album. |
+| `Tracks` | many rows | `Tracks` | yes |  |
+
+## Unique identifiers
+
+- `AlbumId`
+
+## Guardrails
+
+- Rows per query: 50 unless `limit` says otherwise, at most 1000.

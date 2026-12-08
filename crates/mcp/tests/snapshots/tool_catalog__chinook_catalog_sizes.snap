@@ -9,8 +9,8 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 16384,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 1081,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 2048,
     "names": [
@@ -22,7 +22,14 @@ expression: sizes
       "get_tracks_by_track_id_opendd",
       "query_genres",
       "get_genres_by_genre_id"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 952,
+      "mokeql://model/Artist": 1061,
+      "mokeql://model/Albums": 1164,
+      "mokeql://model/Tracks": 1282,
+      "mokeql://model/Genres": 766
+    }
   },
   {
     "role": "user",
@@ -30,8 +37,8 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 16384,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 1081,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 2048,
     "names": [
@@ -43,7 +50,14 @@ expression: sizes
       "get_tracks_by_track_id_opendd",
       "query_genres",
       "get_genres_by_genre_id"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 952,
+      "mokeql://model/Artist": 1061,
+      "mokeql://model/Albums": 1164,
+      "mokeql://model/Tracks": 1282,
+      "mokeql://model/Genres": 766
+    }
   },
   {
     "role": "user_nested_relationship",
@@ -51,14 +65,18 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 2317,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 525,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 1158,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 544,
+      "mokeql://model/Tracks": 898
+    }
   },
   {
     "role": "user_nested_relationship_and",
@@ -66,14 +84,18 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 2317,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 525,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 1158,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 544,
+      "mokeql://model/Tracks": 898
+    }
   },
   {
     "role": "user_nested_relationship_or",
@@ -81,14 +103,18 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 2317,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 525,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 1158,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 544,
+      "mokeql://model/Tracks": 898
+    }
   },
   {
     "role": "user_relationship",
@@ -96,14 +122,18 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 2317,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 525,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 1158,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 544,
+      "mokeql://model/Tracks": 898
+    }
   },
   {
     "role": "user_relationship_and",
@@ -111,14 +141,18 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 2317,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 525,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 1158,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 544,
+      "mokeql://model/Tracks": 898
+    }
   },
   {
     "role": "user_relationship_or",
@@ -126,13 +160,17 @@ expression: sizes
     "bytes": {
       "server/discover": 261,
       "tools/list": 2317,
-      "resources/list": 160,
-      "resources/templates/list": 168
+      "resources/list": 525,
+      "resources/templates/list": 481
     },
     "bytes_per_tool": 1158,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
-    ]
+    ],
+    "resources/read": {
+      "mokeql://schema": 544,
+      "mokeql://model/Tracks": 898
+    }
   }
 ]

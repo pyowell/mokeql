@@ -10,7 +10,7 @@ use bytes::Bytes;
 use engine_types::MiddlewareError;
 use hasura_authn_core::Session;
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG};
-use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use http::{HeaderMap, HeaderValue, StatusCode};
 use serde_json::json;
 use serde_json::value::RawValue;
 
@@ -21,9 +21,31 @@ use crate::jsonrpc::{
     UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_object, is_valid_id, result_head,
 };
 
-static MCP_PROTOCOL_VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
-static MCP_METHOD: HeaderName = HeaderName::from_static("mcp-method");
-static MCP_NAME: HeaderName = HeaderName::from_static("mcp-name");
+/// The MCP headers of a request, each its first value, found in one pass over
+/// the header map: cheaper than a hashed lookup per name, which a request
+/// with `Mcp-Name` (`tools/call`, `resources/read`) would pay three times.
+#[derive(Default)]
+struct McpHeaders<'h> {
+    version: Option<&'h HeaderValue>,
+    method: Option<&'h HeaderValue>,
+    name: Option<&'h HeaderValue>,
+}
+
+impl<'h> McpHeaders<'h> {
+    fn find(headers: &'h HeaderMap) -> Self {
+        let mut found = Self::default();
+        for (name, value) in headers {
+            let slot = match name.as_str() {
+                "mcp-protocol-version" => &mut found.version,
+                "mcp-method" => &mut found.method,
+                "mcp-name" => &mut found.name,
+                _ => continue,
+            };
+            slot.get_or_insert(value);
+        }
+        found
+    }
+}
 
 /// How a header value that cannot travel bare arrives: `=?base64?<base64>?=`.
 const BASE64_PREFIX: &str = "=?base64?";
@@ -133,12 +155,13 @@ fn read_request<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<Incoming<'a>,
     // Step 4: the headers every POST must carry, and the version.
     // A client of 2025-11-25 or older sends neither header, so these errors name the
     // supported versions, as 2026-07-28 asks of an answer to its `initialize`.
-    let Some(version) = header_str(headers, &MCP_PROTOCOL_VERSION) else {
+    let mcp_headers = McpHeaders::find(headers);
+    let Some(version) = mcp_headers.version.and_then(|value| value.to_str().ok()) else {
         return Err(Rejection::missing_header(
             "Missing or malformed MCP-Protocol-Version header",
         ));
     };
-    let Some(method_header) = header_str(headers, &MCP_METHOD) else {
+    let Some(method_header) = mcp_headers.method.and_then(|value| value.to_str().ok()) else {
         return Err(Rejection::missing_header(
             "Missing or malformed Mcp-Method header",
         ));
@@ -252,7 +275,7 @@ fn read_request<'a>(headers: &HeaderMap, body: &'a [u8]) -> Result<Incoming<'a>,
         _ => None,
     };
     if let Some(body_name) = named {
-        let Some(header_name) = mcp_name(headers) else {
+        let Some(header_name) = mcp_headers.name.and_then(mcp_name) else {
             return Err(Rejection::bad_request(
                 Some(id),
                 HEADER_MISMATCH,
@@ -307,7 +330,16 @@ pub(crate) fn dispatch<'c>(
                 _ => "Unknown tool",
             },
         )),
-        "resources/read" => Reply::Error(RpcError::new(INVALID_PARAMS, "Resource not found")),
+        // A model the role cannot see has no card, so it is not found either.
+        "resources/read" => match request
+            .params
+            .uri
+            .as_deref()
+            .and_then(|uri| catalog.resources.get(uri))
+        {
+            Some(prebuilt) => Reply::Result(prebuilt),
+            None => Reply::Error(RpcError::new(INVALID_PARAMS, "Resource not found")),
+        },
         // `initialize`, `ping` and `subscriptions/listen` among them.
         _ => Reply::Error(
             RpcError::new(METHOD_NOT_FOUND, "Method not found").with_data(supported_versions()),
@@ -326,13 +358,9 @@ fn supported_versions() -> serde_json::Value {
     json!({ "supported": SUPPORTED_VERSIONS })
 }
 
-fn header_str<'h>(headers: &'h HeaderMap, name: &HeaderName) -> Option<&'h str> {
-    headers.get(name).and_then(|value| value.to_str().ok())
-}
-
 /// `Mcp-Name`, base64-decoded when it arrives as `=?base64?…?=`.
-fn mcp_name(headers: &HeaderMap) -> Option<Cow<'_, str>> {
-    let value = header_str(headers, &MCP_NAME)?;
+fn mcp_name(value: &HeaderValue) -> Option<Cow<'_, str>> {
+    let value = value.to_str().ok()?;
     match value
         .strip_prefix(BASE64_PREFIX)
         .and_then(|rest| rest.strip_suffix(BASE64_SUFFIX))

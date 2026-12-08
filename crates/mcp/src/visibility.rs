@@ -79,6 +79,8 @@ pub(crate) struct VisibleRelationship<'m> {
     pub target_model: usize,
     /// Whether the model's boolean expression type lets `where` cross it.
     pub comparable: bool,
+    /// The relationship's description in the metadata.
+    pub description: Option<&'m str>,
 }
 
 /// A function the role may execute.
@@ -238,6 +240,7 @@ fn model_view<'m>(
                 target,
                 target_model,
                 comparable,
+                description: relationship.description.as_deref(),
             })
         })
         .collect();

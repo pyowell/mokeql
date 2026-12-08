@@ -1,0 +1,28 @@
+---
+source: crates/mcp/tests/context_resources.rs
+expression: schema
+---
+# Schema
+
+The models this role can read, with their fields and relationships. Each model's card, `mokeql://model/{name}`, adds field descriptions, the operators `where` takes, sortable fields, unique identifiers and row limits.
+
+## Artist
+
+- Fields: `ArtistId` Int, `Name` String
+- Relationships: `Albums` to `Albums` (many)
+
+## Albums
+
+Albums of every artist.
+
+- Fields: `AlbumId` Int, `Title` String, `ArtistId` Int
+- Relationships: `Artist` to `Artist` (one), `Tracks` to `Tracks` (many)
+
+## Tracks
+
+- Fields: `TrackId_opendd` Int, `Name` String, `AlbumId` Int, `GenreId` Int
+- Relationships: `Album` to `Albums` (one), `Genre` to `Genres` (one), `TrackAlbums` to `Albums` (many)
+
+## Genres
+
+- Fields: `GenreId` Int, `Name` String

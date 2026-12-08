@@ -33,6 +33,12 @@ harness = false
 name = "decode"
 harness = false
 
+# `resources/read` of a model card beside `tools/list` of the same size, in
+# `mcp::handle` (#101).
+[[bench]]
+name = "resources_read"
+harness = false
+
 [dependencies]
 engine-types = { path = "../engine-types" }
 hasura-authn-core = { path = "../auth/hasura-authn-core" }
