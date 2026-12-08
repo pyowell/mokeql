@@ -1,0 +1,101 @@
+# The expensive performance work, only on demand, never on every pull request
+# (docs/spec/14-benchmarking-plan.md, "Expensive checks run on demand"). Three
+# ways to ask for it, one entry point: the job runs `cargo xtask perf-full`
+# (today the full latency harness, `cargo xtask bench`) and uploads the
+# reports it gathers in target/perf-full/ as one artifact. A new measurement
+# joins as a step of `cargo xtask perf-full` (xtask/src/main.rs), not as a
+# workflow or a job here.
+#
+# - A pull request with the label `perf-full`: the job runs when the label is
+#   put on, and again on each push while it stays on. A pull request without
+#   the label gets a run whose job is skipped before it reaches a runner: no
+#   boat start. Checks (checks.yml) is not touched by any of this.
+# - A manual dispatch, on the ref given (a branch, tag or commit).
+# - A pushed release tag `v*`.
+#
+# One job on one boat runner, so one sandbox start per run
+# (.github/boat/README.md, "Starts"). Public repository: it runs only in this
+# repository and, for a pull request, only for a branch of it, never for a
+# fork; it never uses `pull_request_target` and uses no secrets, only GitHub's
+# read-only per-job token.
+name: Perf (on demand)
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit to measure
+        required: true
+        default: main
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  perf-full:
+    name: Perf (on demand)
+    # A pull request: only while it carries the label, only when the event
+    # is a push or the putting on of that label (another label does not
+    # restart a run), and only for a branch of this repository.
+    if: >-
+      github.repository == 'pyowell/mokeql'
+      && (github.event_name != 'pull_request'
+        || (github.event.pull_request.head.repo.full_name == github.repository
+          && contains(github.event.pull_request.labels.*.name, 'perf-full')
+          && (github.event.action != 'labeled' || github.event.label.name == 'perf-full')))
+    # On the job, not the workflow, so a run whose job is skipped (a pull
+    # request without the label, another label put on) never cancels a
+    # measurement in progress. The newest push of a pull request, or the
+    # newest dispatch of a ref, cancels the one before.
+    concurrency:
+      group: perf-full-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+      cancel-in-progress: true
+    # boat-large: 8 vCPU, 16 GB, Docker; the same runner as Checks, so the
+    # numbers compare with the as-built notes measured on `large` sandboxes.
+    runs-on: ${{ vars.BOAT_SNAPSHOT && format('boat-large/from={0}', vars.BOAT_SNAPSHOT) || 'boat-large' }}
+    # From nothing: about 4 minutes of release builds and 2 of benchmark.
+    timeout-minutes: 60
+    env:
+      CI: "true"
+      # Recorded in the harness report (.github/boat/run sets it for a sandbox).
+      MOKEQL_BOAT_TYPE: large
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request's own head, not GitHub's merge commit, so the
+          # report names a commit of the branch.
+          ref: ${{ github.event.pull_request.head.sha || inputs.ref || github.ref }}
+          fetch-depth: 0 # the report records the newest upstream commit from the history
+
+      - name: Wait for boat to finish restoring the disk
+        run: |
+          .github/boat/wait-for-restore
+          df -h / | tail -1
+
+      - name: Install the toolchain and protoc
+        run: .github/boat/setup
+
+      - name: cargo xtask perf-full
+        run: cargo xtask perf-full
+
+      - name: Upload the reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: perf-full-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/perf-full/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Show how full the disk is
+        if: always()
+        run: |
+          df -h / | tail -1
+          du -sh target 2>/dev/null || true
