@@ -32,18 +32,18 @@ use crate::tools::{CompiledTool, ModelTool, ValueType};
 // ---------------------------------------------------------------------------
 // Fixtures
 
-fn repo() -> PathBuf {
+pub(super) fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn read_json(path: &Path) -> Json {
+pub(super) fn read_json(path: &Path) -> Json {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path:?}: {e}"));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path:?}: {e}"))
 }
 
 /// The subgraphs of every file under one version, as the latency harness
 /// composes a workload's metadata.
-fn compose(files: &[PathBuf]) -> Json {
+pub(super) fn compose(files: &[PathBuf]) -> Json {
     let mut version = None;
     let mut subgraphs = Vec::new();
     for file in files {
@@ -58,7 +58,7 @@ fn compose(files: &[PathBuf]) -> Json {
 
 /// The chinook workload's metadata: the reference query's, with permission
 /// filters and relationships over several roles.
-fn chinook() -> Json {
+pub(super) fn chinook() -> Json {
     let workload = read_json(&repo().join("crates/latency-harness/workloads/chinook.json"));
     let files: Vec<PathBuf> = workload["stack"]["engine"]["metadata"]
         .as_array()
@@ -70,12 +70,12 @@ fn chinook() -> Json {
 }
 
 /// The JSON:API golden tests' metadata: 19 models, 30 relationships, three roles.
-fn relationships() -> Json {
+pub(super) fn relationships() -> Json {
     read_json(&repo().join("crates/jsonapi/tests/static/metadata.json"))
 }
 
 /// An engine fixture whose model takes a required argument.
-fn model_arguments() -> Json {
+pub(super) fn model_arguments() -> Json {
     let tests = repo().join("crates/engine/tests/execute");
     compose(&[
         tests.join("models/select_many/select_with_args/metadata.json"),
@@ -83,12 +83,12 @@ fn model_arguments() -> Json {
     ])
 }
 
-struct Built {
-    metadata: metadata_resolve::Metadata,
-    catalog: Catalog,
+pub(super) struct Built {
+    pub(super) metadata: metadata_resolve::Metadata,
+    pub(super) catalog: Catalog,
 }
 
-fn build(metadata: &Json) -> Built {
+pub(super) fn build(metadata: &Json) -> Built {
     let metadata =
         open_dds::Metadata::from_json_str(&metadata.to_string()).expect("the metadata parses");
     let (metadata, _) = metadata_resolve::resolve(
@@ -101,7 +101,7 @@ fn build(metadata: &Json) -> Built {
 }
 
 impl Built {
-    fn tool(&self, role: &str, name: &str) -> &CompiledTool {
+    pub(super) fn tool(&self, role: &str, name: &str) -> &CompiledTool {
         self.catalog
             .role(&Role::new(role))
             .tools
@@ -138,7 +138,7 @@ impl Built {
 /// A session of `role` as `resolve_session` makes it: the role is a session
 /// variable too, which the planner's permission rules read; and the session
 /// variables the fixtures' permission filters read.
-fn session(role: &Role) -> Session {
+pub(super) fn session(role: &Role) -> Session {
     let mut variables = serde_json::Map::new();
     variables.insert(
         mokeql_brand::ROLE_SESSION_VARIABLE.to_owned(),
@@ -173,7 +173,7 @@ fn error(tool: &CompiledTool, arguments: &Json) -> String {
 // ---------------------------------------------------------------------------
 // Hand-written requests
 
-fn ident(name: &str) -> Identifier {
+pub(super) fn ident(name: &str) -> Identifier {
     Identifier::new(name).expect("an identifier")
 }
 
@@ -190,7 +190,7 @@ fn field(name: &str) -> (Alias, ObjectSubSelection) {
     )
 }
 
-fn fields(names: &[&str]) -> IndexMap<Alias, ObjectSubSelection> {
+pub(super) fn fields(names: &[&str]) -> IndexMap<Alias, ObjectSubSelection> {
     names.iter().map(|name| field(name)).collect()
 }
 
@@ -1161,7 +1161,7 @@ fn every_call_the_schemas_describe_decodes_and_plans() {
 // The invariant: every query and get tool of every role plans
 
 /// A value of `value_type`.
-fn value_of(value_type: &ValueType) -> Json {
+pub(super) fn value_of(value_type: &ValueType) -> Json {
     match value_type {
         ValueType::Any | ValueType::Integer | ValueType::IntegerOrString => json!(1),
         ValueType::Number | ValueType::NumberOrString => json!(1.5),

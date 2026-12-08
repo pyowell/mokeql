@@ -34,6 +34,7 @@ use open_dds::query::{
 };
 use open_dds::relationships::RelationshipName;
 use open_dds::types::FieldName;
+use plan_types::ProcessResponseAs;
 use rowset_writer::{Cardinality, FieldSource, OutputShape, RootShape};
 use serde::Deserialize;
 use serde::de::{self, DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
@@ -57,6 +58,8 @@ pub struct DecodedCall {
     /// The output of the query's root `RowSet`: the tool's precompiled default
     /// when the call names no `fields` and no `include`.
     pub shape: Arc<RootShape>,
+    /// How execution reads that `RowSet`.
+    pub process_response_as: ProcessResponseAs,
 }
 
 /// Why a call's arguments were refused. It becomes a `CallToolResult` with
@@ -90,8 +93,9 @@ impl CompiledTool {
         match self {
             CompiledTool::Query(tool) => decode_model(tool, None, arguments),
             CompiledTool::GetByKey(tool, key) => decode_model(tool, Some(*key), arguments),
-            // Aggregates (#99) and commands (#100) decode with their own tickets.
-            CompiledTool::Aggregate(_) | CompiledTool::Command(_) => {
+            CompiledTool::Command(tool) => command::decode(tool, arguments),
+            // Aggregates (#99) decode with their own ticket.
+            CompiledTool::Aggregate(_) => {
                 Err(ToolError::new("calls of this tool are not served yet"))
             }
         }
@@ -120,7 +124,10 @@ impl<'de> DeserializeSeed<'de> for ArgumentsSeed<'_> {
             }
             .deserialize(deserializer)
             .map(|call| call.finish(tool, Some(*key))),
-            CompiledTool::Aggregate(_) | CompiledTool::Command(_) => {
+            CompiledTool::Command(tool) => command::CommandToolArgs(tool)
+                .deserialize(deserializer)
+                .map(|call| tool.call(call)),
+            CompiledTool::Aggregate(_) => {
                 de::IgnoredAny::deserialize(deserializer).map(|_| self.0.decode(b"{}"))
             }
         }
@@ -307,6 +314,10 @@ impl Call {
                 queries: IndexMap::from_iter([(ROOT_ALIAS.clone(), query)]),
             }),
             shape,
+            process_response_as: match cardinality {
+                Cardinality::One => ProcessResponseAs::Object { is_nullable: true },
+                Cardinality::Many => ProcessResponseAs::Array { is_nullable: false },
+            },
         }
     }
 }
@@ -1272,6 +1283,9 @@ impl<'de> Visitor<'de> for ArgsSeed<'_> {
         Ok(out)
     }
 }
+
+#[path = "decode_command.rs"]
+mod command;
 
 #[cfg(test)]
 #[path = "decode_tests.rs"]
