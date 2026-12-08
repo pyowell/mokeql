@@ -1,7 +1,8 @@
 {
   "name": "mcp_twins",
-  "description": "Phase 2's MCP number (spec 15; ADR 0017, \"End-to-end tools/call against the same query on /graphql\"): four of the chinook workload's GraphQL queries, each paired with the MCP tools/call that returns the same rows (its twin, spec 14 item 3), on chinook's stack and metadata (noAuth, role admin). Before each run the harness sends each pair once and fails unless both return the same rows. artists_albums_tracks has no twin: it nests two levels, a per-model tool's include goes one deep, and this four-model graph is below the compact threshold. No aggregate pair: the metadata has no AggregateExpression. Profiles: chinook's two one-core profiles, where the pairs share rounds, and one-core-c8-alone, which runs each request by itself for its own throughput per core.",
+  "description": "Phase 2's MCP number (spec 15; ADR 0017, \"End-to-end tools/call against the same query on /graphql\"): four of the chinook workload's GraphQL queries, each paired with the MCP tools/call that returns the same rows (its twin, spec 14 item 3), on chinook's stack and metadata (noAuth, role admin). Before each run the harness sends each pair once and fails unless both return the same rows. artists_albums_tracks has no twin: it nests two levels, a per-model tool's include goes one deep, and this four-model graph is below the compact threshold. No aggregate pair: the metadata has no AggregateExpression. Profiles: chinook's two one-core profiles, where the pairs share rounds, and one-core-c8-alone, which runs each request by itself for its own throughput per core. Order shuffled: each worker sends every request once per cycle in a drawn order, so no MCP twin always follows its GraphQL twin (#143).",
   "endpoint": "/graphql",
+  "order": "shuffled",
   "requests": [
     {
       "name": "album_by_id",

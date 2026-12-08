@@ -184,3 +184,4 @@ Spec 02 in v0.8, before this ADR:
 ## Notes as built
 
 - [As built: tools/call against its GraphQL twins, end to end and per stage](0017/as-built/104-mcp-twins.md)
+- [As built: tools/call against /graphql at one-core-c8, with the twins in shuffled order](0017/as-built/143-mcp-twins-order.md)

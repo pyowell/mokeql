@@ -24,7 +24,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 
 use crate::draw;
 use crate::stages::{TracedRequest, traceparent};
-use crate::workload::{Alone, Kind, Phase, Request, SendAs, Workload};
+use crate::workload::{Alone, Kind, Order, Phase, Request, SendAs, Workload};
 
 /// How many distinct error messages a run keeps for its report.
 const ERROR_SAMPLES: usize = 5;
@@ -510,8 +510,70 @@ fn prepare(request: &Request, url: Arc<str>) -> anyhow::Result<Prepared> {
     })
 }
 
-/// One phase: `concurrency` workers each sending the requests in turn, or
-/// only request `only`.
+/// The requests one worker sends, one after another: request `only` every
+/// time, or all of them in the workload's [`Order`].
+struct Sequence {
+    order: Order,
+    /// Fixes the shuffled order: the workload's seed, the run and the worker.
+    seed: u64,
+    worker: usize,
+    len: usize,
+    only: Option<usize>,
+    /// Requests handed out so far.
+    sent: usize,
+    /// The current cycle's order, under [`Order::Shuffled`].
+    deck: Vec<usize>,
+}
+
+impl Sequence {
+    fn new(workload: &Workload, run: u64, worker: usize, only: Option<usize>) -> Self {
+        Self {
+            order: workload.order,
+            seed: draw::mix(draw::mix(workload.seed) ^ run),
+            worker,
+            len: workload.requests.len(),
+            only,
+            sent: 0,
+            deck: Vec::new(),
+        }
+    }
+
+    /// The index of the next request to send.
+    fn next_index(&mut self) -> usize {
+        let k = self.sent;
+        self.sent += 1;
+        if let Some(only) = self.only {
+            return only;
+        }
+        match self.order {
+            Order::Rotation => (self.worker + k) % self.len,
+            Order::Shuffled => {
+                let (cycle, at) = (k / self.len, k % self.len);
+                if at == 0 {
+                    self.deck = deck(self.seed, self.worker, cycle, self.len);
+                }
+                self.deck[at]
+            }
+        }
+    }
+}
+
+/// A permutation of `0..len` (Fisher–Yates), fixed by the seed, the worker
+/// and the cycle.
+fn deck(seed: u64, worker: usize, cycle: usize, len: usize) -> Vec<usize> {
+    let mut deck: Vec<usize> = (0..len).collect();
+    let mut h = draw::mix(draw::mix(seed ^ worker as u64) ^ cycle as u64);
+    for i in (1..len).rev() {
+        h = draw::mix(h);
+        // The modulo's bias is below len / 2^64.
+        let j = usize::try_from(h % (i as u64 + 1)).unwrap_or(0);
+        deck.swap(i, j);
+    }
+    deck
+}
+
+/// One phase: `concurrency` workers each sending the requests in turn (in
+/// the workload's [`Order`]), or only request `only`.
 async fn phase(
     client: &reqwest::Client,
     shared: &Arc<Shared>,
@@ -539,7 +601,7 @@ async fn phase(
                     Phase::Requests(_) => None,
                 };
                 let mut mine = Recorded::empty(shared.prepared.len());
-                let mut next = only.unwrap_or(worker % shared.prepared.len());
+                let mut sequence = Sequence::new(&shared.workload, shared.run, worker, only);
                 loop {
                     let go = match until {
                         Phase::Seconds(_) => deadline.is_some_and(|d| Instant::now() < d),
@@ -548,8 +610,7 @@ async fn phase(
                     if !go {
                         break;
                     }
-                    let index = next;
-                    next = only.unwrap_or((next + 1) % shared.prepared.len());
+                    let index = sequence.next_index();
                     // Drawn before the clock starts, so its cost is not timed.
                     let (body, headers, register) = match shared.next(index) {
                         Ok(next) => next,
@@ -1132,5 +1193,95 @@ mod tests {
             recorded.elapsed,
             recorded.alone_elapsed.iter().sum::<Duration>()
         );
+    }
+
+    /// A workload of `len` requests sent in `order` (no `order`: the default).
+    fn ordered(len: usize, order: Option<&str>) -> Workload {
+        let requests: Vec<serde_json::Value> = (0..len)
+            .map(|i| serde_json::json!({"name": format!("r{i}"), "query": "query { a }"}))
+            .collect();
+        let mut v = serde_json::json!({
+            "name": "w",
+            "endpoint": "/graphql",
+            "seed": 5,
+            "requests": requests,
+            "warmup": {"seconds": 1},
+            "measure": {"seconds": 1},
+            "profiles": [{"name": "p", "concurrency": 1, "engine_cores": "one"}]
+        });
+        if let Some(order) = order {
+            v["order"] = order.into();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn first(sequence: &mut Sequence, n: usize) -> Vec<usize> {
+        (0..n).map(|_| sequence.next_index()).collect()
+    }
+
+    #[test]
+    fn rotation_is_round_robin_from_each_worker_s_own_request() {
+        // Without `order`, as every workload before it, and with it.
+        assert_eq!(ordered(4, None).order, Order::Rotation);
+        let w = ordered(4, Some("rotation"));
+        assert_eq!(w.order, Order::Rotation);
+        assert_eq!(
+            first(&mut Sequence::new(&w, 0, 0, None), 6),
+            [0, 1, 2, 3, 0, 1]
+        );
+        assert_eq!(
+            first(&mut Sequence::new(&w, 0, 5, None), 6),
+            [1, 2, 3, 0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn a_worker_sending_one_request_sends_only_it_whatever_the_order() {
+        for order in ["rotation", "shuffled"] {
+            let w = ordered(4, Some(order));
+            assert_eq!(first(&mut Sequence::new(&w, 0, 1, Some(2)), 5), [2; 5]);
+        }
+    }
+
+    #[test]
+    fn shuffled_sends_every_request_once_per_cycle_in_a_fixed_order() {
+        let w = ordered(8, Some("shuffled"));
+        let cycles = first(&mut Sequence::new(&w, 3, 2, None), 8 * 50);
+        for cycle in cycles.chunks(8) {
+            let mut sorted = cycle.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..8).collect::<Vec<_>>(), "{cycle:?}");
+        }
+        // The same workload, run and worker give the same order; another
+        // worker or run another one.
+        assert_eq!(cycles, first(&mut Sequence::new(&w, 3, 2, None), 8 * 50));
+        assert_ne!(cycles, first(&mut Sequence::new(&w, 3, 1, None), 8 * 50));
+        assert_ne!(cycles, first(&mut Sequence::new(&w, 4, 2, None), 8 * 50));
+        // Cycles differ from one another.
+        assert!(cycles.chunks(8).any(|c| c != &cycles[..8]));
+    }
+
+    /// Under rotation request 1 always follows request 0 (an MCP twin listed
+    /// after its GraphQL twin); shuffled, about one time in seven, as any
+    /// other request does.
+    #[test]
+    fn shuffled_has_no_request_always_follow_the_same_one() {
+        let n = 8 * 2_000;
+        let follows = |order: &str| {
+            let w = ordered(8, Some(order));
+            let sent = first(&mut Sequence::new(&w, 0, 0, None), n);
+            let after_0: Vec<usize> = sent
+                .windows(2)
+                .filter(|pair| pair[0] == 0)
+                .map(|pair| pair[1])
+                .collect();
+            let ones = after_0.iter().filter(|&&next| next == 1).count();
+            #[allow(clippy::cast_precision_loss, reason = "counts of a few thousand")]
+            let share = ones as f64 / after_0.len() as f64;
+            share
+        };
+        assert!((follows("rotation") - 1.0).abs() < f64::EPSILON);
+        let shuffled = follows("shuffled");
+        assert!((0.09..0.2).contains(&shuffled), "{shuffled}");
     }
 }
