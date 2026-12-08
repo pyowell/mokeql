@@ -43,6 +43,7 @@ Product and technical spec for MokeQL: the Hasura v3 engine only, all Rust, with
 | 14 | [Benchmarking plan](14-benchmarking-plan.md) | Layers and tools, baseline against upstream, CI gates, expensive checks on demand |
 | 15 | [Roadmap](15-roadmap.md) | Phases 0 to 7, each with a "done when" |
 | 16 | [Open questions for Paul](16-open-questions.md) | Paul's answers of Dec 5, 2026, and the two still open |
+| 17 | [Post-quantum security](17-post-quantum-security.md) | Threat model, crypto inventory, costs, targets PQ1 to PQ9, phased plan, open questions (proposed; [ADR 0022](../adr/0022-hybrid-post-quantum-by-default.md)) |
 
 ## Changelog
 
