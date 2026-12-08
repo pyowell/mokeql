@@ -170,3 +170,4 @@ There is also a tension with step 2. serde_json's `RawValue` works only with ser
 - [As built: connector responses decoded with raw leaves, column values passed straight through](0014/as-built/88-raw-leaf-passthrough.md)
 - [As built: remote-join results handed to the writer as a side table](0014/as-built/89-remote-join-side-table.md)
 - [As built: the groups root case, added with aggregate_<model> (ADR 0016)](0016/as-built/99-aggregate-tool.md)
+- [As built: each row value checked once, its bytes found as it is (serde_json 1.0.157)](0014/as-built/152-one-pass-value-scan.md)

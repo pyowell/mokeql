@@ -26,6 +26,7 @@
 
 mod error;
 mod joins;
+mod members;
 #[cfg(feature = "prototype")]
 pub mod raw;
 mod raw_value;

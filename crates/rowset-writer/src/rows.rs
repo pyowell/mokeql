@@ -21,18 +21,16 @@
 //! in `execute` with no lifetime, and each leaf is 8 bytes of offsets into the
 //! body.
 
-use std::fmt;
+use std::ops::Range;
 
 use bytes::Bytes;
 use indexmap::IndexMap;
 use ndc_models::{FieldName, RowFieldValue, RowSet};
-use serde::de::{
-    self, DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor,
-};
+use serde::de::Error as _;
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 use crate::joins::Joins;
+use crate::members::{self, Columns, Key, Scan};
 
 /// A connector's query response: one [`RawRowSet`] per variable set, with
 /// leaves into `body`, and the right-hand rows of its remote joins.
@@ -68,16 +66,6 @@ pub struct Span {
 }
 
 impl Span {
-    #[allow(clippy::cast_possible_truncation)] // `decode` refuses a body longer than `u32::MAX`
-    fn of(body: &[u8], part: &[u8]) -> Self {
-        let start = part.as_ptr() as usize - body.as_ptr() as usize;
-        debug_assert!(start + part.len() <= body.len(), "a leaf outside the body");
-        Span {
-            start: start as u32,
-            len: part.len() as u32,
-        }
-    }
-
     fn get(self, body: &[u8]) -> &[u8] {
         &body[self.start as usize..self.start as usize + self.len as usize]
     }
@@ -218,8 +206,10 @@ impl RawResponse {
     /// Decodes a connector's query response (`ndc_models::QueryResponse`,
     /// NDC v0.1 or v0.2: the rows are the same JSON) with raw leaves.
     ///
-    /// A `RowSet` with groups, a member given twice, or a body longer than
-    /// `u32::MAX` is refused. The caller then decodes the body typed, for the
+    /// A `RowSet` with groups, a member given twice, a body longer than
+    /// `u32::MAX`, or one that may hold serde_json's private `RawValue` token
+    /// (which serde_json 1.0.157 refuses in a `&RawValue`; `members.rs`) is
+    /// refused. The caller then decodes the body typed, for the
     /// typed decode's result or its error, and uses
     /// [`RawResponse::from_rowsets`].
     ///
@@ -241,9 +231,15 @@ impl RawResponse {
                 "response too large for raw leaves",
             ));
         }
-        let mut deserializer = serde_json::Deserializer::from_slice(&body);
-        let rowsets = ResponseSeed { body: &body }.deserialize(&mut deserializer)?;
-        deserializer.end()?;
+        // Checked as UTF-8 once: the scan then reads strings as bytes
+        // (`members.rs`).
+        let text = std::str::from_utf8(&body).map_err(serde_json::Error::custom)?;
+        if members::may_hold_raw_value_token(text.as_bytes()) {
+            return Err(serde_json::Error::custom(
+                "a RawValue token in the response is decoded typed",
+            ));
+        }
+        let rowsets = decode_rowsets(text.as_bytes())?;
         Ok(RawResponse {
             body,
             rowsets,
@@ -356,254 +352,131 @@ impl RawResponse {
 /// Decodes the `RowSet` a relationship's leaf holds, for its rows: `rows`
 /// null (`None`) or an array of objects. An error when it is anything else
 /// (not an object, `rows` some other value); the writer then reads it as a
-/// value, as step 1 did. Other members are skipped unread.
+/// value, as step 1 did. Other members are skipped unread; of two `rows`, the
+/// last is read (step 1 read the column as a `Value`, whose map keeps the
+/// last, and took its `rows`).
 pub(crate) fn decode_relationship_rows(
     body: &[u8],
     json: &[u8],
 ) -> Result<Option<Vec<RawRow>>, serde_json::Error> {
-    let mut deserializer = serde_json::Deserializer::from_slice(json);
-    let rows = RelationshipSeed { body }.deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(rows)
+    // `json` is a leaf of `body`, which `RawResponse::decode` checked as
+    // UTF-8: it is read as bytes, without checking it again.
+    let base = json
+        .as_ptr()
+        .addr()
+        .checked_sub(body.as_ptr().addr())
+        .filter(|base| base + json.len() <= body.len())
+        .ok_or_else(|| serde_json::Error::custom("a RowSet outside the body"))?;
+    members::rows_of_rowset(json, InBody { body, base })
 }
 
-// The decode: serde seeds that carry the body, so that each borrowed `str`
-// and `&RawValue` becomes a range of it.
+// The decode: a scan of the body (`members.rs`) that finds each leaf's
+// bytes as it checks them.
 
-struct ResponseSeed<'b> {
-    body: &'b [u8],
-}
-
-impl<'de> DeserializeSeed<'de> for ResponseSeed<'_> {
-    type Value = Vec<RawRowSet>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for ResponseSeed<'_> {
-    type Value = Vec<RawRowSet>;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a query response")
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut rowsets = Vec::with_capacity(seq.size_hint().unwrap_or(1));
-        while let Some(rowset) = seq.next_element_seed(RowSetSeed { body: self.body })? {
-            rowsets.push(rowset);
-        }
-        Ok(rowsets)
-    }
-}
-
-struct RowSetSeed<'b> {
-    body: &'b [u8],
-}
-
-impl<'de> DeserializeSeed<'de> for RowSetSeed<'_> {
-    type Value = RawRowSet;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
-
-impl<'de> Visitor<'de> for RowSetSeed<'_> {
-    type Value = RawRowSet;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a RowSet")
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let body = self.body;
-        let mut rowset = RawRowSet::default();
-        // The typed decode (serde's derive) refuses a member given twice.
-        let (mut rows, mut aggregates, mut groups) = (false, false, false);
-        let once = |seen: &mut bool| {
-            if std::mem::replace(seen, true) {
-                Err(A::Error::custom("a RowSet member given twice"))
-            } else {
-                Ok(())
+/// The `RowSet`s of the query response that is all of `body`.
+fn decode_rowsets(body: &[u8]) -> Result<Vec<RawRowSet>, serde_json::Error> {
+    let columns = InBody { body, base: 0 };
+    let mut scan = Scan::new(body);
+    scan.expect(b'[', "a query response was expected")?;
+    let mut rowsets = Vec::with_capacity(1);
+    if !scan.empty(b']') {
+        loop {
+            rowsets.push(decode_rowset(&mut scan, columns)?);
+            if !scan.more(b']')? {
+                break;
             }
+        }
+    }
+    scan.end()?;
+    Ok(rowsets)
+}
+
+/// A `RowSet`, after any whitespace: `rows` null or an array of rows,
+/// `aggregates` null or a row, `groups` null; other members are checked and
+/// skipped. Groups and a member given twice are refused (the typed decode,
+/// serde's derive, refuses the second).
+fn decode_rowset(scan: &mut Scan<'_>, columns: InBody<'_>) -> Result<RawRowSet, serde_json::Error> {
+    scan.expect(b'{', "a RowSet was expected")?;
+    let mut rowset = RawRowSet::default();
+    let (mut rows, mut aggregates, mut groups) = (false, false, false);
+    if !scan.empty(b'}') {
+        loop {
+            let member = scan.key()?;
+            let text = scan.text();
+            if member.is(text, "rows") {
+                once(&mut rows)?;
+                if scan.null_or(b'[')? {
+                    rowset.rows = Some(scan.rows(columns)?);
+                }
+            } else if member.is(text, "aggregates") {
+                once(&mut aggregates)?;
+                if !scan.null()? {
+                    rowset.aggregates = Some(scan.row(columns)?);
+                }
+            } else if member.is(text, "groups") {
+                once(&mut groups)?;
+                if !scan.null()? {
+                    return Err(serde_json::Error::custom("groups are decoded typed"));
+                }
+            } else {
+                scan.value()?;
+            }
+            if !scan.more(b'}')? {
+                break;
+            }
+        }
+    }
+    Ok(rowset)
+}
+
+/// An error when `seen` was set already; sets it.
+fn once(seen: &mut bool) -> Result<(), serde_json::Error> {
+    if std::mem::replace(seen, true) {
+        Err(serde_json::Error::custom("a RowSet member given twice"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Rows whose names and leaves are ranges of the body: the text being read
+/// is the body from `base` on.
+#[derive(Clone, Copy)]
+struct InBody<'b> {
+    body: &'b [u8],
+    base: usize,
+}
+
+impl InBody<'_> {
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)] // `decode` refuses a body longer than `u32::MAX`
+    fn span(self, value: Range<usize>) -> Span {
+        debug_assert!(
+            self.base + value.end <= self.body.len(),
+            "a leaf outside the body"
+        );
+        Span {
+            start: (self.base + value.start) as u32,
+            len: value.len() as u32,
+        }
+    }
+}
+
+impl Columns for InBody<'_> {
+    type Row = RawRow;
+
+    #[inline]
+    fn row(self, capacity: usize) -> RawRow {
+        RawRow {
+            columns: Vec::with_capacity(capacity),
+        }
+    }
+
+    #[inline]
+    fn push(self, row: &mut RawRow, name: Key, value: Range<usize>) {
+        let name = match name {
+            Key::Plain(name) => Name::Span(self.span(name)),
+            Key::Unescaped(name) => Name::Owned(name.into_boxed_str()),
         };
-        while let Some(Member(member)) = map.next_key::<Member>()? {
-            match member {
-                Some("rows") => {
-                    once(&mut rows)?;
-                    rowset.rows = map.next_value_seed(Nullable(RowsSeed { body }))?;
-                }
-                Some("aggregates") => {
-                    once(&mut aggregates)?;
-                    rowset.aggregates = map.next_value_seed(Nullable(RowSeed { body }))?;
-                }
-                Some(_) => {
-                    once(&mut groups)?;
-                    if map.next_value::<Option<IgnoredAny>>()?.is_some() {
-                        return Err(A::Error::custom("groups are decoded typed"));
-                    }
-                }
-                None => {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-        }
-        Ok(rowset)
-    }
-}
-
-/// A relationship's `RowSet`, for its rows only.
-struct RelationshipSeed<'b> {
-    body: &'b [u8],
-}
-
-impl<'de> DeserializeSeed<'de> for RelationshipSeed<'_> {
-    type Value = Option<Vec<RawRow>>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
-
-impl<'de> Visitor<'de> for RelationshipSeed<'_> {
-    type Value = Option<Vec<RawRow>>;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a RowSet")
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        // Step 1 read the column as a `Value` (whose map keeps the last of two
-        // `rows`) and took its `rows`.
-        let mut rows = None;
-        while let Some(Member(member)) = map.next_key::<Member>()? {
-            if member == Some("rows") {
-                rows = map.next_value_seed(Nullable(RowsSeed { body: self.body }))?;
-            } else {
-                map.next_value::<IgnoredAny>()?;
-            }
-        }
-        Ok(rows)
-    }
-}
-
-/// A `RowSet` member's name (`rows`, `aggregates` or `groups`), or `None` for
-/// any other key, borrowed or not (a key with an escape comes owned).
-struct Member(Option<&'static str>);
-
-impl<'de> de::Deserialize<'de> for Member {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct MemberVisitor;
-        impl Visitor<'_> for MemberVisitor {
-            type Value = Member;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a key")
-            }
-            fn visit_str<E>(self, value: &str) -> Result<Member, E> {
-                Ok(Member(match value {
-                    "rows" => Some("rows"),
-                    "aggregates" => Some("aggregates"),
-                    "groups" => Some("groups"),
-                    _ => None,
-                }))
-            }
-        }
-        deserializer.deserialize_str(MemberVisitor)
-    }
-}
-
-/// `null` or what `S` decodes.
-struct Nullable<S>(S);
-
-impl<'de, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Nullable<S> {
-    type Value = Option<S::Value>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_option(self)
-    }
-}
-
-impl<'de, S: DeserializeSeed<'de>> Visitor<'de> for Nullable<S> {
-    type Value = Option<S::Value>;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("null or a value")
-    }
-    fn visit_none<E>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_unit<E>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        self.0.deserialize(deserializer).map(Some)
-    }
-}
-
-struct RowsSeed<'b> {
-    body: &'b [u8],
-}
-
-impl<'de> DeserializeSeed<'de> for RowsSeed<'_> {
-    type Value = Vec<RawRow>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for RowsSeed<'_> {
-    type Value = Vec<RawRow>;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("rows")
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut rows = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-        while let Some(row) = seq.next_element_seed(RowSeed { body: self.body })? {
-            rows.push(row);
-        }
-        Ok(rows)
-    }
-}
-
-struct RowSeed<'b> {
-    body: &'b [u8],
-}
-
-impl<'de> DeserializeSeed<'de> for RowSeed<'_> {
-    type Value = RawRow;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
-
-impl<'de> Visitor<'de> for RowSeed<'_> {
-    type Value = RawRow;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a row")
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let body = self.body;
-        // A `Track` row has 9 columns: one allocation for most rows.
-        let mut columns = Vec::with_capacity(map.size_hint().unwrap_or(16));
-        while let Some(name) = map.next_key_seed(NameSeed { body })? {
-            let raw = map.next_value::<&'de RawValue>()?;
-            columns.push((name, Leaf::Raw(Span::of(body, raw.get().as_bytes()))));
-        }
-        Ok(RawRow { columns })
-    }
-}
-
-struct NameSeed<'b> {
-    body: &'b [u8],
-}
-
-impl<'de> DeserializeSeed<'de> for NameSeed<'_> {
-    type Value = Name;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_str(self)
-    }
-}
-
-impl<'de> Visitor<'de> for NameSeed<'_> {
-    type Value = Name;
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("a column name")
-    }
-    fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Name, E> {
-        Ok(Name::Span(Span::of(self.body, value.as_bytes())))
-    }
-    fn visit_str<E>(self, value: &str) -> Result<Name, E> {
-        Ok(Name::Owned(value.into()))
+        row.columns.push((name, Leaf::Raw(self.span(value))));
     }
 }
