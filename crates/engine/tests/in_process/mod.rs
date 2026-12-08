@@ -1,5 +1,5 @@
 //! What the in-process engine tests share (`stage_spans.rs`, `server_timing.rs`,
-//! `persisted_queries.rs`): the custom
+//! `persisted_queries.rs`, `mcp_call_spans.rs`): the custom
 //! connector and the engine's own routes served over TCP from the test process, on the
 //! metadata of the engine test that joins the custom connector, and a span processor that
 //! keeps every span that ends.
@@ -73,7 +73,7 @@ pub fn noauth_config() -> String {
     .expect("read the auth config")
 }
 
-/// Serves the engine's routes, `/graphql` and JSON:API, on the metadata of the engine test
+/// Serves the engine's routes, `/graphql`, JSON:API and `/mcp`, on the metadata of the engine test
 /// that joins the custom connector (its local Movie to Actors relationship), with the custom
 /// connector's link pointed at `connector_url`, under `auth_config`.
 pub async fn start_engine(connector_url: &str, auth_config: &str) -> SocketAddr {
@@ -111,7 +111,8 @@ pub async fn start_engine_with(
     )
     .expect("build the engine state");
     let app = engine::get_base_routes(state.clone(), 10 * 1024 * 1024)
-        .merge(engine::get_jsonapi_route(state));
+        .merge(engine::get_jsonapi_route(state.clone()))
+        .merge(engine::get_mcp_route(state, &[], 10 * 1024 * 1024));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind the engine");

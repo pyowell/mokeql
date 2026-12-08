@@ -1,0 +1,388 @@
+//! `tools/call` (ADR 0016, "One pass over the body", "How each tool maps to
+//! `QueryRequest`" and "Writing the result: one pass from `RowSet`"): the body
+//! decoded once with the tool's seed, then planned, executed and written.
+//!
+//! - [`decode_body`] reads the whole JSON-RPC body once, with the decoder of
+//!   the tool `Mcp-Name` names in the `params.arguments` position. When that
+//!   pass fails (a malformed envelope, or arguments the tool refuses), the
+//!   generic path of `handle.rs` reads the body again, so every protocol
+//!   error is the one any other method gets, and the tool's refusal is then
+//!   decoded from the arguments alone. Only refused requests pay for the
+//!   second read.
+//! - [`call_tool`] plans the decoded `QueryRequest` with
+//!   `plan::plan_query_request`, runs each entry of `ExecutionPlan::Queries`
+//!   with `execute::resolve_ndc_query_execution` (concurrently when there are
+//!   several), with the engine's plugin configs, and writes the JSON-RPC
+//!   reply around `rowset_writer::write_response_to` in one buffer. Each step has its own
+//!   span under the route's `mcp` span: `plan`, `execute` and `write` (and
+//!   `decode`, opened by `handle`).
+//! - Every refusal from the decode on (arguments, guardrails, planning,
+//!   permissions included, execution and writing) is a `CallToolResult` with
+//!   `isError: true` and one text block, at `200`. Internal details follow
+//!   `ExposeInternalErrors`.
+
+use std::borrow::Cow;
+use std::fmt;
+
+use hasura_authn_core::Session;
+use http::{HeaderMap, header::AUTHORIZATION};
+use open_dds::query::Alias;
+use plan_types::{NDCQueryExecution, ProcessResponseAs, QueryExecutionTree};
+use rowset_writer::{Cardinality, RawResponse, RootShape, WriteError};
+use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use tracing_util::{ErrorVisibility, SpanVisibility, TraceableError};
+
+use crate::decode::{ArgumentsSeed, DecodedCall, QUERY_ALIAS, ToolError};
+use crate::handle::{EngineContext, MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION};
+use crate::jsonrpc::{Meta, StrSeed, result_head};
+use crate::tools::CompiledTool;
+
+/// `tools/call`'s body, read in one pass.
+pub(crate) struct CallBody<'a> {
+    pub jsonrpc: Option<Cow<'a, str>>,
+    /// `Some` whenever the member is present, `null` included.
+    pub id: Option<&'a RawValue>,
+    pub method: Option<Cow<'a, str>>,
+    pub params: Option<CallParams<'a>>,
+}
+
+/// `tools/call`'s `params`, with its arguments already decoded.
+pub(crate) struct CallParams<'a> {
+    pub meta: Option<Meta<'a>>,
+    pub name: Option<Cow<'a, str>>,
+    pub cursor: Option<&'a RawValue>,
+    pub uri: Option<Cow<'a, str>>,
+    pub call: Result<DecodedCall, ToolError>,
+}
+
+/// Reads a `tools/call` body once, decoding `params.arguments` with `tool`'s
+/// seed. `None` when the body is not a well-formed request of that shape or
+/// the tool refuses its arguments: the caller then takes the generic path.
+pub(crate) fn decode_body<'a>(body: &'a [u8], tool: &CompiledTool) -> Option<CallBody<'a>> {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let call = BodySeed(tool).deserialize(&mut deserializer).ok()?;
+    deserializer.end().ok()?;
+    Some(call)
+}
+
+struct BodySeed<'t>(&'t CompiledTool);
+
+impl<'de> DeserializeSeed<'de> for BodySeed<'_> {
+    type Value = CallBody<'de>;
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for BodySeed<'_> {
+    type Value = CallBody<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON-RPC request")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut body = CallBody {
+            jsonrpc: None,
+            id: None,
+            method: None,
+            params: None,
+        };
+        while let Some(key) = map.next_key_seed(StrSeed)? {
+            match &*key {
+                "jsonrpc" => once(&mut body.jsonrpc, map.next_value_seed(StrSeed)?)?,
+                "id" => once(&mut body.id, map.next_value::<&'de RawValue>()?)?,
+                "method" => once(&mut body.method, map.next_value_seed(StrSeed)?)?,
+                "params" => once(&mut body.params, map.next_value_seed(ParamsSeed(self.0))?)?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(body)
+    }
+}
+
+struct ParamsSeed<'t>(&'t CompiledTool);
+
+impl<'de> DeserializeSeed<'de> for ParamsSeed<'_> {
+    type Value = CallParams<'de>;
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ParamsSeed<'_> {
+    type Value = CallParams<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the params of tools/call")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut meta = None;
+        let mut name = None;
+        let mut cursor = None;
+        let mut uri = None;
+        let mut call = None;
+        while let Some(key) = map.next_key_seed(StrSeed)? {
+            match &*key {
+                "_meta" => once(&mut meta, map.next_value::<Option<Meta<'de>>>()?)?,
+                "name" => once(&mut name, map.next_value_seed(StrSeed)?)?,
+                "cursor" => once(&mut cursor, map.next_value::<Option<&'de RawValue>>()?)?,
+                "uri" => once(&mut uri, map.next_value_seed(StrSeed)?)?,
+                "arguments" => once(&mut call, map.next_value_seed(ArgumentsSeed(self.0))?)?,
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(CallParams {
+            meta: meta.flatten(),
+            name,
+            cursor: cursor.flatten(),
+            uri,
+            call: call.unwrap_or_else(|| self.0.decode(b"{}")),
+        })
+    }
+}
+
+/// Sets a member read once; a second one is refused, as the generic path's
+/// derived decoders refuse it.
+fn once<T, E: de::Error>(slot: &mut Option<T>, value: T) -> Result<(), E> {
+    if slot.is_some() {
+        return Err(E::custom("a member is given twice"));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Plans, executes and writes a decoded call: the whole JSON-RPC reply, whose
+/// result is the rows or an `isError` result.
+pub(crate) async fn call_tool(
+    engine: EngineContext<'_>,
+    session: &Session,
+    headers: &HeaderMap,
+    id: &RawValue,
+    call: &DecodedCall,
+    row_bytes: usize,
+) -> Vec<u8> {
+    match plan_execute_write(engine, session, headers, id, call, row_bytes).await {
+        Ok(reply) => reply,
+        Err(error) => error_result(id, &error.message(engine.expose_internal_errors)),
+    }
+}
+
+async fn plan_execute_write(
+    engine: EngineContext<'_>,
+    session: &Session,
+    headers: &HeaderMap,
+    id: &RawValue,
+    call: &DecodedCall,
+    row_bytes: usize,
+) -> Result<Vec<u8>, CallError> {
+    let tracer = tracing_util::global_tracer();
+    let forwarded = forwarded_headers(headers);
+    let plan = tracer.in_span("plan", "Plan the tool call", SpanVisibility::User, || {
+        plan::plan_query_request(&call.request, engine.metadata, session, &forwarded)
+            .map_err(CallError::Plan)
+    })?;
+    let plan::ExecutionPlan::Queries(queries) = plan else {
+        // No procedure is ever listed or decoded.
+        return Err(CallError::Internal("a tool call planned a mutation"));
+    };
+    let process_response_as = match &*call.shape {
+        RootShape::Rows {
+            cardinality: Cardinality::One,
+            ..
+        } => ProcessResponseAs::Object { is_nullable: true },
+        _ => ProcessResponseAs::Array { is_nullable: false },
+    };
+    let results = tracer
+        .in_span_async(
+            "execute",
+            "Execute the tool call",
+            SpanVisibility::User,
+            || {
+                Box::pin(execute_all(
+                    engine,
+                    session,
+                    &forwarded,
+                    queries,
+                    &process_response_as,
+                ))
+            },
+        )
+        .await?;
+    let response = results
+        .into_iter()
+        .find_map(|(alias, response)| (alias.as_str() == QUERY_ALIAS).then_some(response))
+        .ok_or(CallError::Internal("the tool call's query has no result"))?;
+    tracer.in_span(
+        "write",
+        "Write the tool result",
+        SpanVisibility::User,
+        || write_rows(id, &response, &call.shape, row_bytes),
+    )
+}
+
+/// Each query of the plan, concurrently when there are several.
+async fn execute_all(
+    engine: EngineContext<'_>,
+    session: &Session,
+    headers: &HeaderMap,
+    queries: indexmap::IndexMap<Alias, QueryExecutionTree>,
+    process_response_as: &ProcessResponseAs,
+) -> Result<Vec<(Alias, RawResponse)>, CallError> {
+    let execute_one = |alias: Alias, execution_tree: QueryExecutionTree| async move {
+        let ndc_query = NDCQueryExecution {
+            execution_tree,
+            execution_span_attribute: "MCP",
+            field_span_attribute: alias.to_string(),
+            process_response_as: process_response_as.clone(),
+        };
+        execute::resolve_ndc_query_execution(
+            engine.http_context,
+            &engine.metadata.plugin_configs,
+            session,
+            headers,
+            ndc_query,
+            None,
+        )
+        .await
+        .map(|response| (alias, response))
+        .map_err(CallError::Execute)
+    };
+    if queries.len() == 1 {
+        let (alias, tree) = queries.into_iter().next().expect("one query");
+        return Ok(vec![execute_one(alias, tree).await?]);
+    }
+    futures_util::future::try_join_all(
+        queries
+            .into_iter()
+            .map(|(alias, tree)| execute_one(alias, tree)),
+    )
+    .await
+}
+
+/// The request's headers without `Authorization` (forwarding the client's
+/// token to a connector is token passthrough, which 2026-07-28 forbids) and
+/// without the MCP headers, which describe the MCP request, not the data
+/// (ADR 0016, "Forwarded headers").
+fn forwarded_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut forwarded = headers.clone();
+    forwarded.remove(AUTHORIZATION);
+    for name in [MCP_PROTOCOL_VERSION, MCP_METHOD, MCP_NAME] {
+        forwarded.remove(name);
+    }
+    forwarded
+}
+
+const CALL_RESULT_HEAD: &[u8] = br#"{"resultType":"complete","content":[],"structuredContent":"#;
+const ROWS_KEY: &[u8] = br#"{"rows":"#;
+const ROW_KEY: &[u8] = br#"{"row":"#;
+/// Closes `structuredContent`, the result and the reply.
+const CALL_RESULT_TAIL: &[u8] = b"}}}";
+
+/// The reply with the rows: the envelope and the `CallToolResult` up to
+/// `structuredContent`'s member, then the rows written by `rowset-writer`
+/// into the same buffer, then the closing braces. The buffer is sized from
+/// the tool's estimate of a row and the number of rows the connector sent.
+/// On a write error the partial bytes are dropped.
+fn write_rows(
+    id: &RawValue,
+    response: &RawResponse,
+    shape: &RootShape,
+    row_bytes: usize,
+) -> Result<Vec<u8>, CallError> {
+    let rows = response
+        .rowsets()
+        .first()
+        .and_then(|rowset| rowset.rows.as_ref())
+        .map_or(0, Vec::len);
+    let head = result_head(id);
+    let mut out = Vec::with_capacity(
+        head.len()
+            + CALL_RESULT_HEAD.len()
+            + ROWS_KEY.len()
+            + 2
+            + rows.max(1) * row_bytes
+            + CALL_RESULT_TAIL.len(),
+    );
+    out.extend_from_slice(&head);
+    out.extend_from_slice(CALL_RESULT_HEAD);
+    out.extend_from_slice(match shape {
+        RootShape::Rows {
+            cardinality: Cardinality::One,
+            ..
+        } => ROW_KEY,
+        _ => ROWS_KEY,
+    });
+    rowset_writer::write_response_to(&mut out, response, shape).map_err(CallError::Write)?;
+    out.extend_from_slice(CALL_RESULT_TAIL);
+    Ok(out)
+}
+
+/// The reply with an `isError` result and one text block.
+pub(crate) fn error_result(id: &RawValue, message: &str) -> Vec<u8> {
+    let head = result_head(id);
+    let mut out = Vec::with_capacity(head.len() + message.len() + 96);
+    out.extend_from_slice(&head);
+    out.extend_from_slice(br#"{"resultType":"complete","content":[{"type":"text","text":"#);
+    serde_json::to_writer(&mut out, message).expect("a string serializes");
+    out.extend_from_slice(br#"}],"isError":true}}"#);
+    out
+}
+
+/// Why a decoded call did not give rows.
+#[derive(Debug)]
+pub(crate) enum CallError {
+    Plan(plan::PlanError),
+    Execute(execute::FieldError),
+    Write(WriteError),
+    Internal(&'static str),
+}
+
+impl CallError {
+    /// The text of the `isError` result: an internal error's details only when
+    /// the engine exposes them.
+    fn message(&self, expose: engine_types::ExposeInternalErrors) -> String {
+        match self {
+            CallError::Execute(error) => error.to_error_response(expose).message,
+            _ if self.visibility() == ErrorVisibility::Internal
+                && expose == engine_types::ExposeInternalErrors::Censor =>
+            {
+                "internal error".to_owned()
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CallError::Plan(error) => error.fmt(f),
+            CallError::Execute(error) => error.fmt(f),
+            CallError::Write(error) => write!(f, "the connector's response is malformed: {error}"),
+            CallError::Internal(message) => f.write_str(message),
+        }
+    }
+}
+
+impl TraceableError for CallError {
+    fn visibility(&self) -> ErrorVisibility {
+        match self {
+            CallError::Plan(error) => error.visibility(),
+            CallError::Execute(error) => error.visibility(),
+            CallError::Write(_) | CallError::Internal(_) => ErrorVisibility::Internal,
+        }
+    }
+}

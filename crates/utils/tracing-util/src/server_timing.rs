@@ -35,10 +35,12 @@ use opentelemetry::trace::FutureExt;
 pub const SERVER_TIMING: HeaderName = HeaderName::from_static("server-timing");
 
 /// The stage spans the header reports, in pipeline order, each under its span's name. None is
-/// nested in another of the list.
-pub const STAGES: [&str; 13] = [
+/// nested in another of the list. `decode` and `write` are `/mcp`'s: a tool call's body read
+/// into a `QueryRequest`, and its rows written into the reply.
+pub const STAGES: [&str; 15] = [
     "authentication_middleware",
     "create_query_ir",
+    "decode",
     "parse",
     "normalize",
     "generate_ir",
@@ -48,6 +50,7 @@ pub const STAGES: [&str; 13] = [
     "read_response_body",
     "deserialize_response",
     "process_response",
+    "write",
     "assemble_response",
     "serialize_response",
 ];
@@ -61,17 +64,19 @@ pub(crate) fn stage_index(name: &str) -> Option<usize> {
     match name {
         "authentication_middleware" => Some(0),
         "create_query_ir" => Some(1),
-        "parse" => Some(2),
-        "normalize" => Some(3),
-        "generate_ir" => Some(4),
-        "plan" => Some(5),
-        "build_ndc_request" => Some(6),
-        "send_request" => Some(7),
-        "read_response_body" => Some(8),
-        "deserialize_response" => Some(9),
-        "process_response" => Some(10),
-        "assemble_response" => Some(11),
-        "serialize_response" => Some(12),
+        "decode" => Some(2),
+        "parse" => Some(3),
+        "normalize" => Some(4),
+        "generate_ir" => Some(5),
+        "plan" => Some(6),
+        "build_ndc_request" => Some(7),
+        "send_request" => Some(8),
+        "read_response_body" => Some(9),
+        "deserialize_response" => Some(10),
+        "process_response" => Some(11),
+        "write" => Some(12),
+        "assemble_response" => Some(13),
+        "serialize_response" => Some(14),
         _ => None,
     }
 }

@@ -289,3 +289,4 @@ Steps 2, 4 and 5 read only borrowed `&str` and `&RawValue` from the request; not
 - [As built: the per-model tools of each role](0016/as-built/96-per-model-tool-catalog.md)
 - [As built: the decoders of the row tools](0016/as-built/97-row-tool-decoders.md)
 - [As built: the context resources of each role, mokeql://schema and the model cards](0016/as-built/101-context-resources.md)
+- [As built: tools/call for the row tools](0016/as-built/98-tools-call-rows.md)

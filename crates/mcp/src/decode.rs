@@ -98,6 +98,35 @@ impl CompiledTool {
     }
 }
 
+/// The tool's decoder as a seed, for `params.arguments` inside the one pass
+/// over a `tools/call` body (`call.rs`). A serde error is a malformed or
+/// refused argument; the guardrails' refusals, which come after the read,
+/// are the `Err` of its value.
+pub(crate) struct ArgumentsSeed<'t>(pub &'t CompiledTool);
+
+impl<'de> DeserializeSeed<'de> for ArgumentsSeed<'_> {
+    type Value = Result<DecodedCall, ToolError>;
+    fn deserialize<D: de::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        match self.0 {
+            CompiledTool::Query(tool) => ModelArgs { tool, key: None }
+                .deserialize(deserializer)
+                .map(|call| call.finish(tool, None)),
+            CompiledTool::GetByKey(tool, key) => ModelArgs {
+                tool,
+                key: Some(*key),
+            }
+            .deserialize(deserializer)
+            .map(|call| call.finish(tool, Some(*key))),
+            CompiledTool::Aggregate(_) | CompiledTool::Command(_) => {
+                de::IgnoredAny::deserialize(deserializer).map(|_| self.0.decode(b"{}"))
+            }
+        }
+    }
+}
+
 fn decode_model(
     tool: &ModelTool,
     key: Option<usize>,

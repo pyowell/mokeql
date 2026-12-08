@@ -79,7 +79,7 @@ pub(crate) struct Params<'a> {
 }
 
 /// The per-request `_meta` fields 2026-07-28 requires.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub(crate) struct Meta<'a> {
     #[serde(
         rename = "io.modelcontextprotocol/protocolVersion",
@@ -107,6 +107,16 @@ where
     D: Deserializer<'de>,
 {
     <&RawValue>::deserialize(deserializer).map(Some)
+}
+
+/// A string, borrowed from the body unless it has escapes, as a seed.
+pub(crate) struct StrSeed;
+
+impl<'de> serde::de::DeserializeSeed<'de> for StrSeed {
+    type Value = Cow<'de, str>;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        string(deserializer).map(Option::unwrap_or_default)
+    }
 }
 
 /// A string, borrowed from the body unless it has escapes.
