@@ -22,7 +22,7 @@ use open_dds::commands::DataConnectorCommand;
 use open_dds::models::ModelName;
 use open_dds::permissions::Role;
 use open_dds::relationships::{RelationshipName, RelationshipType};
-use open_dds::types::{CustomTypeName, FieldName};
+use open_dds::types::{CustomTypeName, FieldName, OperatorName};
 
 /// What one role sees, in metadata order.
 pub(crate) struct RoleView<'m> {
@@ -57,6 +57,9 @@ pub(crate) struct VisibleField<'m> {
     /// Whether the model's connector has an equality operator for it, so an
     /// `Equals` comparison on it plans.
     pub equality: bool,
+    /// The operator of `comparison` that the connector maps to its equality
+    /// operator: `where` sends it to the planner as `ComparisonOperator::Equals`.
+    pub eq_operator: Option<&'m OperatorName>,
     /// Whether the model's order-by expression makes it orderable.
     pub orderable: bool,
 }
@@ -179,17 +182,34 @@ fn model_view<'m>(
     let ndc_version = source.data_connector.capabilities.supported_ndc_version;
 
     let fields = visible_fields(metadata, role, object_type)
-        .map(|(name, definition)| VisibleField {
-            name,
-            definition,
-            comparison: boolean_expression
-                .and_then(|expression| expression.fields.scalar_fields.get(name)),
-            equality: field_mappings
+        .map(|(name, definition)| {
+            let comparison =
+                boolean_expression.and_then(|expression| expression.fields.scalar_fields.get(name));
+            let connector_eq = field_mappings
                 .and_then(|mappings| mappings.get(name))
                 .and_then(|mapping| mapping.comparison_operators.as_ref())
-                .is_some_and(|operators| operators.get_eq_operator(ndc_version).is_some()),
-            orderable: orderable
-                .is_some_and(|fields| matches!(fields.get(name), Some(OrderableField::Scalar(_)))),
+                .and_then(|operators| operators.get_eq_operator(ndc_version));
+            // The operator the planner resolves to the same connector operator
+            // as `Equals` (`plan/src/filter.rs`, `operator_reverse_lookup`).
+            let eq_operator = comparison.zip(connector_eq).and_then(|(comparison, eq)| {
+                let mapping = comparison
+                    .operator_mapping
+                    .get(&source.data_connector.name)?;
+                comparison
+                    .operators
+                    .keys()
+                    .find(|operator| mapping.get(operator) == eq)
+            });
+            VisibleField {
+                name,
+                definition,
+                comparison,
+                equality: connector_eq.is_some(),
+                eq_operator,
+                orderable: orderable.is_some_and(|fields| {
+                    matches!(fields.get(name), Some(OrderableField::Scalar(_)))
+                }),
+            }
         })
         .collect();
 
@@ -288,6 +308,7 @@ fn function_view<'m>(
                         definition,
                         comparison: None,
                         equality: false,
+                        eq_operator: None,
                         orderable: false,
                     })
                     .collect(),

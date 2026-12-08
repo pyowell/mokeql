@@ -14,13 +14,12 @@ use std::io::Write as _;
 
 use metadata_resolve::{Qualified, QualifiedBaseType, QualifiedTypeName, QualifiedTypeReference};
 use open_dds::aggregates::AggregationFunctionName;
-use open_dds::data_connector::DataConnectorName;
 use open_dds::models::ModelName;
 use open_dds::types::{FieldName, InbuiltType};
 
 use crate::tools::{
     AggregateTool, ArgTable, CommandTool, CompiledTool, Ctx, FieldSet, FieldTable, IncludeTable,
-    Limits, ModelTables, ModelTool,
+    Limits, ModelTables, ModelTool, ValueType,
 };
 
 /// The annotations of every tool.
@@ -75,7 +74,7 @@ pub(crate) fn write_tool(
     match tool {
         CompiledTool::Query(model) => query_schema(&mut schema, ctx, name, model),
         CompiledTool::GetByKey(model, key) => get_schema(&mut schema, ctx, name, model, *key),
-        CompiledTool::Aggregate(aggregate) => aggregate_schema(&mut schema, ctx, aggregate),
+        CompiledTool::Aggregate(aggregate) => aggregate_schema(&mut schema, aggregate),
         CompiledTool::Command(command) => command_schema(&mut schema, ctx, name, command),
     }
     schema.end();
@@ -87,46 +86,26 @@ fn key_fields(model: &ModelTool, key: usize) -> Vec<&str> {
     model.keys[key]
         .args
         .iter()
-        .map(|(_, field)| field_name(&model.tables.fields, *field))
+        .map(|(_, field)| model.tables.fields.name(*field))
         .collect()
-}
-
-fn field_name(fields: &FieldTable, index: usize) -> &str {
-    fields
-        .0
-        .get_index(index)
-        .map_or("", |(name, _)| name.as_str())
 }
 
 fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
     let tables = &*model.tables;
     fields_property(&mut schema.properties, &tables.fields);
-    if where_def(&mut schema.defs, ctx, tables, "where", Some(model)) {
+    if where_def(&mut schema.defs, tables, "where", Some(model)) {
         schema
             .properties
             .raw("where", br##"{"$ref":"#/$defs/where"}"##);
     }
     order_by_property(&mut schema.properties, &tables.fields, &tables.order_fields);
     limit_properties(&mut schema.properties, &tables.limits);
-    include_property(
-        &mut schema.properties,
-        &mut schema.defs,
-        ctx,
-        &model.includes,
-    );
-    if !model.args.0.is_empty() {
-        let mut args = schema.properties.object("args");
-        args_schema(&mut args, ctx, tool, &model.args, &tables.data_connector);
-        args.str("description", "Arguments of the model.");
-        args.end();
-        if model.args.any_required() {
-            schema.required.push("args".to_owned());
-        }
-    }
+    include_property(&mut schema.properties, &mut schema.defs, &model.includes);
+    model_args_property(schema, ctx, tool, model);
     for (argument, field) in &model.flat_args.0 {
-        let (name, field_type) = tables.fields.0.get_index(*field).expect("a field index");
+        let name = tables.fields.name(*field);
         let mut property = schema.properties.object(argument);
-        type_keys(&mut property, ctx, field_type, &tables.data_connector);
+        value_keys(&mut property, &tables.field_types[*field]);
         property.str("description", &format!("Rows whose {name} equals this."));
         property.end();
     }
@@ -135,29 +114,40 @@ fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &
 fn get_schema(
     schema: &mut Schema<'_>,
     ctx: &mut Ctx<'_>,
-    _tool: &str,
+    tool: &str,
     model: &ModelTool,
     key: usize,
 ) {
     let tables = &*model.tables;
     for (argument, field) in &model.keys[key].args {
-        let (name, field_type) = tables.fields.0.get_index(*field).expect("a field index");
+        let name = tables.fields.name(*field);
         let mut property = schema.properties.object(argument);
-        type_keys(&mut property, ctx, field_type, &tables.data_connector);
+        value_keys(&mut property, &tables.field_types[*field]);
         property.str("description", &format!("The {name} of the row."));
         property.end();
         schema.required.push(argument.to_string());
     }
     fields_property(&mut schema.properties, &tables.fields);
-    include_property(
-        &mut schema.properties,
-        &mut schema.defs,
-        ctx,
-        &model.includes,
-    );
+    include_property(&mut schema.properties, &mut schema.defs, &model.includes);
+    model_args_property(schema, ctx, tool, model);
 }
 
-fn aggregate_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, aggregate: &AggregateTool) {
+/// `args`: the model's own arguments, required when one of them is. A
+/// `get_<model>_by_<key>` needs them as much as `query_<model>`.
+fn model_args_property(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
+    if model.args.0.is_empty() {
+        return;
+    }
+    let mut args = schema.properties.object("args");
+    args_schema(&mut args, ctx, tool, &model.args);
+    args.str("description", "Arguments of the model.");
+    args.end();
+    if model.args.any_required() {
+        schema.required.push("args".to_owned());
+    }
+}
+
+fn aggregate_schema(schema: &mut Schema<'_>, aggregate: &AggregateTool) {
     let tables = &*aggregate.model.tables;
     let functions = &aggregate.functions;
 
@@ -180,7 +170,7 @@ fn aggregate_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, aggregate: &Aggr
         if field.count_distinct {
             names.push("count_distinct");
         }
-        let field = field_name(&tables.fields, field.field);
+        let field = tables.fields.name(field.field);
         match groups.iter_mut().find(|(group, _)| *group == names) {
             Some((_, fields)) => fields.push(field),
             None => groups.push((names, vec![field])),
@@ -230,13 +220,7 @@ fn aggregate_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, aggregate: &Aggr
     }
     aggregates.end();
 
-    if where_def(
-        &mut schema.defs,
-        ctx,
-        tables,
-        "where",
-        Some(&aggregate.model),
-    ) {
+    if where_def(&mut schema.defs, tables, "where", Some(&aggregate.model)) {
         schema
             .properties
             .raw("where", br##"{"$ref":"#/$defs/where"}"##);
@@ -259,12 +243,7 @@ fn aggregate_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, aggregate: &Aggr
 fn command_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, command: &CommandTool) {
     for arg in &command.args.0 {
         let mut property = schema.properties.object(arg.name.as_str());
-        type_keys(
-            &mut property,
-            ctx,
-            &arg.argument_type,
-            &command.data_connector,
-        );
+        value_keys(&mut property, &arg.value_type);
         if let Some(text) = &arg.description {
             let text = ctx.describe(tool, &format!("argument {}", arg.name), text);
             property.str("description", &text);
@@ -350,12 +329,7 @@ fn limit_properties(properties: &mut Object<'_>, limits: &Limits) {
 }
 
 /// `include`: one `$defs` entry per relationship, one level deep.
-fn include_property(
-    properties: &mut Object<'_>,
-    defs: &mut Defs,
-    ctx: &mut Ctx<'_>,
-    includes: &IncludeTable,
-) {
+fn include_property(properties: &mut Object<'_>, defs: &mut Defs, includes: &IncludeTable) {
     if includes.0.is_empty() {
         return;
     }
@@ -370,7 +344,7 @@ fn include_property(
         fields_list(&mut fields, &include.tables.fields);
         if include.array {
             let target_where = defs.where_name(&include.tables.target);
-            if where_def(defs, ctx, &include.tables, &target_where, None) {
+            if where_def(defs, &include.tables, &target_where, None) {
                 let reference = fields.key("where");
                 write_ref(reference, &target_where);
             }
@@ -394,13 +368,7 @@ fn include_property(
 /// Adds `$defs/<name>`, the `where` of `tables`, unless it is there already.
 /// With `model`, the relationships `where` may cross are keys too, each to the
 /// target's own `where` (one level). False when there is nothing to filter on.
-fn where_def(
-    defs: &mut Defs,
-    ctx: &mut Ctx<'_>,
-    tables: &ModelTables,
-    name: &str,
-    model: Option<&ModelTool>,
-) -> bool {
+fn where_def(defs: &mut Defs, tables: &ModelTables, name: &str, model: Option<&ModelTool>) -> bool {
     if defs.contains(name) {
         return true;
     }
@@ -408,7 +376,7 @@ fn where_def(
     if let Some(model) = model {
         for (relationship, target) in &model.relationship_filters {
             let target_where = defs.where_name(&target.target);
-            if where_def(defs, ctx, target, &target_where, None) {
+            if where_def(defs, target, &target_where, None) {
                 relationships.push((relationship.as_str(), target_where));
             }
         }
@@ -431,9 +399,9 @@ fn where_def(
         let mut operators = Object::new(&mut comparison);
         operators.raw("type", br#""object""#);
         let mut each = operators.object("properties");
-        for (operator, argument_type) in filter.operators.iter() {
-            let mut schema = each.object(operator.as_str());
-            type_keys(&mut schema, ctx, argument_type, &tables.data_connector);
+        for operator in filter.operators.iter() {
+            let mut schema = each.object(operator.name.as_str());
+            value_keys(&mut schema, &operator.argument);
             schema.end();
         }
         each.raw("_is_null", br#"{"type":"boolean"}"#);
@@ -463,19 +431,13 @@ fn where_def(
 }
 
 /// The properties of a model's or command's arguments, as an open object.
-fn args_schema(
-    object: &mut Object<'_>,
-    ctx: &mut Ctx<'_>,
-    tool: &str,
-    args: &ArgTable,
-    data_connector: &Qualified<DataConnectorName>,
-) {
+fn args_schema(object: &mut Object<'_>, ctx: &mut Ctx<'_>, tool: &str, args: &ArgTable) {
     object.raw("type", br#""object""#);
     let mut properties = object.object("properties");
     let mut required = Vec::new();
     for arg in &args.0 {
         let mut property = properties.object(arg.name.as_str());
-        type_keys(&mut property, ctx, &arg.argument_type, data_connector);
+        value_keys(&mut property, &arg.value_type);
         if let Some(text) = &arg.description {
             let text = ctx.describe(tool, &format!("argument {}", arg.name), text);
             property.str("description", &text);
@@ -492,71 +454,31 @@ fn args_schema(
     object.raw("additionalProperties", b"false");
 }
 
-/// The JSON Schema keys of a value of `type_reference`, into an open object.
-/// Custom scalars take the JSON type of their representation on the
-/// connector; one with none (or JSON, or geometry) accepts any value.
-fn type_keys(
-    object: &mut Object<'_>,
-    ctx: &Ctx<'_>,
-    type_reference: &QualifiedTypeReference,
-    data_connector: &Qualified<DataConnectorName>,
-) {
-    match &type_reference.underlying_type {
-        QualifiedBaseType::List(inner) => {
+/// The JSON Schema keys of a value of `value_type`, into an open object: the
+/// same [`ValueType`] the decoder checks a value against.
+fn value_keys(object: &mut Object<'_>, value_type: &ValueType) {
+    let json_type: &[u8] = match value_type {
+        ValueType::Any => return,
+        ValueType::List(inner) => {
             object.raw("type", br#""array""#);
             let mut items = object.object("items");
-            type_keys(&mut items, ctx, inner, data_connector);
+            value_keys(&mut items, inner);
             items.end();
-        }
-        QualifiedBaseType::Named(QualifiedTypeName::Inbuilt(inbuilt)) => {
-            object.raw(
-                "type",
-                match inbuilt {
-                    InbuiltType::String | InbuiltType::ID => br#""string""#,
-                    InbuiltType::Int => br#""integer""#,
-                    InbuiltType::Float => br#""number""#,
-                    InbuiltType::Boolean => br#""boolean""#,
-                },
-            );
-        }
-        QualifiedBaseType::Named(QualifiedTypeName::Custom(name)) => {
-            if ctx.metadata.object_types.contains_key(name) {
-                object.raw("type", br#""object""#);
-                return;
-            }
-            let Some(scalar) = ctx.metadata.scalar_types.get(name) else {
-                return;
-            };
-            let representation =
-                scalar.representations.get(data_connector).or_else(|| {
-                    match scalar.representations.len() {
-                        1 => scalar.representations.values().next(),
-                        _ => None,
-                    }
-                });
-            if let Some(representation) = representation {
-                representation_keys(object, representation);
-            }
-        }
-    }
-}
-
-fn representation_keys(object: &mut Object<'_>, representation: &ndc_models::TypeRepresentation) {
-    use ndc_models::TypeRepresentation as R;
-    let json_type: &[u8] = match representation {
-        R::Boolean => br#""boolean""#,
-        R::String | R::UUID | R::Date | R::Timestamp | R::TimestampTZ | R::Bytes => br#""string""#,
-        R::Int8 | R::Int16 | R::Int32 => br#""integer""#,
-        R::Float32 | R::Float64 => br#""number""#,
-        // Sent as JSON strings by some connectors, numbers by others.
-        R::Int64 | R::BigInteger => br#"["integer","string"]"#,
-        R::BigDecimal => br#"["number","string"]"#,
-        R::Enum { one_of } => {
-            object.raw("type", br#""string""#);
-            string_array(object.key("enum"), one_of.iter().map(String::as_str));
             return;
         }
-        R::Geography | R::Geometry | R::JSON => return,
+        ValueType::Enum(values) => {
+            object.raw("type", br#""string""#);
+            string_array(object.key("enum"), values.iter().map(String::as_str));
+            return;
+        }
+        ValueType::Boolean => br#""boolean""#,
+        ValueType::Integer => br#""integer""#,
+        ValueType::Number => br#""number""#,
+        ValueType::String => br#""string""#,
+        // Sent as JSON strings by some connectors, numbers by others.
+        ValueType::IntegerOrString => br#"["integer","string"]"#,
+        ValueType::NumberOrString => br#"["number","string"]"#,
+        ValueType::Object => br#""object""#,
     };
     object.raw("type", json_type);
 }

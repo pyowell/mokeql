@@ -6,7 +6,8 @@
 //!   `resources/templates/list` results as prebuilt bytes, and the compiled
 //!   per-model tools (which models, fields, relationships and functions a role
 //!   sees: `visibility.rs`; their tables: `tools.rs`; their JSON Schemas:
-//!   `schema.rs`).
+//!   `schema.rs`; the decoder of their arguments, with the guardrails:
+//!   `decode.rs`).
 //! - [`check_origin`], run before authentication: a present, invalid `Origin` is `403`.
 //! - [`handle`], which answers one POST for an already resolved session: the MCP
 //!   2026-07-28 header and `_meta` checks, JSON-RPC, and the reply.
@@ -37,6 +38,7 @@
 //! 8. `200`, `application/json`, an exact `Content-Length`.
 
 mod catalog;
+mod decode;
 mod handle;
 mod jsonrpc;
 mod names;
@@ -47,6 +49,7 @@ mod tools;
 mod visibility;
 
 pub use catalog::{Catalog, Warning};
+pub use decode::{DecodedCall, ToolError};
 pub use handle::{EngineContext, handle, middleware_error_response};
 pub use origin::{OriginPolicy, check_origin};
 pub use settings::{McpSettings, ToolMode};

@@ -21,12 +21,25 @@ harness = false
 name = "catalog_build"
 harness = false
 
+# Instruction counts of decoding the MCP twin of the reference query
+# (`albums_artist_50`) into a `QueryRequest`, for the pull-request gate.
+[[bench]]
+name = "iai_mcp_decode"
+harness = false
+
+# Time of the same decode (criterion), against the "MCP layer, its own time"
+# budget of ADR 0017.
+[[bench]]
+name = "decode"
+harness = false
+
 [dependencies]
 engine-types = { path = "../engine-types" }
 hasura-authn-core = { path = "../auth/hasura-authn-core" }
 metadata-resolve = { path = "../metadata-resolve" }
 mokeql-brand = { path = "../mokeql-brand" }
 open-dds = { path = "../open-dds" }
+rowset-writer = { path = "../rowset-writer" }
 
 axum = { workspace = true }
 base64 = { workspace = true }
@@ -48,6 +61,8 @@ sha2 = { workspace = true }
 # tests link the one library both see.
 engine = { path = "../engine" }
 synthetic-supergraph = { path = "../utils/synthetic-supergraph" }
+# The invariant test plans every decoded call (planning does no I/O).
+plan = { path = "../plan" }
 
 criterion = { workspace = true }
 http-body-util = { workspace = true }

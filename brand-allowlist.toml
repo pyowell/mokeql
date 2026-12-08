@@ -469,6 +469,8 @@ reason = "Phase B (spec 08, Test fixtures): session variables, claims, dev hosts
 "crates/graphql/graphql-ws/tests/static/metadata.json" = 2
 "crates/jsonapi/tests/jsonapi_golden_tests.rs" = 3
 "crates/jsonapi/tests/static/metadata.json" = 4
+# 3: the two session variables crates/jsonapi/tests/static/metadata.json's permissions read, and the hasura-authn-core import of Session (#97).
+"crates/mcp/src/decode_tests.rs" = 3
 "crates/metadata-resolve/tests/failing/aggregate_expression_in_relationship/data_connector_lacks_nested_fields_aggregates_capability/metadata.json" = 2
 "crates/metadata-resolve/tests/failing/aggregate_expression_in_relationship/disallow_count_distinct_on_models/metadata.json" = 2
 "crates/metadata-resolve/tests/failing/aggregate_expression_in_relationship/disallow_object_relationships/metadata.json" = 2
