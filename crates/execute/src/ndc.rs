@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: sends the connector name header as x-mokeql-connector-name, from mokeql-brand
+// MokeQL modified this upstream file: sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2)
 pub mod client;
 pub mod migration;
 pub mod plugins;
@@ -39,7 +39,7 @@ pub async fn execute_ndc_query(
     execution_span_attribute: &'static str,
     field_span_attribute: String,
     project_id: Option<&ProjectId>,
-) -> Result<NdcQueryResponse, error::FieldError> {
+) -> Result<rowset_writer::RawResponse, error::FieldError> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -86,7 +86,7 @@ pub async fn fetch_from_data_connector(
     query_request: &NdcQueryRequest,
     data_connector: &metadata_resolve::DataConnectorLink,
     project_id: Option<&ProjectId>,
-) -> Result<NdcQueryResponse, client::Error> {
+) -> Result<rowset_writer::RawResponse, client::Error> {
     let tracer = tracing_util::global_tracer();
 
     let plugin_execution_result = execute_pre_ndc_query_request_plugins(
@@ -107,8 +107,16 @@ pub async fn fetch_from_data_connector(
             owned_request = ndc_request;
             &owned_request
         }
-        Some(PreNdcRequestPluginResponse::NdcResponse(ndc_response)) => return Ok(ndc_response),
+        Some(PreNdcRequestPluginResponse::NdcResponse(ndc_response)) => {
+            return Ok(ndc_response.into_raw());
+        }
     };
+
+    // A pre-NDC-response plugin gets and returns a typed response, so with one configured for
+    // this connector the response is decoded typed (ADR 0014 step 2).
+    let decode_raw = !plugins
+        .pre_ndc_response_plugins
+        .contains_key(&data_connector.name);
 
     let response = tracer
         .in_span_async(
@@ -129,12 +137,24 @@ pub async fn fetch_from_data_connector(
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
                     };
-                    client::query_post(ndc_config, query_request).await
+                    if decode_raw {
+                        client::query_post_raw(ndc_config, query_request)
+                            .await
+                            .map(Fetched::Raw)
+                    } else {
+                        client::query_post(ndc_config, query_request)
+                            .await
+                            .map(Fetched::Typed)
+                    }
                     // .map_err(error::RequestError::from) // error::Error -> InternalError -> Error
                 })
             },
         )
         .await?;
+    let response = match response {
+        Fetched::Raw(response) => return Ok(response),
+        Fetched::Typed(response) => response,
+    };
 
     let response = execute_pre_ndc_query_response_plugins(
         &plugins.pre_ndc_response_plugins,
@@ -147,7 +167,13 @@ pub async fn fetch_from_data_connector(
     .await?
     .unwrap_or(response);
 
-    Ok(response)
+    Ok(response.into_raw())
+}
+
+/// A query response as the client decoded it: raw, or typed for a plugin.
+enum Fetched {
+    Raw(rowset_writer::RawResponse),
+    Typed(NdcQueryResponse),
 }
 
 // This function appends engine-managed protocol headers to the HeaderMap defined

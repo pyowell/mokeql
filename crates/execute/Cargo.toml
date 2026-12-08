@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: depends on mokeql-brand for the connector name header
+# MokeQL modified this upstream file: depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2)
 [package]
 name = "execute"
 version.workspace = true
@@ -19,6 +19,7 @@ pre-ndc-request-plugin = { path = "../plugins/pre-ndc-request-plugin" }
 pre-ndc-response-plugin = { path = "../plugins/pre-ndc-response-plugin" }
 open-dds = { path = "../open-dds" }
 plan-types = { path = "../plan-types" }
+rowset-writer = { path = "../rowset-writer" }
 tracing-util = { path = "../utils/tracing-util" }
 
 async-recursion = { workspace = true }

@@ -34,6 +34,8 @@ prototype = ["dep:simd-json"]
 
 [dependencies]
 base64 = { workspace = true }
+# The connector's buffered body, which raw rows point into (`RawResponse`).
+bytes = { workspace = true }
 http = { workspace = true }
 # ndc-models' rows are indexmap's maps, and it does not re-export the crate.
 indexmap = { workspace = true }

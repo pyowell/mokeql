@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: reads the connector response body in its own span, apart from decoding it
+// MokeQL modified this upstream file: reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2)
 use std::{borrow::Cow, fmt};
 
 use metadata_resolve::data_connectors::NdcVersion;
@@ -6,6 +6,7 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
+use rowset_writer::RawResponse;
 use tokio_util::io::StreamReader;
 use tracing_util::{SpanVisibility, Successful};
 
@@ -645,6 +646,74 @@ fn construct_request(
         .into_inner()
 }
 
+/// POST on /query endpoint, decoded with raw leaves (ADR 0014 step 2): the
+/// buffered body is kept, and each column value is its byte range in it. A
+/// body the raw decode refuses is decoded typed, for the typed decode's
+/// result or its error.
+pub(crate) async fn query_post_raw(
+    configuration: Configuration<'_>,
+    query_request: &NdcQueryRequest,
+) -> Result<RawResponse, Error> {
+    let tracer = tracing_util::global_tracer();
+    tracer
+        .in_span_async(
+            "query_post",
+            "Post request for query",
+            SpanVisibility::Internal,
+            || {
+                Box::pin(async {
+                    let url = append_path(configuration.base_path, &["query"])?;
+                    let response_size_limit = configuration.response_size_limit;
+                    let body = match query_request {
+                        NdcQueryRequest::V01(req) => {
+                            let request = construct_request(
+                                configuration,
+                                NdcVersion::V01,
+                                reqwest::Method::POST,
+                                url,
+                                |r| r.json(req),
+                            );
+                            read_response(request, response_size_limit, NdcErrorResponse::V01)
+                                .await?
+                        }
+                        NdcQueryRequest::V02(req) => {
+                            let request = construct_request(
+                                configuration,
+                                NdcVersion::V02,
+                                reqwest::Method::POST,
+                                url,
+                                |r| r.json(req),
+                            );
+                            read_response(request, response_size_limit, NdcErrorResponse::V02)
+                                .await?
+                        }
+                    };
+                    tracer.in_span(
+                        "deserialize_response",
+                        "Deserialize response",
+                        SpanVisibility::Internal,
+                        || decode_query_response(query_request, &body),
+                    )
+                })
+            },
+        )
+        .await
+}
+
+fn decode_query_response(
+    query_request: &NdcQueryRequest,
+    body: &bytes::Bytes,
+) -> Result<RawResponse, Error> {
+    if let Ok(response) = RawResponse::decode(body.clone()) {
+        return Ok(response);
+    }
+    let response = match query_request {
+        NdcQueryRequest::V01(_) => NdcQueryResponse::V01(serde_json::from_slice(body)?),
+        NdcQueryRequest::V02(_) => NdcQueryResponse::V02(serde_json::from_slice(body)?),
+    };
+    Ok(response.into_raw())
+}
+
 /// Execute a request and deserialize the JSON response
 async fn execute_request<TResponse, TResponseError, F>(
     request: reqwest::RequestBuilder,
@@ -653,6 +722,26 @@ async fn execute_request<TResponse, TResponseError, F>(
 ) -> Result<TResponse, Error>
 where
     TResponse: DeserializeOwned,
+    TResponseError: DeserializeOwned,
+    F: FnOnce(TResponseError) -> NdcErrorResponse + Send,
+{
+    let body = read_response(request, response_size_limit, to_error).await?;
+    let tracer = tracing_util::global_tracer();
+    tracer.in_span(
+        "deserialize_response",
+        "Deserialize response",
+        SpanVisibility::Internal,
+        || serde_json::from_slice(&body).map_err(Error::from),
+    )
+}
+
+/// Execute a request and read the whole body of a successful response
+async fn read_response<TResponseError, F>(
+    request: reqwest::RequestBuilder,
+    response_size_limit: Option<usize>,
+    to_error: F,
+) -> Result<bytes::Bytes, Error>
+where
     TResponseError: DeserializeOwned,
     F: FnOnce(TResponseError) -> NdcErrorResponse + Send,
 {
@@ -679,7 +768,7 @@ where
     // Connector network time ends when the whole body is read (and decompressed); decoding
     // it is a span of its own, so the two can be told apart. An error response is read and
     // decoded here, as it was before the split.
-    let body = tracer
+    tracer
         .in_span_async(
             "read_response_body",
             "Read the response body",
@@ -700,14 +789,7 @@ where
                 })
             },
         )
-        .await?;
-
-    tracer.in_span(
-        "deserialize_response",
-        "Deserialize response",
-        SpanVisibility::Internal,
-        || serde_json::from_slice(&body).map_err(Error::from),
-    )
+        .await
 }
 
 /// Build an error from the response status and content

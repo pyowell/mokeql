@@ -39,23 +39,30 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/engine/src/state.rs` | builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015) |
 | `crates/engine/src/types.rs` | adds the MCP catalog to the engine state, and the tier1 field, the tier 1 caches of this metadata version (ADR 0015) |
 | `crates/engine/tests/common.rs` | compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1) |
-| `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header |
+| `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2) |
+| `crates/execute/src/execute.rs` | query results are raw rows (rowset_writer::RawResponse) with the connector body kept, not typed RowSets (ADR 0014 step 2) |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
-| `crates/execute/src/execute/remote_joins.rs` | sibling remote join nodes fetch their right-hand sides concurrently, then merge in order |
-| `crates/execute/src/ndc.rs` | sends the connector name header as x-mokeql-connector-name, from mokeql-brand |
-| `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it |
+| `crates/execute/src/execute/remote_joins.rs` | sibling remote join nodes fetch their right-hand sides concurrently, then merge in order; joins on raw rows (rowset_writer::RawResponse), the right-hand rows parsed (ADR 0014 step 2) |
+| `crates/execute/src/execute/remote_joins/collect.rs` | collects join arguments from raw rows, parsing the join columns on demand (ADR 0014 step 2) |
+| `crates/execute/src/execute/remote_joins/join.rs` | writes the right-hand rows into raw left-hand rows as parsed leaves (ADR 0014 step 2) |
+| `crates/execute/src/execute/remote_predicates.rs` | builds the column comparisons from raw rows, parsing only the columns it reads (ADR 0014 step 2) |
+| `crates/execute/src/ndc.rs` | sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2) |
+| `crates/execute/src/ndc/client.rs` | reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2) |
+| `crates/execute/src/ndc/types.rs` | converts a typed query response into raw rows of parsed leaves (ADR 0014 step 2) |
 | `crates/graphql/frontend/Cargo.toml` | adds rowset-writer, which writes GraphQL responses (ADR 0014 step 1), and the process-response-differential feature the tests use to check it against the old code; depends on tier1-cache for the tier 1 caches on the GraphQL path (ADR 0015) |
 | `crates/graphql/frontend/src/execute.rs` | root fields carry raw JSON from rowset-writer; _entities joins its raw values into one array and introspection converts its Value once (ADR 0014 step 1) |
 | `crates/graphql/frontend/src/execute/types.rs` | root field values are the raw JSON bytes rowset-writer wrote (ADR 0014 step 1) |
 | `crates/graphql/frontend/src/lib.rs` | exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015) |
-| `crates/graphql/frontend/src/process_response.rs` | compiles GraphQL output shapes and writes responses straight to bytes through rowset-writer (ADR 0014 step 1) |
+| `crates/graphql/frontend/src/process_response.rs` | compiles GraphQL output shapes and writes responses straight to bytes through rowset-writer (ADR 0014 step 1), from raw rows (step 2) |
 | `crates/graphql/frontend/src/query.rs` | adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015) |
 | `crates/graphql/frontend/src/steps.rs` | names the normalize span after its stage of the latency budget |
 | `crates/graphql/frontend/src/types.rs` | adds the assemble_response span of the latency budget |
+| `crates/graphql/graphql-ws/src/protocol/subscribe.rs` | hands the connector's raw rows to process_response (ADR 0014 step 2) |
 | `crates/graphql/graphql-ws/tests/common.rs` | clients select the role with x-mokeql-role |
 | `crates/graphql/graphql-ws/tests/mod.rs` | clients select the role with x-mokeql-role |
 | `crates/graphql/lang-graphql/src/http.rs` | response data holds raw JSON per root field and is written into a buffer sized from it, not through axum::Json (ADR 0014 step 1) |
 | `crates/jsonapi/Cargo.toml` | depends on mokeql-brand for the product name |
+| `crates/jsonapi/src/handler.rs` | converts the raw rows of a query result into typed RowSets (ADR 0014 step 2) |
 | `crates/jsonapi/src/middleware.rs` | sends Server-Timing with the stage durations on every JSON:API response |
 | `crates/jsonapi/src/schema.rs` | the OpenAPI title is MokeQL JSON:API (alpha), from mokeql-brand |
 | `crates/metadata-resolve/Cargo.toml` | adds the iai_metadata_resolve instruction-count bench for the pull-request gate, and depends on mokeql-brand for the session variable prefixes |

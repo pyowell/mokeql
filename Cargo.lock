@@ -2404,6 +2404,7 @@ dependencies = [
  "pre-ndc-response-plugin",
  "pretty_assertions",
  "reqwest 0.12.28",
+ "rowset-writer",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -5683,6 +5684,7 @@ name = "rowset-writer"
 version = "3.0.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "criterion",
  "dhat",
  "http",

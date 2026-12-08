@@ -29,17 +29,21 @@ mod error;
 pub mod raw;
 mod raw_value;
 mod row;
+mod rows;
 mod shape;
 #[cfg(feature = "prototype")]
 pub mod tape;
 mod write;
+mod write_response;
 
 pub use error::WriteError;
+pub use rows::{Cell, Leaf, RawResponse, RawRow, RawRowSet, Span};
 pub use shape::{
     AggregateField, AggregateShape, Cardinality, CommandShape, FieldSource, GlobalIdColumn,
     OutputShape, ResponseConfig, RootShape,
 };
 pub use write::{Written, write, write_procedure_result, write_procedure_result_raw, write_raw};
+pub use write_response::{write_response, write_response_to};
 
 /// The column a command's value comes in, in each row of its `RowSet`.
 pub const COMMAND_VALUE_COLUMN: &str = "__value";

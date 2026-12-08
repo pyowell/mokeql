@@ -1,11 +1,13 @@
-// MokeQL modified this upstream file: compiles GraphQL output shapes and writes responses straight to bytes through rowset-writer (ADR 0014 step 1)
+// MokeQL modified this upstream file: compiles GraphQL output shapes and writes responses straight to bytes through rowset-writer (ADR 0014 step 1), from raw rows (step 2)
 //! The GraphQL compiler of output shapes (ADR 0014,
 //! `docs/adr/0014-serialize-straight-from-rowset.md`): a root field's
 //! normalized selection set, its `OutputAnnotation`s and its
 //! `ProcessResponseAs` become a `rowset_writer::RootShape`, and
 //! `rowset_writer` writes the connector's `RowSet`s through it straight to
 //! JSON bytes. There is no `serde_json::Value` tree per row any more; the
-//! bytes are the ones upstream's `Value` tree serialized to.
+//! bytes are the ones upstream's `Value` tree serialized to, except that a
+//! query's column values pass through from the connector's bytes as it wrote
+//! them (ADR 0014 step 2: raw leaves).
 
 use metadata_resolve::http::SerializableHeaderMap;
 use serde_json::value::RawValue;
@@ -53,9 +55,11 @@ impl ProcessedResponse {
     }
 }
 
+// The response, and the connector's body its rows point into, end here.
+#[allow(clippy::needless_pass_by_value)]
 pub fn process_response(
     selection_set: &normalized_ast::SelectionSet<'_, GDS>,
-    rows_sets: Vec<ndc_models::RowSet>,
+    rows_sets: rowset_writer::RawResponse,
     process_response_as: &ProcessResponseAs,
 ) -> Result<ProcessedResponse, execute::FieldError> {
     let tracer = tracing_util::global_tracer();
@@ -66,7 +70,7 @@ pub fn process_response(
         || {
             let result = write_query_response(selection_set, &rows_sets, process_response_as);
             #[cfg(all(feature = "process-response-differential", debug_assertions))]
-            value_tree::check(selection_set, rows_sets, process_response_as, &result);
+            value_tree::check(selection_set, &rows_sets, process_response_as, &result);
             result
         },
     )
@@ -74,15 +78,16 @@ pub fn process_response(
 
 fn write_query_response(
     selection_set: &normalized_ast::SelectionSet<'_, GDS>,
-    rows_sets: &[ndc_models::RowSet],
+    rows_sets: &rowset_writer::RawResponse,
     process_response_as: &ProcessResponseAs,
 ) -> Result<ProcessedResponse, execute::FieldError> {
     // A missing `RowSet` is the first error, as before shapes were compiled.
-    if rows_sets.is_empty() {
+    if rows_sets.rowsets().is_empty() {
         return Err(missing_rowset());
     }
     let root = compile_root(selection_set, process_response_as)?;
-    let (response, written) = rowset_writer::write_raw(rows_sets, &root).map_err(field_error)?;
+    let (response, written) =
+        rowset_writer::write_response(rows_sets, &root).map_err(field_error)?;
     Ok(ProcessedResponse::written(response, written))
 }
 

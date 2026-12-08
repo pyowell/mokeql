@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: hands the connector's raw rows to process_response (ADR 0014 step 2)
 use super::types::{ConnectionInitState, OperationId, ServerMessage};
 use crate::metrics::WebSocketMetrics;
 use crate::poller;
@@ -450,11 +451,10 @@ async fn execute<M: WebSocketMetrics>(
                                             None,
                                         )
                                         .await?;
-                                        // Process response
-                                        let response_rowsets = response.as_latest_rowsets();
+                                        // Process response (raw rows, ADR 0014 step 2)
                                         let processed_response = process_response(
                                             selection_set,
-                                            response_rowsets,
+                                            response,
                                             &process_response_as,
                                         );
                                         let root_fields = IndexMap::from([(

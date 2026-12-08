@@ -167,3 +167,4 @@ There is also a tension with step 2. serde_json's `RawValue` works only with ser
 - [As built: crates/rowset-writer, the writer and its micro bench](0014/as-built/77-rowset-writer.md)
 - [As built: step 2 and the JSON libraries, measured on the rowset_write bench](0014/as-built/83-step-2-and-json-libraries.md)
 - [As built: GraphQL responses written through rowset-writer from compiled output shapes](0014/as-built/82-graphql-output-shapes.md)
+- [As built: connector responses decoded with raw leaves, column values passed straight through](0014/as-built/88-raw-leaf-passthrough.md)
