@@ -8,7 +8,7 @@ Paul's goal of Dec 7, 2026 is "no degradation across 500k concurrent user sessio
 
 - **No per-session server state.** A node keeps nothing keyed by a session, token, user or connection beyond the open connection itself. Any node answers any request, so the fleet scales by adding nodes, and a balancer needs no affinity.
 - **Caches are keyed by what their stage reads, never by session identity.** The normalized-query cache, the persisted-query store and the per-role catalogs are keyed by query and role (with variable values where the stage reads them), so every session of a role shares them. Two caches must key on session variables to be correct: [ADR 0015](0015-tier-1-caches.md)'s plan cache and [ADR 0008](0008-caching-is-opt-in-and-guarded.md)'s result cache. That is a tension with this goal, stated below with what each would need at 500,000 sessions. It is not settled here.
-- **JWT verification.** Decoding keys are built once and JWKS documents are cached per URL, both shared by every session. Upstream today parses the key on every request and, in JWK-URL mode, fetches the JWKS over HTTP on every request. Verified tokens are not cached, unless the JWT stage misses its budget.
+- **JWT verification.** Decoding keys are built once and JWKS documents are cached per URL, both shared by every session. Upstream today parses the key on every request and, in JWK-URL mode, fetches the JWKS over HTTP on every request. Verified tokens are cached in a bounded, short-lived, node-local cache (Paul's decision of Dec 8, 2026, section 3).
 - **Connections.** HTTP/1.1 keep-alive and HTTP/2 with an idle timeout, a header-read timeout, a stream limit per connection and a connection bound per node.
 - **MCP.** `/mcp` holds **0 bytes** of protocol session state, because MCP 2026-07-28 has no sessions. Anything a later decision adds is capped at 256 bytes and must travel with the client, not live in a server map.
 - **Connector pools are sized on purpose.** Each data connector gets a per-node limit on requests in flight, and the idle pool matches it. Today the shared `reqwest::Client` has no limit at all.
@@ -85,7 +85,26 @@ Session verification stays per request: each request's signature, expiry, issuer
   - A token with a `kid` that is not cached triggers one refresh. Refreshes are joined (one fetch in flight per URL) and rate-limited to one every 10 s per URL, so a flood of tokens with made-up `kid`s cannot turn into a flood of fetches.
   - When a refresh fails, the last good keys are used for up to 24 h after they were fetched, and the failure is logged and counted. Past that, requests fail as they do today.
   - The 60 s fetch timeout stays, but no request waits for a refresh while there are cached keys whose freshness has merely run out. That request uses the cached keys, and the refresh runs in the background.
-- **Verified tokens are not cached.** A token-to-claims cache would be keyed by the token, which is per-session state (section 1). Verification is CPU only: the "Auth, JWT" budget row is 10 / 50 µs and is not measured yet. The load test measures it with every session holding its own token. **Only if** the JWT stage misses that budget on the fleet workload does a token cache come back as an option. Its key would be the full token bytes, its TTL at most min(`exp` − now, 60 s), and it would have a global byte bound. Its bytes would then count toward the per-session budget, so H3 would be re-measured with it on.
+- **Verified tokens are cached, bounded and short-lived** (decided by Paul, Dec 8, 2026: "Build keys once and add the bounded verified-token cache"). The first version of this ADR held the cache back unless the JWT stage missed its budget. [#154](https://github.com/pyowell/mokeql/pull/154) measured it (one core, one batched run, [as-built note](0020/as-built/153-jwt-rs256-3072.md)) and it does miss, at both key sizes:
+
+  | Per token, RS256 | Instructions | Wall time (median) | Key build alone | Without the key build |
+  | --- | ---: | ---: | ---: | ---: |
+  | 2048-bit | 503,055 | 17.67 µs | 69,239 (1.96 µs) | about 15.7 µs |
+  | 3072-bit | 964,650 | 32.61 µs | 86,229 (2.57 µs) | about 30.0 µs |
+
+  Spec 02's "Auth, JWT" row is 10 µs p50 / 50 µs p99. Building the key once removes only about 2 µs; the signature check is the cost, and 3072-bit keys (Clerk's new default) nearly double it. A cache hit replaces the signature check with a digest and a lookup. The constraints, each of which the build must meet and test:
+
+  - **Keys.** Decoding keys are built once, at config load and on each JWKS refresh, never per request (the first bullet of this section).
+  - **Key of an entry: a digest of the full token bytes** (SHA-256, collision-resistant), never a prefix, never the claims alone. A token that differs by one byte misses. An entry holds the verified result (the identity inputs and the `exp` and `nbf` the check read), not the token.
+  - **Lifetime.** An entry lives until the earlier of the token's `exp` and a configurable maximum, **30 s by default** (conservative on purpose: it is also the longest a revoked token or a removed key can stay accepted). Every hit re-checks `nbf` and `exp` against the current time, so a cached token never outlives its own expiry or acts before its start.
+  - **What is never cached.** A token without `exp`. Any failure (bad signature, expired, wrong issuer or audience, unknown `kid`): a failed token costs a full check every time, so a flood of bad tokens cannot fill the cache.
+  - **Key rotation.** When a JWKS refresh changes the key set, entries tied to a removed `kid` are invalidated, or the whole cache is cleared, whichever is simpler to make correct. A fixed key (PEM or secret) that changes with the config clears the cache.
+  - **A byte bound, not only an entry bound.** The cache has a configurable cap in bytes on the weighed size of its entries (**32 MiB by default**), a node-wide bound and not a per-session one. Eviction costs O(1) per operation. At 500,000 sessions the cache cannot grow with the sessions: past the cap it evicts, and a session whose entry was evicted pays one full check (the hit ratio falls, memory does not rise). The cap counts toward the node's memory and H3 is re-measured with it full.
+  - **Low contention.** The hot path takes no global lock: a sharded or lock-free structure (the workspace already has `moka` with a weigher, per-entry expiry and O(1) eviction, as in [ADR 0015](0015-tier-1-caches.md)'s tier 1 caches).
+  - **Off switch and the revocation lag.** The operator can turn the cache off (and set the maximum lifetime and the cap). The docs say plainly that with the cache on, a token whose user was disabled, or whose signing key was revoked at the issuer without a JWKS change, is still accepted for at most the lifetime (30 s by default) or the token's `exp`, whichever is earlier.
+  - **No identity in a shared place.** The cache is local to the node and is never shared or sent anywhere; no header carries it. Operator-facing names, if any are exposed, are `x-mokeql-*` or MokeQL setting names.
+
+  Section 1's rule is kept: this is the one place where state is keyed by a token, and this decision is the "reason in an ADR" that rule asks for. The state is bounded by bytes, short-lived, rebuilt from the token on a miss, and a node that has none answers any request.
 - **Webhook mode is out of the target.** It costs a network round trip per request (spec 03). Caching webhook results (spec 03: "only with a short TTL keyed by token hash") is per-session state and is not proposed here.
 
 **Upstream files.** The key and JWKS caches edit the JWT crate's `jwt.rs` and the place where its config is resolved, and each edited file gets its notice ([ADR 0012](0012-patch-list-generated-from-notices-in-files.md)). The cache itself is MokeQL's own code. Size: about 2 upstream files and 40 to 80 lines (estimate).
@@ -198,7 +217,7 @@ The engine uses mimalloc. If its retained pages blur the figure, the result also
 ## Considered options
 
 - **Balancer affinity (sticky sessions).** It would let per-session caches hit, the plan cache in particular. Rejected as the default: a node failure moves its sessions all at once, load follows sessions rather than requests, and it ties H5 to the balancer. It stays an option for #86 (section 2, (b)).
-- **A verified-token cache by default.** Rejected while the JWT stage meets its budget. It is per-session state (section 3).
+- **No verified-token cache.** The first position. Reversed by Paul on Dec 8, 2026 after #154 showed the JWT stage over its budget at both key sizes (section 3). What remains rejected is an unbounded or long-lived cache, one keyed by a prefix or the claims, and one shared between nodes.
 - **Shedding on CPU or latency signals instead of an in-flight limit.** These are harder to test offline and react after the fact. They are kept as inputs to an adaptive limit if the fixed one fails.
 - **A LIFO queue under overload** (newest first, so the requests still likely to be wanted are served). It gives better goodput when clients time out, but it is unfair to the oldest waiters. FIFO with W bounding the wait gives the same bound on staleness and is simpler. Revisit if H4(e) fails.
 - **tower's `ConcurrencyLimitLayer` plus `LoadShedLayer`.** Rejected: one waits without bound and the other has no queue (section 7).
@@ -214,6 +233,7 @@ The engine uses mimalloc. If its retained pages blur the figure, the result also
 - **New code:**
   - `crates/admission`;
   - a JWKS and key cache beside the JWT crate;
+  - a bounded verified-token cache in the same place (section 3);
   - per-connector permits in `HttpContext`;
   - the serve loop in `main.rs`.
 
@@ -232,7 +252,7 @@ These are for Paul. Each is decided later, not here.
 6. **The per-session plan cache (#86)** and **coalescing at high concurrency (#120, ADR 0018)** stay open. Section 2 says what each would need at 500,000 sessions.
 7. **Balancer affinity.** Is sticky routing ever acceptable, for example to let the plan cache hit? This ADR assumes not.
 8. **Webhook authentication.** Is it right to leave webhook mode out of the 500,000-session target?
-9. **A verified-token cache** is held back unless the JWT stage misses its budget. Is that the right trigger?
+9. ~~**A verified-token cache** is held back unless the JWT stage misses its budget. Is that the right trigger?~~ Resolved by Paul, Dec 8, 2026: build keys once and add the bounded verified-token cache, with the constraints in section 3. Still open inside it: the default lifetime (30 s) and byte cap (32 MiB) are proposals the load test tunes, and the operator-facing setting names are Paul's.
 10. **Working sets (#42)** need their own memory budget and node placement when they are designed. Should they live in the database (temp tables) by default at fleet scale, so nodes stay stateless?
 
 ## Notes as built
