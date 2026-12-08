@@ -84,7 +84,7 @@ An AgentContext limit (max rows, required filters) that only narrows what a role
 ## Caching
 
 **Tier 1 cache**:
-A cache of a pure function of the request's inputs: metadata, role, query text, operation name and variable values, and for the plan cache also session variables and forwarded headers (normalized query, plan cache, per-role schema; ADR 0015). It holds no data and cannot go stale, so it is always on, and a cache instance lives per metadata version.
+A cache of a pure function of the request's inputs: metadata, role, query text, operation name and variable values, and for the plan cache also session variables and forwarded headers (normalized query, plan cache, per-role schema, and MCP's decoded calls; ADR 0015, ADR 0021). It holds no data and cannot go stale, so it is always on, and a cache instance lives per metadata version.
 
 **Persisted query**:
 A request sent by the SHA-256 of its query text instead of the text (Apollo's automatic persisted queries protocol), which the engine looks up in its tier 1 caches; optional, for speed, never an allowlist (ADR 0019).

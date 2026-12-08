@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::cards::{self, CardCache, ResourceMap, RoleResources};
 use crate::compact;
 use crate::decode::{Decoded, DecodedCall, ToolError};
+use crate::decoded_calls::{CallCache, DecodedCalls};
 use crate::jsonrpc::PROTOCOL_VERSION;
 use crate::settings::{McpSettings, ToolMode};
 use crate::tools::{self, CompiledTool, Ctx, ModelCache, RoleTools};
@@ -148,10 +149,12 @@ impl Catalog {
         authorization_presets(metadata, &mut warnings);
         let mut cache = ModelCache::new();
         let mut cards = CardCache::new();
+        let calls = CallCache::new();
         let roles = metadata
             .roles
             .iter()
-            .map(|role| {
+            .enumerate()
+            .map(|(index, role)| {
                 let selectable = selectable_models(metadata, role);
                 let per_model = match settings.tool_mode {
                     ToolMode::PerModel => true,
@@ -176,13 +179,23 @@ impl Catalog {
                 };
                 (
                     role.clone(),
-                    RoleCatalog::new(settings, MetadataRole::Known(resources), Some(tools)),
+                    RoleCatalog::new(
+                        settings,
+                        MetadataRole::Known(resources),
+                        Some(tools),
+                        calls.for_role(u32::try_from(index).unwrap_or(u32::MAX)),
+                    ),
                 )
             })
             .collect();
         let catalog = Catalog {
             roles,
-            unknown_role: RoleCatalog::new(settings, MetadataRole::Unknown, None),
+            unknown_role: RoleCatalog::new(
+                settings,
+                MetadataRole::Unknown,
+                None,
+                DecodedCalls::uncached(),
+            ),
         };
         (catalog, warnings.into_iter().collect())
     }
@@ -262,10 +275,17 @@ pub(crate) struct RoleCatalog {
     pub resources: ResourceMap,
     /// The tools of `tools_list`, by name, in listing order.
     pub tools: IndexMap<Box<str>, CompiledTool>,
+    /// The catalog's decoded-call cache, as this role keys it.
+    pub calls: DecodedCalls,
 }
 
 impl RoleCatalog {
-    fn new(settings: &McpSettings, role: MetadataRole, tools: Option<RoleTools>) -> Self {
+    fn new(
+        settings: &McpSettings,
+        role: MetadataRole,
+        tools: Option<RoleTools>,
+        calls: DecodedCalls,
+    ) -> Self {
         let capabilities = match &role {
             MetadataRole::Known(_) => json!({
                 "tools": { "listChanged": false },
@@ -300,6 +320,7 @@ impl RoleCatalog {
             ),
             resources,
             tools,
+            calls,
         }
     }
 }

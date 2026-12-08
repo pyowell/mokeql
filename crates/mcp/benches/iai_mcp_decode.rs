@@ -1,10 +1,19 @@
 //! Instruction counts of one tool-call decode, for the pull-request gate.
 //!
 //! The MCP twin of the reference query `albums_artist_50`: `query_albums` with
-//! `fields`, `order_by`, `limit: 50` and an `include` of `Artist`, decoded from
-//! its argument bytes into a `QueryRequest` and its output shape (ADR 0016,
-//! "Instruction-count gate"). The catalog is built in the setup, which is not
-//! counted; the decoded call is returned, so freeing it is not counted either.
+//! `fields`, `order_by`, `limit: 50` and an `include` of `Artist`.
+//!
+//! - `decode`: its argument bytes decoded into a `QueryRequest` and its output
+//!   shape (ADR 0016, "Instruction-count gate"), uncached.
+//! - `read_call`: the whole `decode` span of its `tools/call` body (the MCP
+//!   headers, the body read in one pass with the protocol checks, and the
+//!   call): `uncached`, with no decoded-call cache; `miss`, the call decoded
+//!   and admitted; `hit`, the call from the cache (#142). The cache holds 63
+//!   other calls first, so neither looks up an empty map (as `iai_tier1`
+//!   does). ADR 0015's keep rule reads `hit` and `miss` against `uncached`.
+//!
+//! The catalog is built in the setup, which is not counted; the decoded call
+//! is returned, so freeing it is not counted either.
 //!
 //! `cargo xtask bench-gate` runs every `iai_*` bench target of the workspace on a
 //! pull request's head and on its merge base, and fails on an instruction-count
@@ -13,8 +22,9 @@
 
 use std::hint::black_box;
 
+use http::HeaderMap;
 use iai_callgrind::{library_benchmark, library_benchmark_group, main};
-use mcp::{Catalog, DecodedCall};
+use mcp::{Catalog, DecodedCall, ToolsCallRead, decoded_call_entries};
 use open_dds::permissions::Role;
 
 mod common;
@@ -42,9 +52,70 @@ fn decode(input: (Catalog, Role)) -> ((Catalog, Role), DecodedCall) {
     (input, call)
 }
 
+/// What a `read_call` reads, kept for the whole run, so that what the read
+/// borrows outlives it.
+struct Read {
+    catalog: Catalog,
+    role: Role,
+    headers: HeaderMap,
+    cached: bool,
+}
+
+/// The catalog with 63 other calls of the reference tool in its cache (the
+/// reference body with another `limit`), and the reference call too when
+/// `hit`.
+fn setup_read(cached: bool, hit: bool) -> &'static Read {
+    let read: &'static Read = Box::leak(Box::new(Read {
+        catalog: common::chinook_catalog(),
+        role: Role::new(common::ROLE),
+        headers: common::headers(),
+        cached,
+    }));
+    let reference = std::str::from_utf8(common::BODY).expect("UTF-8");
+    for limit in (1..=64).filter(|limit| *limit != 50) {
+        let body = reference.replace(r#""limit":50"#, &format!(r#""limit":{limit}"#));
+        let other = read
+            .catalog
+            .read_tools_call(&read.role, &read.headers, body.as_bytes());
+        assert!(other.decoded());
+    }
+    if hit {
+        let reference = read
+            .catalog
+            .read_tools_call(&read.role, &read.headers, common::BODY);
+        assert!(reference.decoded());
+    }
+    // The cache's pending work done, so that the measured read does not do
+    // it: moka batches an insert's bookkeeping and runs it on a later call.
+    decoded_call_entries(&read.catalog, &read.role);
+    read
+}
+
+#[library_benchmark]
+#[bench::uncached(setup_read(false, false))]
+#[bench::miss(setup_read(true, false))]
+#[bench::hit(setup_read(true, true))]
+fn read_call(input: &'static Read) -> ToolsCallRead<'static> {
+    let read = if input.cached {
+        input.catalog.read_tools_call(
+            black_box(&input.role),
+            black_box(&input.headers),
+            black_box(common::BODY),
+        )
+    } else {
+        input.catalog.read_tools_call_uncached(
+            black_box(&input.role),
+            black_box(&input.headers),
+            black_box(common::BODY),
+        )
+    };
+    assert!(read.decoded());
+    read
+}
+
 library_benchmark_group!(
     name = mcp_decode;
-    benchmarks = decode
+    benchmarks = decode, read_call
 );
 
 main!(library_benchmark_groups = mcp_decode);

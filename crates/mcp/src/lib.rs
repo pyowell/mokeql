@@ -39,8 +39,9 @@
 //! 7. Dispatch: the prebuilt bytes; a `cursor` is `-32602`; an unknown method,
 //!    `initialize`, `ping` and `subscriptions/listen` included, is `404` with
 //!    `-32601`. `resources/read` of a URI the role has no resource for is `-32602`.
-//!    `tools/call` of a listed tool is decoded in the one pass of step 5 (span
-//!    `decode`), planned (`plan`), executed (`execute`) and written straight from the
+//!    `tools/call` of a listed tool is read in the one pass of step 5 (span
+//!    `decode`), its call taken from the decoded-call cache or decoded
+//!    (`decoded_calls.rs`), planned (`plan`), executed (`execute`) and written straight from the
 //!    connector's rows (`write`), `call.rs`; any refusal from its decode on is an
 //!    `isError` result at `200`. An unknown tool is `-32602`.
 //! 8. `200`, `application/json`, an exact `Content-Length`.
@@ -50,6 +51,7 @@ mod cards;
 mod catalog;
 mod compact;
 mod decode;
+mod decoded_calls;
 mod handle;
 mod jsonrpc;
 mod names;
@@ -61,6 +63,8 @@ mod visibility;
 
 pub use catalog::{Catalog, Warning};
 pub use decode::{DecodedCall, ToolError};
-pub use handle::{EngineContext, handle, middleware_error_response};
+#[doc(hidden)]
+pub use decoded_calls::{decoded_call_entries, decoded_call_weight};
+pub use handle::{EngineContext, ToolsCallRead, handle, middleware_error_response};
 pub use origin::{OriginPolicy, check_origin};
 pub use settings::{McpSettings, ToolMode};

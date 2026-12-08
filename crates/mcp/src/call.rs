@@ -2,13 +2,14 @@
 //! `QueryRequest`" and "Writing the result: one pass from `RowSet`"): the body
 //! decoded once with the tool's seed, then planned, executed and written.
 //!
-//! - [`decode_body`] reads the whole JSON-RPC body once, with the decoder of
-//!   the tool `Mcp-Name` names in the `params.arguments` position. When that
-//!   pass fails (a malformed envelope, or arguments the tool refuses), the
-//!   generic path of `handle.rs` reads the body again, so every protocol
-//!   error is the one any other method gets, and the tool's refusal is then
-//!   decoded from the arguments alone. Only refused requests pay for the
-//!   second read.
+//! - [`decode_body`] reads the whole JSON-RPC body once, keeping
+//!   `params.arguments` as raw bytes, then gets their call from the role's
+//!   decoded-call cache (`decoded_calls.rs`): a hit skips the decode, a miss
+//!   decodes them with the decoder of the tool `Mcp-Name` names. When the
+//!   read fails (a malformed envelope or malformed arguments), the generic
+//!   path of `handle.rs` reads the body again, so every protocol error is the
+//!   one any other method gets. Only malformed requests pay for the second
+//!   read. Arguments the tool refuses are an `isError` result either way.
 //! - [`call_tool`] plans the decoded `QueryRequest` with
 //!   `plan::plan_query_request`, runs each entry of `ExecutionPlan::Queries`
 //!   with `execute::resolve_ndc_query_execution` (concurrently when there are
@@ -23,6 +24,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
 use hasura_authn_core::Session;
 use http::{HeaderMap, header::AUTHORIZATION};
@@ -33,7 +35,8 @@ use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use tracing_util::{ErrorVisibility, SpanVisibility, TraceableError};
 
-use crate::decode::{ArgumentsSeed, Decoded, QUERY_ALIAS, QueryOutput, ToolError};
+use crate::decode::{Decoded, QUERY_ALIAS, QueryOutput, ToolError};
+use crate::decoded_calls::DecodedCalls;
 use crate::handle::{EngineContext, MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION};
 use crate::jsonrpc::{Meta, StrSeed, result_head};
 use crate::tools::CompiledTool;
@@ -53,20 +56,34 @@ pub(crate) struct CallParams<'a> {
     pub name: Option<Cow<'a, str>>,
     pub cursor: Option<&'a RawValue>,
     pub uri: Option<Cow<'a, str>>,
-    pub call: Result<Decoded, ToolError>,
+    pub call: Result<Arc<Decoded>, ToolError>,
 }
 
-/// Reads a `tools/call` body once, decoding `params.arguments` with `tool`'s
-/// seed. `None` when the body is not a well-formed request of that shape or
-/// the tool refuses its arguments: the caller then takes the generic path.
-pub(crate) fn decode_body<'a>(body: &'a [u8], tool: &CompiledTool) -> Option<CallBody<'a>> {
-    let mut deserializer = serde_json::Deserializer::from_slice(body);
+/// The tool a body is read for: the tool, its index in the role's tools,
+/// and the role's decoded-call cache.
+#[derive(Clone, Copy)]
+pub(crate) struct CallTool<'t> {
+    pub tool: &'t CompiledTool,
+    pub index: usize,
+    pub calls: &'t DecodedCalls,
+}
+
+/// Reads a `tools/call` body once, then gets the call of its
+/// `params.arguments` for `tool` from the cache, or decodes it. `None` when
+/// the body is not a well-formed request of that shape: the caller then
+/// takes the generic path.
+///
+/// The body is checked as UTF-8 once, up front, and then read as a `str`:
+/// read as bytes, each string would be checked again as it is read.
+pub(crate) fn decode_body<'a>(body: &'a [u8], tool: CallTool<'_>) -> Option<CallBody<'a>> {
+    let text = std::str::from_utf8(body).ok()?;
+    let mut deserializer = serde_json::Deserializer::from_str(text);
     let call = BodySeed(tool).deserialize(&mut deserializer).ok()?;
     deserializer.end().ok()?;
     Some(call)
 }
 
-struct BodySeed<'t>(&'t CompiledTool);
+struct BodySeed<'t>(CallTool<'t>);
 
 impl<'de> DeserializeSeed<'de> for BodySeed<'_> {
     type Value = CallBody<'de>;
@@ -107,7 +124,7 @@ impl<'de> Visitor<'de> for BodySeed<'_> {
     }
 }
 
-struct ParamsSeed<'t>(&'t CompiledTool);
+struct ParamsSeed<'t>(CallTool<'t>);
 
 impl<'de> DeserializeSeed<'de> for ParamsSeed<'_> {
     type Value = CallParams<'de>;
@@ -131,14 +148,14 @@ impl<'de> Visitor<'de> for ParamsSeed<'_> {
         let mut name = None;
         let mut cursor = None;
         let mut uri = None;
-        let mut call = None;
+        let mut arguments = None;
         while let Some(key) = map.next_key_seed(StrSeed)? {
             match &*key {
                 "_meta" => once(&mut meta, map.next_value::<Option<Meta<'de>>>()?)?,
                 "name" => once(&mut name, map.next_value_seed(StrSeed)?)?,
                 "cursor" => once(&mut cursor, map.next_value::<Option<&'de RawValue>>()?)?,
                 "uri" => once(&mut uri, map.next_value_seed(StrSeed)?)?,
-                "arguments" => once(&mut call, map.next_value_seed(ArgumentsSeed(self.0))?)?,
+                "arguments" => once(&mut arguments, map.next_value::<Option<&'de RawValue>>()?)?,
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -149,7 +166,15 @@ impl<'de> Visitor<'de> for ParamsSeed<'_> {
             name,
             cursor: cursor.flatten(),
             uri,
-            call: call.unwrap_or_else(|| self.0.decode(b"{}")),
+            // The arguments' bytes as received: the cache's key. Missing or
+            // `null` arguments are `{}`, as on the generic path.
+            call: self.0.calls.decode(
+                self.0.index,
+                self.0.tool,
+                arguments
+                    .flatten()
+                    .map_or(&b"{}"[..], |arguments| arguments.get().as_bytes()),
+            ),
         })
     }
 }
