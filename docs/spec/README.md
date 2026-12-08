@@ -40,7 +40,7 @@ Product and technical spec for MokeQL: the Hasura v3 engine only, all Rust, with
 | 11 | [New metadata kinds](11-metadata-kinds.md) | McpConfig, AgentContext, Glossary, AgentPrompt; sidecar loader or open-dds variants |
 | 12 | [Permissions](12-permissions.md) | How permissions apply to MCP discovery and calls |
 | 13 | [Observability](13-observability.md) | Spans, metrics, analytics off the request path |
-| 14 | [Benchmarking plan](14-benchmarking-plan.md) | Layers and tools, baseline against upstream, CI gates |
+| 14 | [Benchmarking plan](14-benchmarking-plan.md) | Layers and tools, baseline against upstream, CI gates, expensive checks on demand |
 | 15 | [Roadmap](15-roadmap.md) | Phases 0 to 7, each with a "done when" |
 | 16 | [Open questions for Paul](16-open-questions.md) | Paul's answers of Dec 5, 2026, and the two still open |
 
