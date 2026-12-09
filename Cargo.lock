@@ -18,6 +18,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "admission"
+version = "3.0.0"
+dependencies = [
+ "axum",
+ "http",
+ "http-body-util",
+ "iai-callgrind",
+ "mokeql-brand",
+ "pin-project-lite",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2253,6 +2267,7 @@ dependencies = [
 name = "engine"
 version = "3.0.0"
 dependencies = [
+ "admission",
  "anyhow",
  "ariadne",
  "axum",
@@ -3987,8 +4002,8 @@ dependencies = [
  "insta",
  "metadata-resolve",
  "mimalloc",
- "mokeql-brand",
  "moka",
+ "mokeql-brand",
  "ndc-models 0.2.12",
  "open-dds",
  "plan",

@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer
+# MokeQL modified this upstream file: adds the admission, xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer
 [workspace]
 resolver = "2"
 
@@ -7,6 +7,7 @@ package.edition = "2024"
 package.license = "Apache-2.0"
 
 members = [
+  "crates/admission",
   "crates/auth/*",
   "crates/compatibility",
   "crates/custom-connector",

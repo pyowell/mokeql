@@ -23,6 +23,9 @@
 //!
 //! The request path, in order (ADR 0016; the engine's route file does 1 to 3):
 //!
+//! 0. Admission control, in the engine before the route (ADR 0020, section 7):
+//!    `503` with [`OVERLOADED`] (`-32001`, [`overloaded_response`]) when the
+//!    node sheds the request.
 //! 1. `POST /mcp`; GET and DELETE get `405`. The body is capped at
 //!    `--request-body-limit`.
 //! 2. `Origin` (`403`).
@@ -65,6 +68,9 @@ pub use catalog::{Catalog, Warning};
 pub use decode::{DecodedCall, ToolError};
 #[doc(hidden)]
 pub use decoded_calls::{decoded_call_entries, decoded_call_weight};
-pub use handle::{EngineContext, ToolsCallRead, handle, middleware_error_response};
+pub use handle::{
+    EngineContext, ToolsCallRead, handle, middleware_error_response, overloaded_response,
+};
+pub use jsonrpc::OVERLOADED;
 pub use origin::{OriginPolicy, check_origin};
 pub use settings::{McpSettings, ToolMode};

@@ -1,8 +1,8 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020)
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
-    StartupError, VERSION, get_base_routes, get_cors_layer, get_jsonapi_route, get_mcp_route,
-    get_metadata_routes,
+    StartupError, VERSION, admission_layer, get_base_routes, get_cors_layer, get_jsonapi_route,
+    get_mcp_route, get_metadata_routes,
     internal_flags::{UnstableFeature, resolve_unstable_features},
 };
 use engine_types::ExposeInternalErrors;
@@ -207,6 +207,11 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     if let Some(path) = &server.introspection_metadata {
         app = app.merge(get_metadata_routes(path).await?);
     }
+
+    // Admission control (ADR 0020, section 7): outermost on the request
+    // routes, before authentication and before any body is read; inside CORS,
+    // so a preflight takes no permit and a `503` carries the CORS headers.
+    app = app.layer(admission_layer());
 
     // If `--enable-cors` is specified, we add a CORS layer to the app.
     if server.enable_cors {

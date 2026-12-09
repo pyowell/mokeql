@@ -83,6 +83,8 @@ pub const LIGHT_PCT: u32 = 10;
 pub const CONNECTION_BOUND: u64 = 65_536;
 /// ADR 0020 section 7: the proposed longest admission wait W, in µs.
 pub const WAIT_BOUND_US: f64 = 10_000.0;
+/// spec 02 H4 (c): a `503` answered in at most this, server side, in µs.
+pub const SHED_ANSWER_US: f64 = 1_000.0;
 /// spec 02 H2a: the capacity floor per node.
 pub const FLOOR_SESSIONS: u64 = 50_000;
 pub const FLOOR_RPS: f64 = 5_000.0;
@@ -155,6 +157,11 @@ pub struct FleetArgs {
     /// The closed loop's concurrency that measures a node's stated rate.
     #[arg(long, default_value_t = 64)]
     pub calibrate_concurrency: usize,
+    /// Run only the overload rounds (H4), at this C_rps in requests per
+    /// second, with no calibration, no steps to find C_rps, no H6 and no
+    /// full-cache runs: to compare builds past capacity (#164).
+    #[arg(long)]
+    pub overload_at: Option<f64>,
 }
 
 /// Which cores each part of the run is pinned to (`taskset` lists).
@@ -240,6 +247,22 @@ pub struct Point {
     /// The verified-token cache's own counts (`cache_stats`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_cache: Option<crate::cache_stats::StepTokenCache>,
+    /// What the `503`s and the admitted requests said of admission control
+    /// (`open_loop::AdmissionSeen`; #164).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shed_reasons: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub shed_without_retry_after: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shed_server_p99_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shed_answer_p99_us: Option<f64>,
+    #[serde(default)]
+    pub admitted_after_wait: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_wait_p99_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_wait_max_us: Option<f64>,
 }
 
 impl Point {
@@ -276,6 +299,13 @@ impl Point {
             ideal_verified_token_hit_pct: step.ideal_hits.as_ref().map(|h| h.verified_token_pct),
             traces: stages.map_or(0, |s| s.complete),
             token_cache: step.token_cache.clone(),
+            shed_reasons: step.shed_reasons.clone(),
+            shed_without_retry_after: step.shed_without_retry_after,
+            shed_server_p99_us: lat(step.shed_server_us.as_ref(), |l| l.p99),
+            shed_answer_p99_us: lat(step.shed_answer_us.as_ref(), |l| l.p99),
+            admitted_after_wait: step.admitted_after_wait,
+            admission_wait_p99_us: lat(step.admission_wait_us.as_ref(), |l| l.p99),
+            admission_wait_max_us: lat(step.admission_wait_us.as_ref(), |l| l.max),
         }
     }
 }
@@ -638,6 +668,9 @@ pub struct FleetSettings {
     /// judged again since.
     #[serde(default)]
     pub light_pct: u32,
+    /// `--overload-at`: only the overload rounds were run, at this C_rps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overload_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1047,6 +1080,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         connection_bound: CONNECTION_BOUND,
         flat_pct: FLAT_PCT,
         light_pct: LIGHT_PCT,
+        overload_at: args.overload_at,
     };
 
     let stem = out
@@ -1104,10 +1138,17 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
     let mut runs: Vec<RunRecord> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     let mut engine_failures: Vec<String> = Vec::new();
-    crate::say("calibrating one node");
-    let calibration = match fleet.calibrate() {
-        Ok(c) if c.stated_rps > 0.0 => Some(c),
-        Ok(c) => {
+    // `--overload-at` runs the overload rounds alone, with no calibration.
+    let calibrated = if args.overload_at.is_some() {
+        None
+    } else {
+        crate::say("calibrating one node");
+        Some(fleet.calibrate())
+    };
+    let calibration = match calibrated {
+        None => None,
+        Some(Ok(c)) if c.stated_rps > 0.0 => Some(c),
+        Some(Ok(c)) => {
             engine_failures.push(format!(
                 "calibration: the engine served nothing: {} errors{}",
                 c.errors,
@@ -1117,7 +1158,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
             ));
             None
         }
-        Err(error) => {
+        Some(Err(error)) => {
             crate::say(&format!("infrastructure failure: calibration: {error:#}"));
             failures.push(format!("calibration: {error:#}"));
             None
@@ -1127,20 +1168,31 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         let result = fleet.pass(&pass);
         keep(result, &pass.describe(), runs, &mut failures);
     };
+    let at = |kind, round, http, nodes, rate, steps: &[u32]| Pass {
+        kind,
+        round,
+        http,
+        nodes,
+        sessions,
+        rate,
+        steps: steps.to_vec(),
+        single: true,
+        fill_token_cache: false,
+    };
+    let overload = &[100, 150, 200, 50];
+    if let Some(base) = args.overload_at {
+        crate::say(&format!("overload only, at {base} req/s"));
+        for round in 1..=args.rounds {
+            run(
+                &mut fleet,
+                at(RunKind::Overload, round, Http::Http1, 1, base, overload),
+                &mut runs,
+            );
+        }
+    }
     if let Some(calibration) = &calibration {
         let rate = calibration.stated_rps;
         crate::say(&format!("stated rate of one node: {rate} req/s"));
-        let at = |kind, round, http, nodes, rate, steps: &[u32]| Pass {
-            kind,
-            round,
-            http,
-            nodes,
-            sessions,
-            rate,
-            steps: steps.to_vec(),
-            single: true,
-            fill_token_cache: false,
-        };
         for round in 1..=args.rounds {
             let passes = [
                 at(RunKind::OneNode, round, Http::Http1, 1, rate, &steps),
@@ -1162,7 +1214,6 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         let base = capacity_rps(&one_node).unwrap_or(rate * f64::from(steps[0]) / 100.0);
         crate::say(&format!("overload and the bound at {base} req/s"));
         for round in 1..=args.rounds {
-            let overload = &[100, 150, 200, 50];
             run(
                 &mut fleet,
                 at(RunKind::Overload, round, Http::Http1, 1, base, overload),
@@ -1835,6 +1886,14 @@ pub fn targets(
     out
 }
 
+/// What spec 02 H4 (a) asks.
+const H4_A: &str = "requests waiting at most Q = 512, none waiting longer than W = 10 ms";
+
+/// The 150 % and 200 % steps of an overload round.
+fn past_points<'a>(r: &&'a RunRecord) -> Vec<&'a Point> {
+    r.steps.iter().skip(1).take(2).collect()
+}
+
 /// H4 (a) to (g) from the overload levels (100, 150, 200 and 50 % of
 /// C_rps, in that order) and their runs.
 fn overload_verdicts(all: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
@@ -1846,24 +1905,83 @@ fn overload_verdicts(all: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
     let errors: u64 = past.iter().map(|l| l.errors).sum();
     let shed: u64 = past.iter().map(|l| l.shed).sum();
     let measured = !past.is_empty();
-    out.push(verdict(
-        "H4 (a)",
-        if measured {
-            Status::Fail
-        } else {
-            Status::NotMeasured
-        },
-        "no admission queue on this build (ADR 0020's admission control is not built): the \
-         requests waiting are not bounded by Q"
-            .into(),
-        String::new(),
-        "requests waiting at most Q = 512, none waiting longer than W = 10 ms",
-    ));
+    // What the 503s and the admitted requests said of admission control
+    // (#164), at 150 % and 200 % of C_rps, per round.
+    let all_past: Vec<&Point> = runs.iter().flat_map(past_points).collect();
+    let waited: u64 = all_past.iter().map(|p| p.admitted_after_wait).sum();
+    let without_retry_after: u64 = all_past.iter().map(|p| p.shed_without_retry_after).sum();
+    let admission_seen = waited > 0 || all_past.iter().any(|p| !p.shed_reasons.is_empty());
+    let mut reasons = std::collections::BTreeMap::<&str, u64>::new();
+    for (reason, n) in all_past.iter().flat_map(|p| &p.shed_reasons) {
+        *reasons.entry(reason.as_str()).or_default() += *n;
+    }
+    let reasons = reasons
+        .iter()
+        .map(|(reason, n)| format!("{n} {reason}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let worst = |pick: fn(&Point) -> Option<f64>| -> Vec<f64> {
+        runs.iter()
+            .filter_map(|r| past_points(r).into_iter().filter_map(pick).reduce(f64::max))
+            .collect()
+    };
+    // (a): the longest wait of an admitted request, each round, against W.
+    // Q bounds the waiters by construction (the admission crate's tests);
+    // the harness sees the waits, not the queue.
+    let waits = worst(|p| p.admission_wait_max_us);
+    let wait_max = waits.iter().copied().reduce(f64::max);
+    out.push(if !measured {
+        verdict(
+            "H4 (a)",
+            Status::NotMeasured,
+            String::new(),
+            String::new(),
+            H4_A,
+        )
+    } else if !admission_seen && errors > 0 {
+        verdict(
+            "H4 (a)",
+            Status::Fail,
+            "requests failed past C_rps and none was shed or queued: no admission queue on this \
+             build (ADR 0020's admission control), so the requests waiting are not bounded by Q"
+                .into(),
+            String::new(),
+            H4_A,
+        )
+    } else if !admission_seen {
+        verdict(
+            "H4 (a)",
+            Status::NotMeasured,
+            "no 503 and no admission wait past C_rps: the node never reached an admission limit \
+             (or the build has none)"
+                .into(),
+            String::new(),
+            H4_A,
+        )
+    } else {
+        verdict(
+            "H4 (a)",
+            match wait_max {
+                // Only `queue_full` 503s: no wait was seen to judge.
+                None => Status::NotMeasured,
+                Some(w) if w <= WAIT_BOUND_US => Status::Pass,
+                Some(_) => Status::Fail,
+            },
+            format!(
+                "{waited} admitted after a wait, the longest {} (W = {} µs); Q bounds the \
+                 waiters in the layer",
+                show(wait_max, " µs"),
+                WAIT_BOUND_US
+            ),
+            format!("the longest wait per round: {waits:?} µs"),
+            H4_A,
+        )
+    });
     out.push(verdict(
         "H4 (b)",
         if !measured {
             Status::NotMeasured
-        } else if errors > 0 {
+        } else if errors > 0 || without_retry_after > 0 {
             Status::Fail
         } else if shed > 0 {
             Status::Pass
@@ -1871,20 +1989,43 @@ fn overload_verdicts(all: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
             Status::NotMeasured
         },
         format!(
-            "at 150 % and 200 % of C_rps: {shed} answered 503, {errors} failed otherwise \
-             (timeouts, resets or other statuses)"
+            "at 150 % and 200 % of C_rps: {shed} answered 503 ({without_retry_after} without \
+             Retry-After; reasons: {}), {errors} failed otherwise (timeouts, resets or other \
+             statuses)",
+            if reasons.is_empty() {
+                "none"
+            } else {
+                reasons.as_str()
+            }
         ),
         String::new(),
         "every request not admitted gets 503 with Retry-After, never a timeout or reset",
     ));
+    // (c): a 503's time in the engine once shed (its Server-Timing total less
+    // its admission wait), p99 per round.
+    let answers = worst(|p| p.shed_answer_p99_us);
+    let answer_p99 = median(&answers).map(round1);
+    let servers = worst(|p| p.shed_server_p99_us);
+    let c_within = answers.iter().filter(|&&a| a <= SHED_ANSWER_US).count();
     out.push(verdict(
         "H4 (c)",
-        Status::NotMeasured,
+        match answer_p99 {
+            Some(a) if a <= SHED_ANSWER_US && c_within >= need => Status::Pass,
+            Some(_) => Status::Fail,
+            None => Status::NotMeasured,
+        },
         format!(
-            "{shed} 503s; the server-side time of a 503 needs the admission layer's own span, \
-             not built"
+            "{shed} 503s; the time to answer one once shed, p99: {} (median of the rounds' \
+             worse step); with its wait, p99: {}",
+            show(answer_p99, " µs"),
+            show(median(&servers).map(round1), " µs")
         ),
-        String::new(),
+        format!(
+            "{} to {} µs over {} rounds, {c_within} within",
+            show(answers.iter().copied().reduce(f64::min), ""),
+            show(answers.iter().copied().reduce(f64::max), ""),
+            answers.len()
+        ),
         "a 503 answered in at most 1 ms at p99, server side",
     ));
     // spec 02's backend-bound rule: a latency target missed while the
@@ -2457,6 +2598,76 @@ mod tests {
         assert_eq!(status(300.0, 200.0), Status::BackendBound);
         assert_eq!(status(300.0, 100.0), Status::Fail);
         assert_eq!(status(104.0, 100.0), Status::Pass);
+    }
+
+    /// H4 (a) to (c) from what the 503s and the admitted requests said of
+    /// admission control (#164): with none of it, (a) is not measured, or fails
+    /// when requests failed (a build without admission control); with 503s
+    /// that carry everything, all pass; a 503 without Retry-After fails (b),
+    /// a slow one fails (c).
+    #[test]
+    fn h4_a_to_c_read_the_admission_headers() {
+        let past = |wait_max: f64, answer: f64, without_retry_after: u64| {
+            let mut p = point(100.0, 100.0, 100.0);
+            p.shed = 10;
+            p.shed_reasons = [
+                ("queue_full".to_string(), 4),
+                ("wait_timeout".to_string(), 6),
+            ]
+            .into_iter()
+            .collect();
+            p.shed_without_retry_after = without_retry_after;
+            p.shed_answer_p99_us = Some(answer);
+            p.shed_server_p99_us = Some(answer + 10_000.0);
+            p.admitted_after_wait = 3;
+            p.admission_wait_max_us = Some(wait_max);
+            p
+        };
+        let statuses = |steps: Vec<Point>| {
+            let runs: Vec<RunRecord> = (1..=5)
+                .map(|round| {
+                    let mut r = record(point(100.0, 100.0, 100.0), steps.clone());
+                    (r.kind, r.round) = (RunKind::Overload, round);
+                    r
+                })
+                .collect();
+            let overload = of_kind(&runs, RunKind::Overload);
+            let verdicts = overload_verdicts(&runs, &levels(&overload, &runs));
+            ["H4 (a)", "H4 (b)", "H4 (c)"]
+                .map(|target| verdicts.iter().find(|v| v.target == target).unwrap().status)
+        };
+        let c = point(100.0, 100.0, 100.0);
+        let plain = || point(100.0, 100.0, 100.0);
+        assert_eq!(
+            statuses(vec![c.clone(), plain(), plain(), plain()]),
+            [
+                Status::NotMeasured,
+                Status::NotMeasured,
+                Status::NotMeasured
+            ]
+        );
+        let mut timed_out = plain();
+        timed_out.errors = 5;
+        assert_eq!(
+            statuses(vec![c.clone(), timed_out.clone(), timed_out, plain()])[..2],
+            [Status::Fail, Status::Fail]
+        );
+        let good = past(9_000.0, 40.0, 0);
+        assert_eq!(
+            statuses(vec![c.clone(), good.clone(), good, plain()]),
+            [Status::Pass, Status::Pass, Status::Pass]
+        );
+        let mut no_wait = past(0.0, 40.0, 0);
+        (no_wait.admitted_after_wait, no_wait.admission_wait_max_us) = (0, None);
+        assert_eq!(
+            statuses(vec![c.clone(), no_wait.clone(), no_wait, plain()])[0],
+            Status::NotMeasured
+        );
+        let bad = past(12_000.0, 1_500.0, 1);
+        assert_eq!(
+            statuses(vec![c, bad.clone(), bad, plain()]),
+            [Status::Fail, Status::Fail, Status::Fail]
+        );
     }
 
     #[test]

@@ -24,6 +24,9 @@ pub(crate) const INTERNAL_ERROR: i32 = -32603;
 pub(crate) const HEADER_MISMATCH: i32 = -32020;
 /// `MCP-Protocol-Version` names a version this server does not serve.
 pub(crate) const UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022;
+/// The node is overloaded: admission control shed the request before `/mcp`
+/// ran (ADR 0020, section 7; #164). A server-defined code (-32000 to -32099).
+pub const OVERLOADED: i32 = -32001;
 
 /// A JSON-RPC error object.
 #[derive(Debug, Serialize)]

@@ -15,7 +15,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `.gitignore` | ignores secrets and real data, so they never reach a boat sandbox |
 | `CLAUDE.md` | adds how to build, test and run CI on boat sandboxes; names the engine binary mokeql |
 | `CONTRIBUTING.md` | rewritten for MokeQL (DCO sign-off, upstream syncs) |
-| `Cargo.toml` | adds the xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer |
+| `Cargo.toml` | adds the admission, xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer |
 | `Dockerfile` | copies the xtask workspace crate into the build; builds and runs the engine binary as mokeql |
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
@@ -32,11 +32,11 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/compatibility/src/compatibility_date.rs` | JSON Schema $id URLs use the base from mokeql-brand; the schema description names the MokeQL engine, from mokeql-brand |
 | `crates/compatibility/src/config.rs` | schema descriptions name the MokeQL engine |
 | `crates/custom-connector/src/query.rs` | groups rows with equal dimensions even when they are not adjacent, as NDC groups are distinct (#99) |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166) |
-| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route |
-| `crates/engine/src/cors.rs` | exposes Server-Timing to cross-origin clients |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020) |
+| `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) |
+| `crates/engine/src/cors.rs` | exposes Server-Timing, and the Retry-After and reason header of an overload 503, to cross-origin clients |
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
-| `crates/engine/src/lib.rs` | adds the /mcp route |
+| `crates/engine/src/lib.rs` | adds the /mcp route; adds admission control on the request routes (ADR 0020) |
 | `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019) |
 | `crates/engine/src/routes.rs` | serves the node's counters at /metrics (#166) |
 | `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015); takes persisted queries by id (ADR 0019) |

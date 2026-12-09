@@ -26,7 +26,7 @@ use tracing_util::{SpanVisibility, TraceableHttpResponse, with_server_timing};
 use crate::middleware::keep_open_until_written;
 use crate::{EngineState, authentication_middleware};
 
-const PATH: &str = "/mcp";
+pub(crate) const PATH: &str = "/mcp";
 
 /// The `/mcp` router. It sets its own body limit: a router merged into the app
 /// after `get_base_routes` would otherwise get axum's 2 MB default instead of

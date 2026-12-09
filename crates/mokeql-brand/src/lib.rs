@@ -49,6 +49,13 @@ pub const AUTH_MODE_HEADER: &str = "X-MokeQL-Auth-Mode";
 /// `http::HeaderName::from_static` requires.
 pub const CONNECTOR_NAME_HEADER: &str = "x-mokeql-connector-name";
 
+/// The response header of an overload `503` (admission control, ADR 0020
+/// section 7), naming why the request was shed: `queue_full`, `wait_timeout`
+/// (and `connection_bound` with the connection limit). The name is
+/// provisional: ADR 0020's open question 4 leaves it to Paul, and a rename is
+/// this one line. Lower case, as `http::HeaderName::from_static` requires.
+pub const OVERLOAD_REASON_HEADER: &str = "x-mokeql-overload-reason";
+
 /// The prefix of every name above (of the auth mode header once lowered, as
 /// HTTP compares header names), and of the session variables clients send.
 pub const NAME_PREFIX: &str = "x-mokeql-";
@@ -108,6 +115,7 @@ mod tests {
             JWT_DEFAULT_ROLE_CLAIM,
             JWT_ALLOWED_ROLES_CLAIM,
             CONNECTOR_NAME_HEADER,
+            OVERLOAD_REASON_HEADER,
         ] {
             assert!(name.starts_with("x-mokeql-"), "{name}");
             assert!(name.starts_with(NAME_PREFIX), "{name}");
