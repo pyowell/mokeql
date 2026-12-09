@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3)
+// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3); `nbf` is validated with the `exp` leeway (#159)
 use std::collections::HashMap;
 
 use axum::http::{HeaderMap, HeaderValue};
@@ -366,8 +366,8 @@ pub struct JWTConfig {
     /// Optional validation to check that the `iss` field is
     /// a member of the `iss` received, otherwise will throw error.
     pub issuer: Option<String>,
-    /// Allowed leeway (in seconds) to the `exp` validation
-    /// to account for clock skew.
+    /// Allowed leeway (in seconds) to the `exp` and `nbf` validation
+    /// to account for clock skew. Unset: 60.
     pub allowed_skew: Option<u64>,
     /// Claims config. Either specified via `claims_mappings` or `claims_namespace_path`
     pub claims_config: JWTClaimsConfig,
@@ -691,6 +691,10 @@ pub(crate) async fn decode_and_parse_hasura_claims(
         validation.set_issuer(&[issuer]);
     }
 
+    // MokeQL: a token is rejected before its `nbf`, with the same leeway as
+    // `exp` (#159). The verified-token cache is stricter: it serves and
+    // caches no token before its `nbf`, with no leeway.
+    validation.validate_nbf = true;
     if let Some(leeway) = jwt_config.allowed_skew {
         validation.leeway = leeway;
     }

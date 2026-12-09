@@ -1,7 +1,8 @@
 //! The verified-token and JWKS caches through the request path (#156): what
 //! `auth::authenticate_request` serves from the cache and what it never
 //! caches. The cache's own rules (lifetime, `nbf`, the byte cap) are tested
-//! in `verified_token_cache.rs`.
+//! in `verified_token_cache.rs`. At the end, `nbf` with the `exp` leeway on
+//! both paths, the cache off and on (#159).
 
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use jsonwebkey as jwk;
@@ -9,7 +10,7 @@ use jsonwebtoken::{self as jwt, EncodingKey};
 use serde_json::{Value, json};
 
 use crate::auth::authenticate_request;
-use crate::jwt::{AudienceValidationMode, JWTConfig};
+use crate::jwt::{AudienceValidationMode, Error, JWTConfig};
 
 const MODE: AudienceValidationMode = AudienceValidationMode::Optional;
 
@@ -74,7 +75,7 @@ fn headers(token: &str) -> HeaderMap {
     headers
 }
 
-async fn verifies(config: &JWTConfig, token: &str) -> bool {
+async fn authenticate(config: &JWTConfig, token: &str) -> Result<(), Error> {
     authenticate_request(
         &reqwest::Client::new(),
         config,
@@ -84,7 +85,11 @@ async fn verifies(config: &JWTConfig, token: &str) -> bool {
         false,
     )
     .await
-    .is_ok()
+    .map(|_identity| ())
+}
+
+async fn verifies(config: &JWTConfig, token: &str) -> bool {
+    authenticate(config, token).await.is_ok()
 }
 
 fn is_cached(config: &JWTConfig, token: &str) -> bool {
@@ -375,4 +380,88 @@ async fn requests_waiting_for_a_failing_first_fetch_share_it() {
     // Nor does a request less than 10 s later fetch again.
     assert!(!verifies(&config, &tokens[3]).await);
     failing.assert();
+}
+
+/// Claims with an `exp` an hour ahead and the given `nbf`.
+fn claims_with_nbf(nbf: Option<u64>) -> Value {
+    let mut claims = claims(Some(an_hour_from_now()));
+    if let Some(nbf) = nbf {
+        claims["nbf"] = json!(nbf);
+    }
+    claims
+}
+
+/// The HS256 config with the cache off (the uncached path) and on, each with
+/// the given `allowedSkew`, and whether its cache is on.
+fn nbf_configs(allowed_skew: Option<u64>) -> [(bool, JWTConfig); 2] {
+    let key = json!({ "fixed": { "algorithm": "HS256", "key": { "value": "secret-a" } } });
+    let mut off = config(&key, Some(json!({ "enabled": false })));
+    let mut on = config(&key, None);
+    off.allowed_skew = allowed_skew;
+    on.allowed_skew = allowed_skew;
+    [(false, off), (true, on)]
+}
+
+async fn rejected_as_immature(config: &JWTConfig, token: &str) -> bool {
+    matches!(
+        authenticate(config, token).await,
+        Err(Error::JWTValidationError(ref error))
+            if matches!(error.kind(), jwt::errors::ErrorKind::ImmatureSignature)
+    )
+}
+
+// The margins are 15 s or more, so a slow test run does not cross a bound.
+
+#[tokio::test]
+async fn a_token_before_nbf_beyond_the_leeway_is_rejected() {
+    let now = jwt::get_current_timestamp();
+    for (allowed_skew, nbf) in [(Some(30), now + 45), (None, now + 3600)] {
+        let token = hs256_token("secret-a", &claims_with_nbf(Some(nbf)));
+        for (cache_on, config) in nbf_configs(allowed_skew) {
+            assert!(
+                rejected_as_immature(&config, &token).await,
+                "cache on: {cache_on}, allowedSkew {allowed_skew:?}"
+            );
+            assert!(!is_cached(&config, &token), "cache on: {cache_on}");
+            assert!(
+                rejected_as_immature(&config, &token).await,
+                "cache on: {cache_on}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_before_nbf_within_the_leeway_is_accepted() {
+    let now = jwt::get_current_timestamp();
+    // allowedSkew 30, and unset: the same default as for `exp` (60 s).
+    for (allowed_skew, nbf) in [(Some(30), now + 10), (None, now + 45)] {
+        let token = hs256_token("secret-a", &claims_with_nbf(Some(nbf)));
+        for (cache_on, config) in nbf_configs(allowed_skew) {
+            assert!(
+                verifies(&config, &token).await,
+                "cache on: {cache_on}, allowedSkew {allowed_skew:?}"
+            );
+            // The cache stays stricter: a token whose `nbf` is still ahead
+            // is verified in full each time, never cached.
+            assert!(!is_cached(&config, &token), "cache on: {cache_on}");
+            assert!(verifies(&config, &token).await, "cache on: {cache_on}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_token_after_its_nbf_or_without_one_is_accepted() {
+    let now = jwt::get_current_timestamp();
+    for nbf in [Some(now - 3600), None] {
+        let token = hs256_token("secret-a", &claims_with_nbf(nbf));
+        for (cache_on, config) in nbf_configs(Some(0)) {
+            assert!(
+                verifies(&config, &token).await,
+                "cache on: {cache_on}, nbf {nbf:?}"
+            );
+            assert_eq!(is_cached(&config, &token), cache_on, "cache on: {cache_on}");
+            assert!(verifies(&config, &token).await, "cache on: {cache_on}");
+        }
+    }
 }
