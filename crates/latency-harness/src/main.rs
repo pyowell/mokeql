@@ -123,17 +123,22 @@ enum Commands {
     /// H6): start the stack, then in each round a single-user pass and the
     /// loaded open-loop runs back to back on engines pinned to cores of
     /// their own, and judge each target on the median of the per-round
-    /// ratios.
+    /// ratios to the same round's 10 % step (the single-user pass is a
+    /// reference column).
     Fleet {
         #[command(flatten)]
         args: FleetArgs,
     },
     /// Judge a `fleet` report again from the runs it holds (levels, targets,
-    /// notes), and write it back: for a report made by an older harness.
+    /// notes), say each step's and target's verdict before and after, and
+    /// write it back: for a report made by an older harness.
     FleetRejudge {
         /// The `fleet` report (JSON) to judge and rewrite.
         #[arg(long)]
         report: PathBuf,
+        /// Write the judged report here instead, leaving `--report` as it is.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 
@@ -172,8 +177,9 @@ fn main() -> ExitCode {
         Commands::Fleet { args } => {
             return fleet_done(fleet::fleet(&args), "wrote", &args.out);
         }
-        Commands::FleetRejudge { report: path } => {
-            return fleet_done(fleet::rejudge(&path), "rewrote", &path);
+        Commands::FleetRejudge { report: path, out } => {
+            let written = out.as_deref().unwrap_or(path.as_path());
+            return fleet_done(fleet::rejudge(&path, out.as_deref()), "wrote", written);
         }
         Commands::Bench {
             workload,

@@ -36,7 +36,8 @@
 //!   ([`fleet`]): it starts the stack, then runs rounds of a single-user
 //!   pass and loaded open-loop runs back to back on engines pinned to cores
 //!   of their own (one node, then two behind a per-request round robin),
-//!   and judges targets H1 to H6 on the median of the per-round ratios.
+//!   and judges targets H1 to H6 on the median of the per-round ratios to
+//!   the same round's 10 % step, the single-user pass kept as a reference.
 //!   `cargo xtask perf-full` runs it.
 //!
 //! `cargo xtask bench` builds the release binaries and runs `bench` on the
