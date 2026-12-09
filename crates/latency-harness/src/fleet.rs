@@ -40,12 +40,16 @@
 //!
 //! Each run is a child `latency-harness run --open-loop`, pinned to the
 //! harness's cores, whose report is kept beside this one's. Every step is
-//! judged on the median of its per-round ratios to the single-user pass
-//! of the same round, and on how many rounds are within the target. A
-//! step whose connector round trip p99 rose above 105 % of the single-user
-//! one is **backend-bound**, neither pass nor fail. A run that could not
-//! be made (a crash, a timeout of the stack) is an **infrastructure
-//! failure**, listed apart and never counted as a target's failure.
+//! judged on the median of its per-round ratios to the **light step** of
+//! the same round ([`light_step`]: the run's own 10 % step, #168), and on
+//! how many rounds are within the target. The single-user pass idles the
+//! pinned cores between requests and runs about 20 % slower than the light
+//! step, so its ratios stay in the report as a reference column, not as the
+//! judge. A step whose connector round trip p99 rose above 105 % of the
+//! light step's is **backend-bound**, neither pass nor fail. A run that
+//! could not be made (a crash, a timeout of the stack) is an
+//! **infrastructure failure**, listed apart and never counted as a
+//! target's failure.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -54,7 +58,7 @@
     reason = "rates, counts and byte figures far below the limits of the casts"
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, ensure};
@@ -68,8 +72,13 @@ use crate::stats::median;
 use crate::workload::{Engine, Http, Workload};
 
 /// spec 02 H1 and H2: loaded p50 and p99 at most this share of the
-/// single-user ones, in percent.
+/// baseline ones (the light step's, [`LIGHT_PCT`]), in percent.
 pub const FLAT_PCT: f64 = 105.0;
+/// The load of the **light step**, in percent of the stated rate: the step
+/// every other step's flatness is judged against (#168), in place of the
+/// single-user pass, which spec 02 names but which runs slower than a
+/// lightly loaded node (its cores idle between requests).
+pub const LIGHT_PCT: u32 = 10;
 /// ADR 0020 section 4: the proposed connection bound per node.
 pub const CONNECTION_BOUND: u64 = 65_536;
 /// ADR 0020 section 7: the proposed longest admission wait W, in µs.
@@ -300,7 +309,8 @@ pub struct RunRecord {
 }
 
 /// A ratio paired within rounds (spec 02 "Paired"): each round's loaded
-/// figure over its single-user one, in percent.
+/// figure over its baseline one (the light step, or the single-user pass
+/// for the reference columns), in percent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Paired {
     pub per_round: Vec<f64>,
@@ -354,18 +364,27 @@ pub struct Level {
     pub goodput_rps: Option<f64>,
     pub p50_us: Option<f64>,
     pub p99_us: Option<f64>,
-    pub p50_pct: Option<Paired>,
-    pub p99_pct: Option<Paired>,
-    /// The connector round trip's p99, to the single-user pass's.
-    pub connector_p99_pct: Option<Paired>,
-    /// p50 and p99 against the same run's first step instead (for the
-    /// one-node and two-node runs, 10 % of the stated rate): a second view,
-    /// not a target, since a single-user pass at about 0.1 requests in flight
-    /// can be slower than a lightly loaded step.
+    /// p50, p99 and the connector round trip's p99 against the same round's
+    /// light step ([`light_step`]): what [`judge`] reads.
     #[serde(default)]
-    pub p50_vs_first_pct: Option<Paired>,
+    pub p50_vs_light_pct: Option<Paired>,
     #[serde(default)]
-    pub p99_vs_first_pct: Option<Paired>,
+    pub p99_vs_light_pct: Option<Paired>,
+    #[serde(default)]
+    pub connector_p99_vs_light_pct: Option<Paired>,
+    /// Where the light step of these runs came from; `None` when they have
+    /// none (HTTP/2's steps start at 50 %), and then no step is judged.
+    #[serde(default)]
+    pub light_from: Option<LightFrom>,
+    /// The same three against the same round's single-user pass: a
+    /// reference column, not the judge, since that pass, at about 0.1
+    /// requests in flight, runs slower than the light step.
+    #[serde(default)]
+    pub p50_vs_single_pct: Option<Paired>,
+    #[serde(default)]
+    pub p99_vs_single_pct: Option<Paired>,
+    #[serde(default)]
+    pub connector_p99_vs_single_pct: Option<Paired>,
     /// Summed over the rounds.
     pub errors: u64,
     pub shed: u64,
@@ -387,57 +406,114 @@ pub struct Level {
     pub status: Status,
 }
 
-/// The levels of every step of `runs` (one kind, one run per round).
-pub fn levels(runs: &[&RunRecord]) -> Vec<Level> {
-    let steps = runs.iter().map(|r| r.steps.len()).min().unwrap_or(0);
-    (0..steps).map(|k| level(runs, k)).collect()
+/// Where a run's light step comes from ([`light_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LightFrom {
+    /// The run's own step at [`LIGHT_PCT`] (the one-node and two-node
+    /// runs).
+    OwnStep,
+    /// The one-node HTTP/1.1 run of the same round, for a run in rounds
+    /// with no light step of its own (the overload rounds, whose steps are
+    /// shares of C_rps). That run was made earlier in the fleet run, so the
+    /// pair is of the same round but not back to back.
+    SameRoundOneNode,
+    /// The median, figure by figure, of the one-node HTTP/1.1 runs' light
+    /// steps, for a run made once (over the bound).
+    OneNodeMedian,
 }
 
-fn level(runs: &[&RunRecord], k: usize) -> Level {
-    let points: Vec<(&Point, Option<&Point>, &RunRecord)> = runs
+/// A run's own light step: its step at [`LIGHT_PCT`].
+fn own_light_step(run: &RunRecord) -> Option<&Point> {
+    run.steps.iter().find(|p| p.percent == LIGHT_PCT)
+}
+
+/// The light step `run`'s flatness is judged against, and where it came
+/// from: the run's own ([`LightFrom::OwnStep`]); else, from `runs`, the
+/// same round's one-node run of the same HTTP version
+/// ([`LightFrom::SameRoundOneNode`]), or for a run made once (round 0) the
+/// median of those runs' light steps ([`LightFrom::OneNodeMedian`]). `None`
+/// when there is none: no one-node run of the same HTTP version has one
+/// (HTTP/2, whose steps start at 50 %), or that round's was not made.
+pub fn light_step(run: &RunRecord, runs: &[RunRecord]) -> Option<(Point, LightFrom)> {
+    if let Some(own) = own_light_step(run) {
+        return Some((own.clone(), LightFrom::OwnStep));
+    }
+    let donors = runs
         .iter()
-        .map(|r| (&r.steps[k], r.single_user.as_ref(), *r))
-        .collect();
-    let pair = |f: fn(&Point) -> Option<f64>| {
-        let pairs: Vec<(f64, f64)> = points
-            .iter()
-            .filter_map(|(p, single, _)| Some((f((*single)?)?, f(p)?)))
-            .collect();
-        paired(&pairs, FLAT_PCT)
+        .filter(|r| r.kind == RunKind::OneNode && r.http == run.http);
+    if run.round > 0 {
+        let same = donors
+            .filter(|r| r.round == run.round)
+            .find_map(own_light_step)?;
+        return Some((same.clone(), LightFrom::SameRoundOneNode));
+    }
+    let lights: Vec<&Point> = donors.filter_map(own_light_step).collect();
+    let mid = |f: fn(&Point) -> Option<f64>| {
+        let values: Vec<f64> = lights.iter().filter_map(|&p| f(p)).collect();
+        median(&values)
     };
-    let vs_first = |f: fn(&Point) -> Option<f64>| {
-        let pairs: Vec<(f64, f64)> = points
+    (!lights.is_empty()).then(|| {
+        let point = Point {
+            percent: LIGHT_PCT,
+            p50_us: mid(|p| p.p50_us),
+            p99_us: mid(|p| p.p99_us),
+            connector_p99_us: mid(|p| p.connector_p99_us),
+            ..Point::default()
+        };
+        (point, LightFrom::OneNodeMedian)
+    })
+}
+
+/// The levels of every step of `runs` (one kind, one run per round), each
+/// run judged against its [`light_step`], found among `all` when it has
+/// none of its own.
+pub fn levels(runs: &[&RunRecord], all: &[RunRecord]) -> Vec<Level> {
+    let lights: Vec<Option<(Point, LightFrom)>> = runs.iter().map(|r| light_step(r, all)).collect();
+    let steps = runs.iter().map(|r| r.steps.len()).min().unwrap_or(0);
+    (0..steps).map(|k| level(runs, &lights, k)).collect()
+}
+
+fn level(runs: &[&RunRecord], lights: &[Option<(Point, LightFrom)>], k: usize) -> Level {
+    let light: Vec<Option<&Point>> = lights.iter().map(|l| l.as_ref().map(|(p, _)| p)).collect();
+    let single: Vec<Option<&Point>> = runs.iter().map(|r| r.single_user.as_ref()).collect();
+    // Each round's step over the same round's baseline.
+    let against = |bases: &[Option<&Point>], f: fn(&Point) -> Option<f64>| {
+        let pairs: Vec<(f64, f64)> = runs
             .iter()
-            .filter_map(|(p, _, r)| Some((f(r.steps.first()?)?, f(p)?)))
+            .zip(bases)
+            .filter_map(|(r, base)| Some((f((*base)?)?, f(&r.steps[k])?)))
             .collect();
         paired(&pairs, FLAT_PCT)
     };
     let mid = |f: fn(&Point) -> Option<f64>| {
-        let values: Vec<f64> = points.iter().filter_map(|(p, _, _)| f(p)).collect();
+        let values: Vec<f64> = runs.iter().filter_map(|r| f(&r.steps[k])).collect();
         median(&values).map(round1)
     };
-    let rss: Vec<f64> = points
+    let rss: Vec<f64> = runs
         .iter()
-        .filter_map(|(p, _, r)| {
+        .filter_map(|r| {
             let zero = r.memory.as_ref()?.zero_connections.rss_bytes;
-            Some((p.rss_bytes?.saturating_sub(zero)) as f64 / r.sessions.max(1) as f64)
+            Some((r.steps[k].rss_bytes?.saturating_sub(zero)) as f64 / r.sessions.max(1) as f64)
         })
         .collect();
-    let first = points[0].0;
+    let first = &runs[0].steps[k];
     let mut level = Level {
         percent: first.percent,
         offered_rps: first.offered_rps,
-        connections: points[0].2.sessions * points[0].2.nodes as u64,
+        connections: runs[0].sessions * runs[0].nodes as u64,
         goodput_rps: mid(|p| Some(p.goodput_rps)),
         p50_us: mid(|p| p.p50_us),
         p99_us: mid(|p| p.p99_us),
-        p50_pct: pair(|p| p.p50_us),
-        p99_pct: pair(|p| p.p99_us),
-        connector_p99_pct: pair(|p| p.connector_p99_us),
-        p50_vs_first_pct: vs_first(|p| p.p50_us),
-        p99_vs_first_pct: vs_first(|p| p.p99_us),
-        errors: points.iter().map(|(p, _, _)| p.errors).sum(),
-        shed: points.iter().map(|(p, _, _)| p.shed).sum(),
+        p50_vs_light_pct: against(&light, |p| p.p50_us),
+        p99_vs_light_pct: against(&light, |p| p.p99_us),
+        connector_p99_vs_light_pct: against(&light, |p| p.connector_p99_us),
+        light_from: lights.iter().flatten().map(|(_, from)| *from).next(),
+        p50_vs_single_pct: against(&single, |p| p.p50_us),
+        p99_vs_single_pct: against(&single, |p| p.p99_us),
+        connector_p99_vs_single_pct: against(&single, |p| p.connector_p99_us),
+        errors: runs.iter().map(|r| r.steps[k].errors).sum(),
+        shed: runs.iter().map(|r| r.steps[k].shed).sum(),
         rss_per_session_bytes: median(&rss).map(round1),
         auth_p50_us: mid(|p| p.auth_p50_us),
         auth_p99_us: mid(|p| p.auth_p99_us),
@@ -446,27 +522,32 @@ fn level(runs: &[&RunRecord], k: usize) -> Level {
         jwt_claims_may_hit_p50_us: mid(|p| p.jwt_claims_may_hit_p50_us),
         ideal_tier1_hit_pct: mid(|p| p.ideal_tier1_hit_pct),
         ideal_verified_token_hit_pct: mid(|p| p.ideal_verified_token_hit_pct),
-        rounds: points.len(),
+        rounds: runs.len(),
         status: Status::NotMeasured,
     };
     level.status = judge(&level);
     level
 }
 
-/// spec 02 H2 for one level: p50 and p99 flat (median ratio and 4 of 5
-/// rounds within 105 %) with no error and nothing shed; otherwise
-/// backend-bound when the connector's p99 rose past 105 %, or a fail.
+/// spec 02 H2 for one level, against the light step (#168): p50 and p99
+/// flat (median ratio and 4 of 5 rounds within 105 %) with no error and
+/// nothing shed; otherwise backend-bound when the connector's p99 rose past
+/// 105 % of the light step's, or a fail. Not measured when the runs have no
+/// light step. The light step itself is at 100 % by definition, so it
+/// passes unless it had errors or shed requests.
 pub fn judge(level: &Level) -> Status {
     let need = rounds_needed(level.rounds);
     let flat = |p: Option<&Paired>| p.is_some_and(|p| p.median <= FLAT_PCT && p.within >= need);
-    if flat(level.p50_pct.as_ref())
-        && flat(level.p99_pct.as_ref())
+    if level.light_from.is_none() {
+        Status::NotMeasured
+    } else if flat(level.p50_vs_light_pct.as_ref())
+        && flat(level.p99_vs_light_pct.as_ref())
         && level.errors == 0
         && level.shed == 0
     {
         Status::Pass
     } else if level
-        .connector_p99_pct
+        .connector_p99_vs_light_pct
         .as_ref()
         .is_some_and(|c| c.median > FLAT_PCT)
     {
@@ -542,6 +623,11 @@ pub struct FleetSettings {
     pub single_stages_one_in: u64,
     pub connection_bound: u64,
     pub flat_pct: f64,
+    /// The light step the levels were judged against ([`LIGHT_PCT`]); 0 in
+    /// a report judged against the single-user pass (before #168) and not
+    /// judged again since.
+    #[serde(default)]
+    pub light_pct: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -551,6 +637,19 @@ pub struct Levels {
     pub two_nodes: Vec<Level>,
     pub overload: Vec<Level>,
     pub over_bound: Vec<Level>,
+}
+
+impl Levels {
+    /// Each kind of level with its name, in the report's order.
+    pub fn named(&self) -> [(&'static str, &[Level]); 5] {
+        [
+            ("one node", self.one_node.as_slice()),
+            ("one node, HTTP/2", self.one_node_http2.as_slice()),
+            ("two nodes", self.two_nodes.as_slice()),
+            ("overload", self.overload.as_slice()),
+            ("over the bound", self.over_bound.as_slice()),
+        ]
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -937,6 +1036,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         single_stages_one_in: args.single_stages_one_in,
         connection_bound: CONNECTION_BOUND,
         flat_pct: FLAT_PCT,
+        light_pct: LIGHT_PCT,
     };
 
     let stem = out
@@ -1048,7 +1148,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
                 run(&mut fleet, pass, &mut runs);
             }
         }
-        let one_node = levels(&of_kind(&runs, RunKind::OneNode));
+        let one_node = levels(&of_kind(&runs, RunKind::OneNode), &runs);
         let base = capacity_rps(&one_node).unwrap_or(rate * f64::from(steps[0]) / 100.0);
         crate::say(&format!("overload and the bound at {base} req/s"));
         for round in 1..=args.rounds {
@@ -1150,13 +1250,15 @@ fn keep(
 /// levels, H3 with the token cache full, the targets and the notes.
 pub fn judge_runs(report: &mut FleetReport) {
     let runs = &report.runs;
+    let of = |kind: RunKind| levels(&of_kind(runs, kind), runs);
     report.levels = Levels {
-        one_node: levels(&of_kind(runs, RunKind::OneNode)),
-        one_node_http2: levels(&of_kind(runs, RunKind::OneNodeHttp2)),
-        two_nodes: levels(&of_kind(runs, RunKind::TwoNodes)),
-        overload: levels(&of_kind(runs, RunKind::Overload)),
-        over_bound: levels(&of_kind(runs, RunKind::OverBound)),
+        one_node: of(RunKind::OneNode),
+        one_node_http2: of(RunKind::OneNodeHttp2),
+        two_nodes: of(RunKind::TwoNodes),
+        overload: of(RunKind::Overload),
+        over_bound: of(RunKind::OverBound),
     };
+    report.settings.light_pct = LIGHT_PCT;
     report.token_cache_full = [Http::Http1, Http::Http2]
         .into_iter()
         .filter_map(|http| token_cache_full(runs, http))
@@ -1170,20 +1272,62 @@ pub fn judge_runs(report: &mut FleetReport) {
     report.run_notes = run_notes(runs);
 }
 
-/// Reads a `fleet` report, judges it again from its runs ([`judge_runs`])
-/// and writes it back.
-pub fn rejudge(path: &std::path::Path) -> anyhow::Result<FleetReport> {
+/// Reads a `fleet` report, judges it again from its runs ([`judge_runs`]),
+/// says each step's and target's verdict before and after
+/// ([`verdict_changes`]) and writes it to `out` (back to `path` when
+/// `None`). The measured figures are the runs' and do not change.
+pub fn rejudge(path: &Path, out: Option<&Path>) -> anyhow::Result<FleetReport> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("could not read {}", path.display()))?;
     let mut report: FleetReport = serde_json::from_str(&text)
         .with_context(|| format!("{} is not a fleet report", path.display()))?;
+    let (old_levels, old_targets) = (report.levels.clone(), report.targets.clone());
     judge_runs(&mut report);
-    std::fs::write(
-        path,
-        format!("{}\n", serde_json::to_string_pretty(&report)?),
-    )
-    .with_context(|| format!("could not write {}", path.display()))?;
+    for line in verdict_changes(&old_levels, &old_targets, &report.levels, &report.targets) {
+        crate::say(&format!("rejudge: {line}"));
+    }
+    let out = out.unwrap_or(path);
+    std::fs::write(out, format!("{}\n", serde_json::to_string_pretty(&report)?))
+        .with_context(|| format!("could not write {}", out.display()))?;
     Ok(report)
+}
+
+/// Each level's and target's verdict in `old` and in `new`, one line each,
+/// in the report's order, `same` or `changed` at the end.
+pub fn verdict_changes(
+    old: &Levels,
+    old_targets: &[Verdict],
+    new: &Levels,
+    new_targets: &[Verdict],
+) -> Vec<String> {
+    let line = |what: String, before: Option<Status>, after: Status| {
+        let before = before.map_or_else(|| "none".into(), |s| format!("{s:?}"));
+        let after = format!("{after:?}");
+        let mark = if before == after { "same" } else { "changed" };
+        format!("{what}: {before} -> {after} ({mark})")
+    };
+    let mut out = Vec::new();
+    for ((name, before), (_, after)) in old.named().into_iter().zip(new.named()) {
+        for (k, l) in after.iter().enumerate() {
+            let was = before.get(k).map(|b| b.status);
+            out.push(line(format!("{name} {} %", l.percent), was, l.status));
+        }
+    }
+    // H3 is judged twice, once per HTTP version: pair targets by position
+    // among those of the same name.
+    for (k, v) in new_targets.iter().enumerate() {
+        let nth = new_targets[..k]
+            .iter()
+            .filter(|t| t.target == v.target)
+            .count();
+        let was = old_targets
+            .iter()
+            .filter(|t| t.target == v.target)
+            .nth(nth)
+            .map(|t| t.status);
+        out.push(line(v.target.clone(), was, v.status));
+    }
+    out
 }
 
 /// What went wrong outside the engine in runs that were made.
@@ -1242,12 +1386,12 @@ fn capacity_rps(levels: &[Level]) -> Option<f64> {
 
 /// One round's own C_rps, as a percent of the stated rate: the last step of
 /// the unbroken run from the first in which p50 and p99 stayed within 105 %
-/// of the round's single-user pass, with no error and nothing shed. `None`
-/// when the first step broke it; `Err` when the round has no single-user
+/// of the round's `light` step, with no error and nothing shed. `None`
+/// when the first step broke it; `Err` when the round has no light-step
 /// figures to compare with.
-fn round_capacity(run: &RunRecord) -> Result<Option<u32>, ()> {
-    let single = run.single_user.as_ref().ok_or(())?;
-    let (p50, p99) = single.p50_us.zip(single.p99_us).ok_or(())?;
+fn round_capacity(run: &RunRecord, light: Option<&Point>) -> Result<Option<u32>, ()> {
+    let light = light.ok_or(())?;
+    let (p50, p99) = light.p50_us.zip(light.p99_us).ok_or(())?;
     let within =
         |loaded: Option<f64>, alone: f64| loaded.is_some_and(|l| l / alone * 100.0 <= FLAT_PCT);
     let mut top = None;
@@ -1260,14 +1404,18 @@ fn round_capacity(run: &RunRecord) -> Result<Option<u32>, ()> {
     Ok(top)
 }
 
-/// Each round's own C_rps ([`round_capacity`]), for a verdict's spread.
-fn capacity_spread(runs: &[&RunRecord]) -> String {
+/// Each round's own C_rps ([`round_capacity`]), for a verdict's spread,
+/// each against its [`light_step`] found among `all`.
+fn capacity_spread(runs: &[&RunRecord], all: &[RunRecord]) -> String {
     let rounds: Vec<String> = runs
         .iter()
-        .map(|r| match round_capacity(r) {
-            Ok(Some(percent)) => format!("{percent} %"),
-            Ok(None) => "none".into(),
-            Err(()) => "no single-user figures".into(),
+        .map(|r| {
+            let light = light_step(r, all);
+            match round_capacity(r, light.as_ref().map(|(p, _)| p)) {
+                Ok(Some(percent)) => format!("{percent} %"),
+                Ok(None) => "none".into(),
+                Err(()) => "no light-step figures".into(),
+            }
         })
         .collect();
     if rounds.is_empty() {
@@ -1292,6 +1440,19 @@ fn round1(x: f64) -> f64 {
 /// A figure with its unit, or `n/a`.
 fn show(value: Option<f64>, unit: &str) -> String {
     value.map_or_else(|| "n/a".into(), |v| format!("{v}{unit}"))
+}
+
+/// A paired ratio's median, in percent, or `n/a`.
+fn pct(p: Option<&Paired>) -> String {
+    show(p.map(|p| p.median), " %")
+}
+
+/// A paired ratio's rounds within the target, as `k of n`, or `n/a`.
+fn within(p: Option<&Paired>) -> String {
+    p.map_or_else(
+        || "n/a".into(),
+        |p| format!("{} of {}", p.within, p.per_round.len()),
+    )
 }
 
 fn spread_of(p: Option<&Paired>) -> String {
@@ -1378,6 +1539,7 @@ fn capacity_status(levels: &[Level]) -> Status {
     match capacity(levels) {
         (Some(_), _) => Status::Pass,
         (None, Some(k)) if levels[k].status == Status::BackendBound => Status::BackendBound,
+        (None, Some(k)) if levels[k].status == Status::NotMeasured => Status::NotMeasured,
         (None, Some(_)) => Status::Fail,
         (None, None) => Status::NotMeasured,
     }
@@ -1401,14 +1563,17 @@ pub fn targets(
         broke.map_or_else(String::new, |k| {
             let l = &levels[k];
             format!(
-                "; broken at {} % ({} req/s): {:?}, p50 {} of single-user, p99 {} ({} of the \
-                 run's first step), {} errors, {} shed",
+                "; broken at {} % ({} req/s): {:?}, p50 {} and p99 {} of the {LIGHT_PCT} % \
+                 step (single-user, for reference: {} and {}), connector p99 {} of the \
+                 {LIGHT_PCT} % step, {} errors, {} shed",
                 l.percent,
                 l.offered_rps,
                 l.status,
-                show(l.p50_pct.as_ref().map(|p| p.median), " %"),
-                show(l.p99_pct.as_ref().map(|p| p.median), " %"),
-                show(l.p99_vs_first_pct.as_ref().map(|p| p.median), " %"),
+                pct(l.p50_vs_light_pct.as_ref()),
+                pct(l.p99_vs_light_pct.as_ref()),
+                pct(l.p50_vs_single_pct.as_ref()),
+                pct(l.p99_vs_single_pct.as_ref()),
+                pct(l.connector_p99_vs_light_pct.as_ref()),
                 l.errors,
                 l.shed
             )
@@ -1449,37 +1614,37 @@ pub fn targets(
         "H1",
         h1_status,
         format!(
-            "two nodes, {} sessions, at the pair's C_rps {}: p50 {} and p99 {} of single-user; \
-             500,000 sessions not run on one machine (infrastructure): at {} sessions a node, \
-             {} nodes, and at C_rps {} nodes for 50,000 req/s",
+            "two nodes, {} sessions, at the pair's C_rps {}: p50 {} and p99 {} of the \
+             {LIGHT_PCT} % step (single-user, for reference: {} and {}); 500,000 sessions not \
+             run on one machine (infrastructure): at {} sessions a node, {} nodes, and at \
+             C_rps {} nodes for 50,000 req/s",
             sessions,
             show(pair_rps, " req/s"),
-            show(
-                at_pair.and_then(|l| l.p50_pct.as_ref()).map(|p| p.median),
-                " %"
-            ),
-            show(
-                at_pair.and_then(|l| l.p99_pct.as_ref()).map(|p| p.median),
-                " %"
-            ),
+            pct(at_pair.and_then(|l| l.p50_vs_light_pct.as_ref())),
+            pct(at_pair.and_then(|l| l.p99_vs_light_pct.as_ref())),
+            pct(at_pair.and_then(|l| l.p50_vs_single_pct.as_ref())),
+            pct(at_pair.and_then(|l| l.p99_vs_single_pct.as_ref())),
             sessions,
             nodes_needed.map_or_else(|| "n/a".into(), |n| n.to_string()),
             c_rps.map_or_else(|| "n/a".into(), |c| (50_000.0 / c).ceil().to_string()),
         ),
-        spread_of(at_pair.and_then(|l| l.p99_pct.as_ref())),
-        "p50 and p99 at most 105 % of single-user with about 500,000 sessions on N nodes",
+        spread_of(at_pair.and_then(|l| l.p99_vs_light_pct.as_ref())),
+        "p50 and p99 at most 105 % of the run's 10 % step (spec 02: of single-user) with \
+         about 500,000 sessions on N nodes",
     ));
 
     // H2. The overload rounds start at the same rate, so their first step
-    // measures C_rps again.
+    // measures C_rps again (against the same round's one-node light step).
     let again = levels.overload.first().map_or_else(String::new, |l| {
         format!(
-            "; the overload rounds measured it again: p50 {} and p99 {} of single-user ({} \
-             of {} rounds within on p99), {:?}",
-            show(l.p50_pct.as_ref().map(|p| p.median), " %"),
-            show(l.p99_pct.as_ref().map(|p| p.median), " %"),
-            l.p99_pct.as_ref().map_or(0, |p| p.within),
-            l.p99_pct.as_ref().map_or(0, |p| p.per_round.len()),
+            "; the overload rounds measured it again: p50 {} and p99 {} of the {LIGHT_PCT} % \
+             step ({} of {} rounds within on p99; single-user, for reference: {} and {}), {:?}",
+            pct(l.p50_vs_light_pct.as_ref()),
+            pct(l.p99_vs_light_pct.as_ref()),
+            l.p99_vs_light_pct.as_ref().map_or(0, |p| p.within),
+            l.p99_vs_light_pct.as_ref().map_or(0, |p| p.per_round.len()),
+            pct(l.p50_vs_single_pct.as_ref()),
+            pct(l.p99_vs_single_pct.as_ref()),
             l.status,
         )
     });
@@ -1492,8 +1657,9 @@ pub fn targets(
             sessions,
             broke_text(one, one_broke)
         ),
-        spread_of(one_top.and_then(|k| one[k].p99_pct.as_ref())),
-        "flat (p50 and p99 at most 105 % of single-user, no error, none shed) to C_rps",
+        spread_of(one_top.and_then(|k| one[k].p99_vs_light_pct.as_ref())),
+        "flat (p50 and p99 at most 105 % of the run's 10 % step, spec 02: of single-user; no \
+         error, none shed) to C_rps",
     ));
 
     // H2a: C_conn is the run's sessions, or H6's when its step at C_rps
@@ -1532,7 +1698,7 @@ pub fn targets(
                 ""
             }
         ),
-        capacity_spread(&of_kind(runs, RunKind::OneNode)),
+        capacity_spread(&of_kind(runs, RunKind::OneNode), runs),
         "C_conn at least 50,000 and C_rps at least 5,000 req/s per node",
     ));
 
@@ -1612,8 +1778,8 @@ pub fn targets(
         ),
         format!(
             "one node: {}; two nodes: {}",
-            capacity_spread(&of_kind(runs, RunKind::OneNode)),
-            capacity_spread(&of_kind(runs, RunKind::TwoNodes))
+            capacity_spread(&of_kind(runs, RunKind::OneNode), runs),
+            capacity_spread(&of_kind(runs, RunKind::TwoNodes), runs)
         ),
         "two nodes' C_rps at least 1.9 times one node's, H1 holding at that load",
     ));
@@ -1636,19 +1802,22 @@ pub fn targets(
             |r| {
                 format!(
                     "{} sessions against a bound of {}: {} connected, {} refused with 503, {} \
-                     failed; the connected sessions' p99 {} of single-user (no bound on this build)",
+                     failed; the connected sessions' p99 {} of the {LIGHT_PCT} % step, the \
+                     median of the one-node rounds' (single-user, for reference: {}; no bound \
+                     on this build)",
                     r.sessions,
                     CONNECTION_BOUND,
                     r.connected,
                     r.connect_shed,
                     r.connect_errors,
-                    show(over.and_then(|l| l.p99_pct.as_ref()).map(|p| p.median), " %"),
+                    pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
+                    pct(over.and_then(|l| l.p99_vs_single_pct.as_ref())),
                 )
             },
         ),
         format!(
-            "run once; its p99 against single-user: {}",
-            spread_of(over.and_then(|l| l.p99_pct.as_ref()))
+            "run once; its p99 against the {LIGHT_PCT} % step: {}",
+            spread_of(over.and_then(|l| l.p99_vs_light_pct.as_ref()))
         ),
         "past the bound, a new connection's first request gets 503 and is closed; connected \
          sessions keep H2's latency",
@@ -1658,9 +1827,9 @@ pub fn targets(
 
 /// H4 (a) to (g) from the overload levels (100, 150, 200 and 50 % of
 /// C_rps, in that order) and their runs.
-fn overload_verdicts(runs: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
+fn overload_verdicts(all: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
     let mut out = Vec::new();
-    let runs: Vec<&RunRecord> = of_kind(runs, RunKind::Overload);
+    let runs: Vec<&RunRecord> = of_kind(all, RunKind::Overload);
     let need = rounds_needed(runs.len());
     let at = |k: usize| levels.get(k);
     let past: Vec<&Level> = [at(1), at(2)].into_iter().flatten().collect();
@@ -1709,10 +1878,10 @@ fn overload_verdicts(runs: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
         "a 503 answered in at most 1 ms at p99, server side",
     ));
     // spec 02's backend-bound rule: a latency target missed while the
-    // connector's own p99 rose past 105 % is the backend's.
+    // connector's own p99 rose past 105 % of the light step's is the backend's.
     let on_backend = |levels: &[&Level]| {
         levels.iter().any(|l| {
-            l.connector_p99_pct
+            l.connector_p99_vs_light_pct
                 .as_ref()
                 .is_some_and(|c| c.median > FLAT_PCT)
         })
@@ -1821,17 +1990,16 @@ fn overload_verdicts(runs: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
         range(&rss, " %", f_within),
         "RSS within 110 % of RSS at C_rps",
     ));
-    // (g): the 50 % step's settled p99 against single-user p99.
-    let recovered: Vec<(f64, f64)> = runs
-        .iter()
-        .filter_map(|r| {
-            Some((
-                r.single_user.as_ref()?.p99_us?,
-                r.steps.get(3)?.settled_p99_us?,
-            ))
-        })
-        .collect();
-    let recovery = paired(&recovered, FLAT_PCT);
+    // (g): the 50 % step's settled p99 against the round's light step p99
+    // (the same round's one-node 10 % step: the overload rounds have none
+    // of their own), and against single-user p99 for reference.
+    let settled = |base: fn(&RunRecord, &[RunRecord]) -> Option<f64>| -> Vec<(f64, f64)> {
+        runs.iter()
+            .filter_map(|r| Some((base(r, all)?, r.steps.get(3)?.settled_p99_us?)))
+            .collect()
+    };
+    let recovery = paired(&settled(|r, all| light_step(r, all)?.0.p99_us), FLAT_PCT);
+    let recovery_single = paired(&settled(|r, _| r.single_user.as_ref()?.p99_us), FLAT_PCT);
     let back: Vec<&Level> = at(3).into_iter().collect();
     out.push(verdict(
         "H4 (g)",
@@ -1842,12 +2010,14 @@ fn overload_verdicts(runs: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
             None => Status::NotMeasured,
         },
         format!(
-            "back at 50 % of C_rps, p99 of the requests 5 s or more into the step {} of \
-             single-user",
-            show(recovery.as_ref().map(|p| p.median), " %")
+            "back at 50 % of C_rps, p99 of the requests 5 s or more into the step {} of the \
+             {LIGHT_PCT} % step (single-user, for reference: {})",
+            pct(recovery.as_ref()),
+            pct(recovery_single.as_ref()),
         ),
         spread_of(recovery.as_ref()),
-        "within 5 s of the load dropping to 50 % of C_rps, p99 back within 105 %",
+        "within 5 s of the load dropping to 50 % of C_rps, p99 back within 105 % of the run's \
+         10 % step (spec 02: H2's 105 %, of single-user)",
     ));
     out
 }
@@ -1866,28 +2036,30 @@ pub fn summarize(report: &FleetReport) {
             c.stated_rps
         ));
     }
-    for (name, levels) in [
-        ("one node", &report.levels.one_node),
-        ("one node, HTTP/2", &report.levels.one_node_http2),
-        ("two nodes", &report.levels.two_nodes),
-        ("overload", &report.levels.overload),
-        ("over the bound", &report.levels.over_bound),
-    ] {
+    for (name, levels) in report.levels.named() {
         for l in levels {
             say(format!(
-                "{name} {} % ({} req/s, {} connections): goodput {}, p50 {} ({}), p99 {} ({}; {} of the first step), \
-                 connector p99 {}, {} errors, {} shed, jwt span p50 {} must-miss / {} may-hit, \
+                "{name} {} % ({} req/s, {} connections): goodput {}, p50 {}, p99 {}; against \
+                 the {LIGHT_PCT} % step ({}): p50 {}, p99 {} ({} rounds within), connector p99 \
+                 {}; against single-user (reference): p50 {}, p99 {} ({} rounds within), \
+                 connector p99 {}; {} errors, {} shed, jwt span p50 {} must-miss / {} may-hit, \
                  tier 1 hits {} (ideal {}), token hits ideal {}, {:?}",
                 l.percent,
                 l.offered_rps,
                 l.connections,
                 show(l.goodput_rps, " req/s"),
                 show(l.p50_us, " us"),
-                show(l.p50_pct.as_ref().map(|p| p.median), " %"),
                 show(l.p99_us, " us"),
-                show(l.p99_pct.as_ref().map(|p| p.median), " %"),
-                show(l.p99_vs_first_pct.as_ref().map(|p| p.median), " %"),
-                show(l.connector_p99_pct.as_ref().map(|p| p.median), " %"),
+                l.light_from
+                    .map_or_else(|| "none".into(), |from| format!("{from:?}")),
+                pct(l.p50_vs_light_pct.as_ref()),
+                pct(l.p99_vs_light_pct.as_ref()),
+                within(l.p99_vs_light_pct.as_ref()),
+                pct(l.connector_p99_vs_light_pct.as_ref()),
+                pct(l.p50_vs_single_pct.as_ref()),
+                pct(l.p99_vs_single_pct.as_ref()),
+                within(l.p99_vs_single_pct.as_ref()),
+                pct(l.connector_p99_vs_single_pct.as_ref()),
                 l.errors,
                 l.shed,
                 show(l.jwt_claims_must_miss_p50_us, " us"),
@@ -1970,6 +2142,15 @@ mod tests {
         }
     }
 
+    /// [`point`] at `percent` % of a stated rate of 1,000 req/s.
+    fn at(percent: u32, p50: f64, p99: f64, connector_p99: f64) -> Point {
+        Point {
+            percent,
+            offered_rps: f64::from(percent) * 10.0,
+            ..point(p50, p99, connector_p99)
+        }
+    }
+
     fn record(single: Point, steps: Vec<Point>) -> RunRecord {
         RunRecord {
             kind: RunKind::OneNode,
@@ -1993,27 +2174,37 @@ mod tests {
         }
     }
 
-    /// Five rounds of three steps: flat, then the engine's p99 up with the
-    /// connector flat (a fail), then both up (backend-bound).
+    /// Five one-node rounds, numbered from 1, of the same `single` pass and
+    /// `steps`.
+    fn rounds(single: &Point, steps: &[Point]) -> Vec<RunRecord> {
+        (1..=5)
+            .map(|round| RunRecord {
+                round,
+                ..record(single.clone(), steps.to_vec())
+            })
+            .collect()
+    }
+
+    /// Five rounds of three steps against the 10 % step: flat, then the
+    /// engine's p99 up with the connector flat (a fail), then both up
+    /// (backend-bound).
     #[test]
     fn a_level_passes_flat_and_clean_and_capacity_is_its_unbroken_top() {
-        let rounds: Vec<RunRecord> = (0..5)
-            .map(|_| {
-                record(
-                    point(1000.0, 2000.0, 1500.0),
-                    vec![
-                        point(1010.0, 2050.0, 1510.0),
-                        point(1020.0, 2400.0, 1500.0),
-                        point(1500.0, 4000.0, 3000.0),
-                    ],
-                )
-            })
-            .collect();
-        let refs: Vec<&RunRecord> = rounds.iter().collect();
-        let levels = levels(&refs);
+        let runs = rounds(
+            &point(1000.0, 2000.0, 1500.0),
+            &[
+                at(10, 1010.0, 2050.0, 1510.0),
+                at(20, 1020.0, 2400.0, 1500.0),
+                at(30, 1500.0, 4000.0, 3000.0),
+            ],
+        );
+        let refs: Vec<&RunRecord> = runs.iter().collect();
+        let levels = levels(&refs, &runs);
         assert_eq!(levels.len(), 3);
         assert_eq!(levels[0].status, Status::Pass);
-        assert_eq!(levels[0].p99_pct.as_ref().unwrap().median, 102.5);
+        assert_eq!(levels[0].light_from, Some(LightFrom::OwnStep));
+        assert_eq!(levels[0].p99_vs_light_pct.as_ref().unwrap().median, 100.0);
+        assert_eq!(levels[0].p99_vs_single_pct.as_ref().unwrap().median, 102.5);
         assert_eq!(levels[1].status, Status::Fail);
         assert_eq!(levels[2].status, Status::BackendBound);
         assert_eq!(capacity(&levels), (Some(0), Some(1)));
@@ -2028,10 +2219,130 @@ mod tests {
         assert_eq!(capacity_status(&levels[2..]), Status::BackendBound);
     }
 
+    /// The single-user pass 20 % slower than the 10 % step, as in #135's
+    /// first run, and steps 10 % to 40 %: the last 8 % over the 10 % step.
+    fn single_user_slower_than_the_light_step() -> Vec<Level> {
+        let runs = rounds(
+            &point(1200.0, 2400.0, 1200.0),
+            &[
+                at(10, 1000.0, 2000.0, 1000.0),
+                at(20, 1010.0, 2040.0, 1000.0),
+                at(30, 1020.0, 2080.0, 1010.0),
+                at(40, 1080.0, 2160.0, 1010.0),
+            ],
+        );
+        let refs: Vec<&RunRecord> = runs.iter().collect();
+        levels(&refs, &runs)
+    }
+
+    /// Steps within 5 % of the 10 % step pass, judged against it; the
+    /// single-user column, kept for reference, reads them 15 % under, the
+    /// loose reading the old judge passed them on.
+    #[test]
+    fn a_flat_run_passes_against_its_light_step_with_single_user_as_reference() {
+        let levels = single_user_slower_than_the_light_step();
+        let flat = &levels[2];
+        assert_eq!(flat.status, Status::Pass);
+        assert_eq!(flat.p50_vs_light_pct.as_ref().unwrap().median, 102.0);
+        assert_eq!(flat.p99_vs_light_pct.as_ref().unwrap().median, 104.0);
+        assert_eq!(flat.p50_vs_single_pct.as_ref().unwrap().median, 85.0);
+        assert_eq!(flat.p99_vs_single_pct.as_ref().unwrap().median, 86.7);
+        assert_eq!(
+            flat.connector_p99_vs_single_pct.as_ref().unwrap().median,
+            84.2
+        );
+    }
+
+    /// A step 8 % over the 10 % step fails, where the single-user judge,
+    /// reading it at 90 %, passed it.
+    #[test]
+    fn a_step_8_percent_over_the_light_step_fails() {
+        let levels = single_user_slower_than_the_light_step();
+        let over = &levels[3];
+        assert_eq!(over.p50_vs_light_pct.as_ref().unwrap().median, 108.0);
+        assert_eq!(over.p99_vs_light_pct.as_ref().unwrap().median, 108.0);
+        assert_eq!(over.p99_vs_single_pct.as_ref().unwrap().median, 90.0);
+        assert_eq!(
+            over.connector_p99_vs_light_pct.as_ref().unwrap().median,
+            101.0
+        );
+        assert_eq!(over.status, Status::Fail, "the connector stayed flat");
+        assert_eq!(capacity(&levels), (Some(2), Some(3)));
+    }
+
+    /// The overload rounds and the run over the bound have no 10 % step of
+    /// their own: the first take the same round's one-node step, the second
+    /// the median of them. HTTP/2 has none of its own version: not judged.
+    #[test]
+    fn runs_with_no_light_step_borrow_the_one_node_runs() {
+        let single = point(1.0, 1.0, 1.0);
+        let mut all: Vec<RunRecord> = [(1, 1000.0), (2, 2000.0), (3, 3000.0)]
+            .into_iter()
+            .map(|(round, p50)| RunRecord {
+                round,
+                ..record(
+                    single.clone(),
+                    vec![at(10, p50, 2.0 * p50, p50), at(20, p50, 2.0 * p50, p50)],
+                )
+            })
+            .collect();
+        let overload = RunRecord {
+            kind: RunKind::Overload,
+            round: 2,
+            ..record(
+                single.clone(),
+                vec![
+                    at(100, 2100.0, 4000.0, 2000.0),
+                    at(50, 2000.0, 4000.0, 2000.0),
+                ],
+            )
+        };
+        let over_bound = RunRecord {
+            kind: RunKind::OverBound,
+            round: 0,
+            ..record(single.clone(), vec![at(100, 2000.0, 4000.0, 2000.0)])
+        };
+        let http2 = RunRecord {
+            kind: RunKind::OneNodeHttp2,
+            http: Http::Http2,
+            round: 2,
+            ..record(single, vec![at(50, 1.0, 1.0, 1.0), at(100, 1.0, 1.0, 1.0)])
+        };
+        all.extend([overload.clone(), over_bound.clone(), http2.clone()]);
+
+        let (light, from) = light_step(&overload, &all).unwrap();
+        assert_eq!(
+            (light.p50_us, from),
+            (Some(2000.0), LightFrom::SameRoundOneNode)
+        );
+        let (light, from) = light_step(&over_bound, &all).unwrap();
+        assert_eq!(
+            (light.p99_us, from),
+            (Some(4000.0), LightFrom::OneNodeMedian)
+        );
+        assert!(light_step(&http2, &all).is_none());
+        let mut lost_round = overload.clone();
+        lost_round.round = 4;
+        assert!(
+            light_step(&lost_round, &all).is_none(),
+            "no one-node run of round 4"
+        );
+
+        let overload_levels = levels(&[&overload], &all);
+        let at_c = &overload_levels[0];
+        assert_eq!(at_c.p50_vs_light_pct.as_ref().unwrap().median, 105.0);
+        assert_eq!(at_c.status, Status::Pass);
+        let h2 = levels(&[&http2], &all);
+        assert!(
+            h2.iter()
+                .all(|l| l.status == Status::NotMeasured && l.light_from.is_none())
+        );
+    }
+
     /// A level of `percent` % at `rps` with `status`, from a real one.
     fn level_at(percent: u32, rps: f64, status: Status) -> Level {
         let run = record(point(1.0, 1.0, 1.0), vec![point(1.0, 1.0, 1.0)]);
-        let mut l = levels(&[&run]).remove(0);
+        let mut l = levels(&[&run], &[]).remove(0);
         (l.percent, l.offered_rps, l.status) = (percent, rps, status);
         l
     }
@@ -2075,15 +2386,13 @@ mod tests {
         assert_eq!(h5.status, Status::Fail, "{}", h5.measured);
     }
 
-    /// Each round's own C_rps: the top of its unbroken run of flat steps.
+    /// Each round's own C_rps: the top of its unbroken run of steps flat
+    /// against its light step.
     #[test]
     fn a_rounds_capacity_is_its_last_flat_step_from_the_first() {
-        let step = |percent: u32, p99: f64| Point {
-            percent,
-            ..point(100.0, p99, 1.0)
-        };
+        let step = |percent: u32, p99: f64| at(percent, 100.0, p99, 1.0);
         let flat_then_up = record(
-            point(100.0, 100.0, 1.0),
+            point(1.0, 1.0, 1.0),
             vec![
                 step(10, 100.0),
                 step(20, 104.0),
@@ -2091,58 +2400,63 @@ mod tests {
                 step(40, 100.0),
             ],
         );
-        let up_at_once = record(point(100.0, 100.0, 1.0), vec![step(10, 106.0)]);
-        let mut alone_failed = up_at_once.clone();
-        alone_failed.single_user.as_mut().unwrap().p99_us = None;
-        assert_eq!(round_capacity(&flat_then_up), Ok(Some(20)));
-        assert_eq!(round_capacity(&up_at_once), Ok(None));
-        assert_eq!(round_capacity(&alone_failed), Err(()));
+        let up_at_once = record(point(1.0, 1.0, 1.0), vec![step(100, 106.0)]);
+        let light = step(10, 100.0);
         assert_eq!(
-            capacity_spread(&[&flat_then_up, &up_at_once, &alone_failed]),
-            "C_rps per round: 20 %, none, no single-user figures"
+            round_capacity(&flat_then_up, own_light_step(&flat_then_up)),
+            Ok(Some(20))
+        );
+        assert_eq!(round_capacity(&up_at_once, Some(&light)), Ok(None));
+        assert_eq!(round_capacity(&up_at_once, None), Err(()));
+        let mut light_failed = flat_then_up.clone();
+        light_failed.steps[0].errors = 3;
+        let mut no_light = flat_then_up.clone();
+        no_light.steps.remove(0);
+        assert_eq!(
+            capacity_spread(&[&flat_then_up, &light_failed, &no_light], &[]),
+            "C_rps per round: 20 %, none, no light-step figures"
         );
     }
 
-    /// Back at 50 %, p99 still up with the connector's p99 up too: H4 (g)
-    /// is the backend's; with the connector flat, the engine's failure.
+    /// Back at 50 %, p99 against the same round's one-node 10 % step, not
+    /// the overload round's own single-user pass: still up with the
+    /// connector's p99 up too, H4 (g) is the backend's; with the connector
+    /// flat, the engine's failure, though p99 equals single-user's.
     #[test]
-    fn h4_g_missed_with_the_connector_up_is_backend_bound() {
-        let round = |connector: f64| {
-            let mut back = point(100.0, 300.0, connector);
-            back.settled_p99_us = Some(300.0);
-            let mut r = record(
-                point(100.0, 100.0, 100.0),
-                vec![
-                    point(100.0, 100.0, 100.0),
-                    point(100.0, 100.0, 100.0),
-                    point(100.0, 100.0, 100.0),
-                    back,
-                ],
-            );
-            r.kind = RunKind::Overload;
-            r
-        };
-        let status = |connector: f64| {
-            let runs: Vec<RunRecord> = (0..5).map(|_| round(connector)).collect();
-            let refs: Vec<&RunRecord> = runs.iter().collect();
-            overload_verdicts(&runs, &levels(&refs))
+    fn h4_g_is_judged_against_the_light_step() {
+        let status = |settled: f64, connector: f64| {
+            let mut all = rounds(&point(1.0, 1.0, 1.0), &[at(10, 100.0, 100.0, 100.0)]);
+            for round in 1..=5 {
+                let mut back = at(50, 100.0, settled, connector);
+                back.settled_p99_us = Some(settled);
+                let flat = at(100, 100.0, 100.0, 100.0);
+                let mut r = record(
+                    point(100.0, 300.0, 100.0),
+                    vec![flat.clone(), flat.clone(), flat, back],
+                );
+                (r.kind, r.round) = (RunKind::Overload, round);
+                all.push(r);
+            }
+            let overload = of_kind(&all, RunKind::Overload);
+            overload_verdicts(&all, &levels(&overload, &all))
                 .into_iter()
                 .find(|v| v.target == "H4 (g)")
                 .unwrap()
                 .status
         };
-        assert_eq!(status(200.0), Status::BackendBound);
-        assert_eq!(status(100.0), Status::Fail);
+        assert_eq!(status(300.0, 200.0), Status::BackendBound);
+        assert_eq!(status(300.0, 100.0), Status::Fail);
+        assert_eq!(status(104.0, 100.0), Status::Pass);
     }
 
     #[test]
-    fn errors_outside_the_engine_are_noted_and_steps_compared_with_the_first() {
+    fn errors_outside_the_engine_are_noted_and_steps_judged_against_the_light_step() {
         let mut single = point(1.0, 1.0, 1.0);
         (single.errors, single.p50_us, single.p99_us) = (12, None, None);
         single.error_samples = vec!["internal error".into()];
         let mut r = record(
             single,
-            vec![point(100.0, 200.0, 1.0), point(110.0, 260.0, 1.0)],
+            vec![at(10, 100.0, 200.0, 1.0), at(20, 110.0, 260.0, 1.0)],
         );
         (r.connect_errors, r.connected) = (3, 997);
         r.connect_error_samples = vec!["could not bind 127.0.0.1".into()];
@@ -2152,13 +2466,73 @@ mod tests {
         assert!(notes[1].contains("3 of 1000 sessions could not connect"));
         assert!(notes[1].contains("could not bind"));
 
-        let levels = levels(&[&r]);
+        let levels = levels(&[&r], &[]);
         assert!(
-            levels[1].p99_pct.is_none(),
+            levels[1].p99_vs_single_pct.is_none(),
             "no single-user latency to pair with"
         );
-        assert_eq!(levels[1].p99_vs_first_pct.as_ref().unwrap().median, 130.0);
-        assert_eq!(levels[1].p50_vs_first_pct.as_ref().unwrap().median, 110.0);
+        assert_eq!(levels[1].p99_vs_light_pct.as_ref().unwrap().median, 130.0);
+        assert_eq!(levels[1].p50_vs_light_pct.as_ref().unwrap().median, 110.0);
+        assert_eq!(levels[1].status, Status::Fail);
+    }
+
+    /// #135's first run, judged again: its measured figures stay, and the
+    /// verdicts move to the 10 % step (#168's as-built note has the table).
+    #[test]
+    fn the_first_load_test_report_is_judged_again_against_the_light_step() {
+        let text = include_str!("../../../docs/adr/0020/as-built/135-first-load-test.json");
+        let mut report: FleetReport = serde_json::from_str(text).unwrap();
+        assert_eq!(report.settings.light_pct, 0, "judged against single-user");
+        let (old_levels, old_targets) = (report.levels.clone(), report.targets.clone());
+        judge_runs(&mut report);
+        assert_eq!(report.settings.light_pct, LIGHT_PCT);
+
+        let one: Vec<Status> = report.levels.one_node.iter().map(|l| l.status).collect();
+        assert_eq!(
+            one[..4],
+            [
+                Status::Pass,
+                Status::Pass,
+                Status::BackendBound,
+                Status::BackendBound
+            ]
+        );
+        let thirty = &report.levels.one_node[2];
+        let p99 = thirty.p99_vs_light_pct.as_ref().unwrap();
+        assert_eq!((p99.median, p99.within), (103.7, 3));
+        let connector = thirty.connector_p99_vs_light_pct.as_ref().unwrap();
+        assert_eq!(connector.median, 105.8);
+        assert_eq!(thirty.p99_vs_single_pct.as_ref().unwrap().median, 95.0);
+        assert!(
+            report
+                .levels
+                .one_node_http2
+                .iter()
+                .all(|l| l.status == Status::NotMeasured)
+        );
+        let overload = &report.levels.overload[0];
+        assert_eq!(overload.light_from, Some(LightFrom::SameRoundOneNode));
+        assert_eq!(
+            report.levels.over_bound[0].light_from,
+            Some(LightFrom::OneNodeMedian)
+        );
+
+        let h2 = report.targets.iter().find(|v| v.target == "H2").unwrap();
+        assert!(
+            h2.measured.starts_with("C_rps 674 req/s"),
+            "{}",
+            h2.measured
+        );
+        let changes = verdict_changes(&old_levels, &old_targets, &report.levels, &report.targets);
+        for line in [
+            "one node 20 %: Pass -> Pass (same)",
+            "one node 30 %: Pass -> BackendBound (changed)",
+            "one node, HTTP/2 50 %: BackendBound -> NotMeasured (changed)",
+            "overload 100 %: Fail -> BackendBound (changed)",
+            "H2: Pass -> Pass (same)",
+        ] {
+            assert!(changes.iter().any(|c| c == line), "{line}: {changes:#?}");
+        }
     }
 
     fn memory(http: Http, zero: u64, per_session: f64) -> MemoryReport {
