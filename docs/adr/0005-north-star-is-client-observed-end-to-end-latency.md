@@ -22,3 +22,4 @@ Decided Nov 9, 2026 (spec v0.3). Spec: [02 North-star metric and latency budget]
 - [As built: the variables workload, with drawn variable values and two JWT roles (#79)](0005/as-built/79-variables-workload.md)
 - [As built: sibling remote joins run concurrently, measured on a new remote-join workload (#80)](0005/as-built/80-parallel-sibling-remote-joins.md)
 - [As built: the expensive performance work runs on demand (#131)](0005/as-built/131-perf-full-on-demand.md)
+- [As built: binary size, peak memory and build time, measured and ranked (#132)](0005/as-built/132-size-memory-and-build-cuts.md)

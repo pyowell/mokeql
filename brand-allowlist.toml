@@ -175,6 +175,8 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/plugins/pre-response-plugin/src/execute/asynchronous.rs" = 1
 "crates/plugins/pre-response-plugin/src/execute/common.rs" = 1
 "crates/plugins/pre-response-plugin/src/execute/synchronous.rs" = 1
+# The raw numbers of #132: build timings and cargo bloat output name the auth crates and one of their functions.
+"docs/adr/0005/as-built/132-size-memory-and-build-cuts.json" = 5
 
 [[allow]]
 reason = "Phase B (spec 08, Internal connector aliases): internal names never shown to clients, the global ID column and phantom field aliases sent to connectors and the lexer, parser and validation bench IDs"
