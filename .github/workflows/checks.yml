@@ -28,6 +28,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Fails a pull request from a fork. The jobs below run only for branches of
+  # this repository, so on a fork's pull request they are all skipped, and a
+  # skipped required check counts as passing. This job makes such a pull
+  # request visibly red instead. It runs on a GitHub-hosted runner, checks out
+  # nothing and runs no code from the pull request: it only compares two
+  # repository names from the event.
+  fork-guard:
+    name: Fork guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Pull request from a branch of this repository?
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" = "$REPO" ]; then
+            echo "Head branch is in $REPO: CI runs as usual."
+            exit 0
+          fi
+          echo "::error title=Fork pull request::CI did not run: this pull request comes from a fork ($HEAD_REPO). A maintainer must review it. To run CI, push the branch to $REPO and open the pull request from there."
+          exit 1
+
   # Decides, from the list of changed files, whether this pull request changes
   # only documentation. It runs on a GitHub-hosted runner (this repository is
   # public), so it spends no boat start. Any doubt (an API error, a listing
