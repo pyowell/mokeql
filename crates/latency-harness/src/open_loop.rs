@@ -23,7 +23,9 @@
 //!    its **scheduled** start to its last response byte, so a stalled
 //!    engine shows in the tail (no coordinated omission). A request belongs
 //!    to the step it was scheduled in. RSS and the open connections are
-//!    read at each step's end.
+//!    read at each step's end, and the verified-token cache's own counters
+//!    from each node's `/metrics` before the first step and at each step's
+//!    end ([`crate::cache_stats`]).
 //! 6. **Idle again** for `idle_seconds`, RSS read a last time (H3's leak
 //!    check), and the connections closed.
 //!
@@ -871,8 +873,9 @@ pub struct TokenCacheFill {
 /// requests, counted by the harness from what it sent each node: the
 /// normalized-query cache (role, operation, text and variable values) and
 /// the verified-token cache (the token, each entry living
-/// [`token_cache::LIFETIME`] from the miss that inserted it). The engine
-/// keeps no hit counters; the bounded caches hit at most this often.
+/// [`token_cache::LIFETIME`] from the miss that inserted it). The bounded
+/// caches hit at most this often; the verified-token cache's own counts
+/// are `StepReport::token_cache`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdealHits {
     pub requests: u64,
@@ -968,6 +971,10 @@ pub struct StepReport {
     /// The stages of the step's traced requests, with stages on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stages: Option<StepStages>,
+    /// The verified-token cache's counts in the step, from the nodes'
+    /// `/metrics`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_cache: Option<crate::cache_stats::StepTokenCache>,
 }
 
 fn latency(samples: Vec<u64>) -> Option<Latency> {
@@ -1120,6 +1127,9 @@ pub async fn run(
             .map(|_| Mutex::new(Record::default()))
             .collect(),
     );
+    let metrics_client = crate::cache_stats::client();
+    let metrics_urls = Arc::new(urls.clone());
+    let cache_start = crate::cache_stats::read(&metrics_client, &metrics_urls).await;
     // Time to spawn every session task before the first is due: 100 ms,
     // and 1 ms more per 100 sessions (5 s at 500,000).
     let t0 = Instant::now() + Duration::from_millis(100 + n / 100);
@@ -1128,13 +1138,16 @@ pub async fn run(
         .map(|step| {
             let open = ctx.open.clone();
             let at = t0 + step.end;
+            let (client, urls) = (metrics_client.clone(), metrics_urls.clone());
             let pid = settings.engine_pid;
             tokio::spawn(async move {
                 tokio::time::sleep_until(at).await;
                 let rss = pid.and_then(|pid| {
                     memory::read(pid, at.duration_since(started).as_secs_f64()).ok()
                 });
-                (open.load(Ordering::Relaxed), rss)
+                let connections_open = open.load(Ordering::Relaxed);
+                let cache = crate::cache_stats::read(&client, &urls).await;
+                (connections_open, rss, cache)
             })
         })
         .collect();
@@ -1156,7 +1169,7 @@ pub async fn run(
     }
     let mut step_ends = Vec::new();
     for end in ends {
-        step_ends.push(end.await.unwrap_or((0, None)));
+        step_ends.push(end.await.unwrap_or((0, None, None)));
     }
 
     tokio::time::sleep(Duration::from_secs(settings.idle_seconds)).await;
@@ -1183,11 +1196,16 @@ pub async fn run(
     };
     let shapes: Vec<Shape> = workload.requests.iter().map(Shape::of).collect();
     let one_in = settings.stages.map_or(0, |s| s.one_in);
+    let token_cache = crate::cache_stats::steps(cache_start, step_ends.iter().map(|end| end.2));
+    let step_ends = step_ends
+        .into_iter()
+        .zip(token_cache)
+        .map(|((open, rss, _), cache)| (open, rss, cache));
     let steps: Vec<StepReport> = plans
         .iter()
         .zip(records)
         .zip(step_ends)
-        .map(|((step, record), (connections_open, rss))| {
+        .map(|((step, record), (connections_open, rss, token_cache))| {
             let seconds = settings.steps.seconds;
             let stages = received.as_ref().map(|r| {
                 step_stages(
@@ -1216,6 +1234,7 @@ pub async fn run(
                 settled_latency_us: latency(record.settled),
                 ideal_hits: record.hits.report(),
                 stages,
+                token_cache,
             }
         })
         .collect();

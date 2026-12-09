@@ -38,8 +38,8 @@ reason = "The upstream changelog, kept unchanged as history (spec 08, Phase A: m
 reason = "Third-party dependencies (spec 08): git dependencies and container images published under the upstream organisation, the lockfiles, and links to and references of the NDC specification, a third-party protocol published there"
 
 [allow.files]
-# 34: the mcp crate (#95) and tier1-cache, for its tests (#85), list hasura-authn-core among their dependencies (phase B renames the crate).
-"Cargo.lock" = 34
+# 35: the mcp crate (#95) and tier1-cache, for its tests (#85), list hasura-authn-core among their dependencies, and the engine lists hasura-authn-jwt for /metrics (#166) (phase B renames the crates).
+"Cargo.lock" = 35
 "Cargo.toml" = 4
 "crates/custom-connector-ndc-v01/Cargo.lock" = 1
 "crates/custom-connector-ndc-v01/Cargo.toml" = 1
@@ -81,7 +81,8 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/auth/authorization-rules/src/command.rs" = 2
 "crates/auth/authorization-rules/src/field_presets.rs" = 2
 "crates/auth/authorization-rules/src/view.rs" = 1
-"crates/engine/Cargo.toml" = 6
+# The JWT crate is a dependency renamed authn-jwt (#166), so the code using it does not name it.
+"crates/engine/Cargo.toml" = 8
 "crates/engine/benches/execute.rs" = 1
 "crates/engine/benches/iai_execute.rs" = 1
 "crates/engine/src/mcp_route.rs" = 2

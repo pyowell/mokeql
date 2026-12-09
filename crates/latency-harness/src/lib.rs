@@ -44,6 +44,7 @@
 //! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
 
 pub mod bench;
+pub mod cache_stats;
 pub mod draw;
 pub mod fleet;
 pub mod load;

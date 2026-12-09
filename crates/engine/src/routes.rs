@@ -1,7 +1,9 @@
+// MokeQL modified this upstream file: serves the node's counters at /metrics (#166)
 mod graphql;
 pub use graphql::{handle_explain_request, handle_request, handle_websocket_request};
 mod jsonapi;
 pub use jsonapi::create_json_api_router;
+mod metrics;
 
 use axum::{
     Router,
@@ -80,6 +82,9 @@ pub fn get_base_routes(state: EngineState, request_body_limit: usize) -> Router 
 
     let health_route = Router::new().route("/health", get(handle_health));
 
+    // MokeQL: the node's counters (#166).
+    let metrics_route = Router::new().route("/metrics", get(metrics::handle_metrics));
+
     let pre_route_router = Router::new()
         .route("/*path", axum::routing::any(pre_route_handler))
         .layer(axum::middleware::from_fn(
@@ -100,6 +105,8 @@ pub fn get_base_routes(state: EngineState, request_body_limit: usize) -> Router 
         .merge(explain_route)
         // The '/health' route
         .merge(health_route)
+        // The '/metrics' route
+        .merge(metrics_route)
         // The '/*path' route
         .merge(pre_route_router)
         // Set request payload limit
