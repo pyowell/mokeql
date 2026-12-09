@@ -13,7 +13,7 @@ Paul's goal of Dec 7, 2026 is "no degradation across 500k concurrent user sessio
 - **MCP.** `/mcp` holds **0 bytes** of protocol session state, because MCP 2026-07-28 has no sessions. Anything a later decision adds is capped at 256 bytes and must travel with the client, not live in a server map.
 - **Connector pools are sized on purpose.** Each data connector gets a per-node limit on requests in flight, and the idle pool matches it. Today the shared `reqwest::Client` has no limit at all.
 - **Admission control.** At most L requests in flight per node, a FIFO queue of at most Q waiting, and at most W of waiting. Anything past that gets an immediate `503` with `Retry-After`. Admission runs before authentication and before the body is read, so shedding costs almost nothing. Proposed: L = 256, Q = 512, W = 10 ms, constants until the load test tunes them.
-- **Per-session memory budget.** At most 16 KiB per idle connected session on HTTP/1.1 and 32 KiB on HTTP/2, measured as RSS growth per connection (spec 02, H3).
+- **Per-session memory budget.** At most 16 KiB per idle connected session on HTTP/1.1 and 40 KiB on HTTP/2 (section 8), measured as RSS growth per connection (spec 02, H3).
 
 This is a technical decision, and Paul can overrule it. Every number in it is proposed, to be measured by the load test sliced with it on the map ([#1](https://github.com/pyowell/mokeql/issues/1)). Where it touches a decision that is still open, it says what that decision would need to hold at 500,000 sessions and does not pick: the per-session plan cache ([#86](https://github.com/pyowell/mokeql/issues/86)), request coalescing at high concurrency ([#120](https://github.com/pyowell/mokeql/pull/120), [ADR 0018](0018-request-coalescing-at-the-connector-client.md)), the MCP protocol era ([#94](https://github.com/pyowell/mokeql/issues/94)), and the nightly benchmark ([#115](https://github.com/pyowell/mokeql/pull/115)).
 
@@ -127,7 +127,7 @@ Session verification stays per request: each request's signature, expiry, issuer
 
 ## 5. MCP session state: zero bytes, at most 256 if a later decision needs any
 
-MCP 2026-07-28 has no sessions: no `initialize`, no `Mcp-Session-Id`, and every request carries its protocol version and client capabilities in `_meta` (research note, items 1 to 6). So a `/mcp` client holds **0 bytes** of protocol state on the server, apart from its connection, which falls under the same 16 / 32 KiB budget as `/graphql`.
+MCP 2026-07-28 has no sessions: no `initialize`, no `Mcp-Session-Id`, and every request carries its protocol version and client capabilities in `_meta` (research note, items 1 to 6). So a `/mcp` client holds **0 bytes** of protocol state on the server, apart from its connection, which falls under the same 16 / 40 KiB budget as `/graphql`.
 
 | What a `/mcp` session could hold | Bytes on the server | Where it lives |
 |---|---|---|
@@ -171,7 +171,7 @@ Today a node sends a connector as many requests at once as it has in flight. The
 - **Observability.** In flight, waiting, shed (by reason: queue full or wait timeout) and the wait time become counters and a histogram next to spec 13's latency metrics. A request that waited gets a `Server-Timing` stage `admission_wait`. That name is technical, as `join_ndc_flight` was, and Paul can overrule it. Whether the `503` also names its reason in an `x-mokeql-*` response header is a naming question (below), so the build adds none.
 - **Upstream files.** `main.rs` or `routes.rs` gains one `.layer(...)`. Both are already marked as edited. Size: about 1 to 2 upstream files and under 10 lines.
 
-## 8. Per-session memory budget: 16 KiB on HTTP/1.1, 32 KiB on HTTP/2
+## 8. Per-session memory budget: 16 KiB on HTTP/1.1, 40 KiB on HTTP/2
 
 **The budget** is what one idle connected session adds to the engine's RSS: its socket's user-space side, the connection task, hyper's connection state and buffers, and, for HTTP/2, the stream and header-compression tables. Estimated, not measured:
 
@@ -180,6 +180,8 @@ Today a node sends a connector as many requests at once as it has in flight. The
 - HTTP/2 adds two 4 KiB HPACK tables and its flow-control state.
 
 Hence the proposed **16 KiB** for HTTP/1.1 and **32 KiB** for HTTP/2. At the 50,000-session floor that is 0.8 / 1.6 GiB per node.
+
+**Revised for HTTP/2: 40 KiB** (Paul, Dec 9, 2026, [#167](https://github.com/pyowell/mokeql/issues/167), [as-built note](0020/as-built/167-memory-per-session.md)). Measured, an idle HTTP/2 session holds about 37 KiB of heap and 40 to 41 KiB of RSS. About 28 KiB of that is three buffers the HTTP/2 library (h2) allocates for every connection and keeps while it is idle (16 KiB to write, 8 KiB to read, 4 KiB for HPACK), with no setting to shrink them. Getting under 32 KiB would mean patching h2, which is not done. At the 50,000-session floor, 40 KiB is 2.0 GiB per node. HTTP/1.1 stays at 16 KiB: idle connections measure about 3.4 KiB.
 
 **Not counted in it:**
 
@@ -193,7 +195,7 @@ Hence the proposed **16 KiB** for HTTP/1.1 and **32 KiB** for HTTP/2. At the 50,
 2. Read RSS from `/proc/<pid>/smaps_rollup`.
 3. Open C_conn sessions. Each sends one request and then stays idle for at least 5 s.
 4. Read RSS again. (RSS after − RSS before) ÷ C_conn is the figure.
-5. Repeat after the 300 s measured phase. Growth over 10 % is a leak.
+5. Repeat after the 300 s measured phase. Growth of more than 10 % of the budget (1.6 KiB on HTTP/1.1, 4 KiB on HTTP/2) is a leak (Paul, Dec 9, 2026, [#167](https://github.com/pyowell/mokeql/issues/167): against the budget, not the figure, which the change to idle HTTP/1.1 connections made nine times smaller).
 6. Report HTTP/1.1 and HTTP/2 separately.
 
 The engine uses mimalloc. If its retained pages blur the figure, the result also reports mimalloc's own committed-bytes statistic.
@@ -265,3 +267,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: admission control, a 503 with Retry-After and a reason header (#164)](0020/as-built/164-admission-control.md)
 - [As built: a connection bound per node, 65,536 by default, and the same 503 past it (#165)](0020/as-built/165-connection-bound.md)
 - [As built: L, Q and W as settings, the wait bound held, and a run over L = 64 to 256 (#173)](0020/as-built/173-admission-tuning.md)
+- [As built: memory per idle session, parked HTTP/1.1 connections and never-indexed HTTP/2 headers (#167)](0020/as-built/167-memory-per-session.md)

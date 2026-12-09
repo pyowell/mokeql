@@ -38,6 +38,12 @@
 //!    per HTTP version: the cache filled to its bound before the reading at
 //!    zero connections.
 //!
+//! Three options run one part alone, with no calibration, to compare
+//! builds: `--overload-at` (H4, #164), `--over-bound-at` (H6, #165) and
+//! `--memory-at` (H3, #167: each round one node over HTTP/1.1 and one over
+//! HTTP/2, the steps 10 % and 30 % of the rate given, so memory per session,
+//! its growth, and p50 and p99 at light load).
+//!
 //! Each run is a child `latency-harness run --open-loop`, pinned to the
 //! harness's cores, whose report is kept beside this one's. Every step is
 //! judged on the median of its per-round ratios to the **light step** of
@@ -109,6 +115,10 @@ fn default_steps() -> Vec<u32> {
     (1..=10).map(|k| k * 10).collect()
 }
 
+/// The steps of `--memory-at`, in percent of its rate: the light step and
+/// 30 %, #135's C_rps on one node.
+pub const MEMORY_STEPS: [u32; 2] = [LIGHT_PCT, 30];
+
 #[derive(Debug, Clone, clap::Args)]
 pub struct FleetArgs {
     /// The workload file (JSON) with an `open_loop` and a `stack`.
@@ -160,14 +170,22 @@ pub struct FleetArgs {
     /// Run only the overload rounds (H4), at this C_rps in requests per
     /// second, with no calibration, no steps to find C_rps, no H6 and no
     /// full-cache runs: to compare builds past capacity (#164).
-    #[arg(long, conflicts_with = "over_bound_at")]
+    #[arg(long, conflicts_with_all = ["over_bound_at", "memory_at"])]
     pub overload_at: Option<f64>,
     /// Run only H6, over the bound, at this rate in requests per second:
     /// each round one node with `--h6-sessions` sessions and the steps 10 %
     /// and 100 % of the rate, with no calibration and no single-user pass;
     /// to compare builds at the connection bound (#165).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "memory_at")]
     pub over_bound_at: Option<f64>,
+    /// Run only H3, memory per session, at this rate in requests per
+    /// second (the 100 % of the steps): each round one node over HTTP/1.1
+    /// and one over HTTP/2, with the steps 10 % and 30 % (or `--steps`), no
+    /// calibration and no single-user pass; to compare builds' memory per
+    /// idle session, its growth after the steps, and p50 and p99 at light
+    /// load (#167).
+    #[arg(long)]
+    pub memory_at: Option<f64>,
 }
 
 /// Which cores each part of the run is pinned to (`taskset` lists).
@@ -687,6 +705,9 @@ pub struct FleetSettings {
     /// `--over-bound-at`: only H6 was run, at this rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over_bound_at: Option<f64>,
+    /// `--memory-at`: only H3 was run, at this rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -791,6 +812,31 @@ impl Pass {
     fn describe(&self) -> String {
         format!("{:?} round {} ({:?})", self.kind, self.round, self.http)
     }
+}
+
+/// The passes of `--memory-at`: per round, one node over HTTP/1.1, then one
+/// over HTTP/2, each with `sessions` at `steps` of `rate` and no
+/// single-user pass (the steps are judged against the light step).
+fn memory_passes(rounds: usize, rate: f64, sessions: u64, steps: &[u32]) -> Vec<Pass> {
+    (1..=rounds)
+        .flat_map(|round| {
+            [
+                (RunKind::OneNode, Http::Http1),
+                (RunKind::OneNodeHttp2, Http::Http2),
+            ]
+            .map(|(kind, http)| Pass {
+                kind,
+                round,
+                http,
+                nodes: 1,
+                sessions,
+                rate,
+                steps: steps.to_vec(),
+                single: false,
+                fill_token_cache: false,
+            })
+        })
+        .collect()
 }
 
 /// Child runs a load test makes without a single retry: the calibration;
@@ -1074,10 +1120,10 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         .with_context(|| format!("workload {} has no stack", workload.name))?;
     let machine = Machine::detect();
     let layout = layout(machine.cpus)?;
-    let steps = if args.steps.is_empty() {
-        default_steps()
-    } else {
-        args.steps.clone()
+    let steps = match (args.steps.is_empty(), args.memory_at) {
+        (false, _) => args.steps.clone(),
+        (true, Some(_)) => MEMORY_STEPS.to_vec(),
+        (true, None) => default_steps(),
     };
     let sessions = args.sessions.unwrap_or(open_loop.sessions);
     let h6_sessions = args
@@ -1099,6 +1145,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         light_pct: LIGHT_PCT,
         overload_at: args.overload_at,
         over_bound_at: args.over_bound_at,
+        memory_at: args.memory_at,
     };
 
     let stem = out
@@ -1156,14 +1203,15 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
     let mut runs: Vec<RunRecord> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     let mut engine_failures: Vec<String> = Vec::new();
-    // `--overload-at` and `--over-bound-at` run their rounds alone, with no
-    // calibration.
-    let calibrated = if args.overload_at.is_some() || args.over_bound_at.is_some() {
-        None
-    } else {
-        crate::say("calibrating one node");
-        Some(fleet.calibrate())
-    };
+    // `--overload-at`, `--over-bound-at` and `--memory-at` run their rounds
+    // alone, with no calibration.
+    let calibrated =
+        if args.overload_at.is_some() || args.over_bound_at.is_some() || args.memory_at.is_some() {
+            None
+        } else {
+            crate::say("calibrating one node");
+            Some(fleet.calibrate())
+        };
     let calibration = match calibrated {
         None => None,
         Some(Ok(c)) if c.stated_rps > 0.0 => Some(c),
@@ -1227,6 +1275,14 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
                 )
             };
             run(&mut fleet, over_bound, &mut runs);
+        }
+    }
+    if let Some(rate) = args.memory_at {
+        crate::say(&format!(
+            "memory per session only, {sessions} sessions at {rate} req/s, steps {steps:?} %"
+        ));
+        for pass in memory_passes(args.rounds, rate, sessions, &steps) {
+            run(&mut fleet, pass, &mut runs);
         }
     }
     if let Some(calibration) = &calibration {
@@ -1819,12 +1875,15 @@ pub fn targets(
             .filter_map(|r| r.memory.as_ref())
             .collect();
         let per: Vec<f64> = memory.iter().filter_map(|m| m.per_session_bytes).collect();
-        let growth: Vec<f64> = memory.iter().filter_map(|m| m.growth_pct).collect();
+        let growth: Vec<f64> = memory.iter().filter_map(|m| m.growth_bytes).collect();
+        let growth_pct: Vec<f64> = memory.iter().filter_map(|m| m.growth_pct).collect();
+        let leak_bound = crate::memory::leak_bound_bytes(version);
         let full = token_cache_full(runs, version);
         let per_median = median(&per).map(round1);
         let growth_median = median(&growth).map(round1);
+        let growth_pct_median = median(&growth_pct).map(round1);
         let status = match (per_median, growth_median) {
-            (Some(p), Some(g)) if p <= budget && g <= crate::memory::LEAK_PCT => Status::Pass,
+            (Some(p), Some(g)) if p <= budget && g <= leak_bound => Status::Pass,
             (Some(_), _) => Status::Fail,
             _ => Status::NotMeasured,
         };
@@ -1848,10 +1907,12 @@ pub fn targets(
             "H3",
             status,
             format!(
-                "{http}: {} per session at {} sessions (median), growth after the steps {}{}",
+                "{http}: {} per session at {} sessions (median), growth after the steps {} \
+                 ({} of the first figure; at most {leak_bound} B){}",
                 show(per_median, " B"),
                 memory.first().map_or(0, |m| m.sessions),
-                show(growth_median, " %"),
+                show(growth_median, " B"),
+                show(growth_pct_median, " %"),
                 full_text
             ),
             format!(
@@ -1861,8 +1922,12 @@ pub fn targets(
                 per.len()
             ),
             match version {
-                Http::Http1 => "at most 16 KiB per idle session on HTTP/1.1, growth at most 10 %",
-                Http::Http2 => "at most 32 KiB per idle session on HTTP/2, growth at most 10 %",
+                Http::Http1 => {
+                    "at most 16 KiB per idle session on HTTP/1.1, growth at most 10 % of it"
+                }
+                Http::Http2 => {
+                    "at most 40 KiB per idle session on HTTP/2, growth at most 10 % of it"
+                }
             },
         ));
     }
@@ -2880,6 +2945,7 @@ mod tests {
             idle_after_steps: None,
             per_session_after_bytes: None,
             growth_pct: None,
+            growth_bytes: None,
         }
     }
 
@@ -2938,6 +3004,32 @@ mod tests {
              --skip-role-check --node-url http://localhost:3001 --fill-token-cache \
              --engine-pid 7"
         );
+    }
+
+    #[test]
+    fn the_memory_passes_are_one_node_over_each_http_version_per_round() {
+        let passes = memory_passes(2, 3_370.0, 50_000, &MEMORY_STEPS);
+        let shape: Vec<_> = passes
+            .iter()
+            .map(|p| (p.kind, p.round, p.http, p.nodes, p.single))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (RunKind::OneNode, 1, Http::Http1, 1, false),
+                (RunKind::OneNodeHttp2, 1, Http::Http2, 1, false),
+                (RunKind::OneNode, 2, Http::Http1, 1, false),
+                (RunKind::OneNodeHttp2, 2, Http::Http2, 1, false),
+            ]
+        );
+        for pass in &passes {
+            assert_eq!(pass.steps, [10, 30]);
+            assert_eq!(pass.sessions, 50_000);
+            assert!((pass.rate - 3_370.0).abs() < 1e-9);
+            assert!(!pass.fill_token_cache);
+        }
+        // Two runs a round, within what the load test plans for.
+        assert!(passes.len() as u64 <= planned_runs(2));
     }
 
     #[test]
