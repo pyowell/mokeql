@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Commercial hybrid post-quantum by default: `X25519MLKEM768` on every TLS hop, ML-DSA-65 as the reference signature level, inbound through a proxy, JWT waits for upstream
@@ -69,11 +69,10 @@ Each is a technical choice Paul can overrule.
 
 ## Open questions for Paul
 
-Spec 17 lists them with reasons. The target level, inbound TLS, aws-lc-rs and the JWT path are resolved. Still open:
+Spec 17 lists them with reasons. The target level, inbound TLS, aws-lc-rs and the JWT path are resolved. The verified-token cache question is settled by ADR 0020 (Paul, Dec 8, 2026: build keys once and add the bounded verified-token cache, [#155](https://github.com/pyowell/mokeql/pull/155), built in [#157](https://github.com/pyowell/mokeql/pull/157)); a hit skips the signature check whatever the algorithm, and a miss still pays the full ML-DSA verify. Still open:
 
 - whether classical fallback is allowed by default;
 - whether to recommend pinned keys at all with hosted issuers;
-- when the verified-token cache trigger in ADR 0020 counts as met for post-quantum tokens;
 - a per-connector classical exception;
 - when to run the TLS-on load test.
 
