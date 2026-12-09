@@ -1,0 +1,2249 @@
+//! `fleet`: spec 02's high-concurrency load test (section "High
+//! concurrency", targets H1 to H6; ADR 0020; #135), on one machine.
+//!
+//! The machine is split by cores ([`layout`]): a **node** is one engine
+//! pinned to one core of its own, a second node takes a second core,
+//! Postgres and ndc-postgres share the cores after them (their capacity is
+//! recorded in the report), and the load generator, this harness, takes
+//! the last two. One machine is what a CI job gets (a boat runner cannot
+//! start more sandboxes), and it is enough for H2 to H6 on one node and
+//! for H5 on two; H1's 500,000 sessions follow from them, as spec 02 H1's
+//! "Checked by" allows when the sandbox limits do not reach them.
+//!
+//! A run goes:
+//!
+//! 1. **Stack.** The workload's containers on the backend's cores.
+//! 2. **Calibration.** A closed loop at concurrency 64 on one node: its
+//!    throughput is the node's **stated rate**, the 100 % of every step.
+//! 3. **Rounds** (5 by default; spec 02 "Paired"). Each round runs three
+//!    passes, and each pass starts its engines afresh, then runs the
+//!    **single-user pass** and the **loaded run** back to back:
+//!    - one node over HTTP/1.1, the steps 10 % to 100 % (H2, H2a, H3): the
+//!      stated rate is the node's saturated throughput, so past it is H4's
+//!      overload, measured against C_rps in step 4;
+//!    - one node over HTTP/2, the steps 50 % and 100 % (H3 over HTTP/2);
+//!    - two nodes, requests sent to them in turn (H5, H1), the steps of
+//!      twice the stated rate.
+//!
+//!    The single-user pass is the loaded run's own request mix (its
+//!    sessions, roles and fresh values) at a load low enough that requests
+//!    seldom overlap (`--single-rate`, 40 req/s by default, so about 0.1 in
+//!    flight), timed by the same client. A closed loop as one user would
+//!    send one role's rows only, which differ in size from the mix.
+//! 4. **Overload** (H4), in rounds again: one node at the capacity found
+//!    in step 3 (C_rps), then 150 %, 200 % and back to 50 % of it.
+//! 5. **Over the bound** (H6), once: 10 % more sessions than ADR 0020's
+//!    proposed connection bound, at C_rps.
+//! 6. **Verified-token cache full** (H3 again, ADR 0020 section 3), once
+//!    per HTTP version: the cache filled to its bound before the reading at
+//!    zero connections.
+//!
+//! Each run is a child `latency-harness run --open-loop`, pinned to the
+//! harness's cores, whose report is kept beside this one's. Every step is
+//! judged on the median of its per-round ratios to the single-user pass
+//! of the same round, and on how many rounds are within the target. A
+//! step whose connector round trip p99 rose above 105 % of the single-user
+//! one is **backend-bound**, neither pass nor fail. A run that could not
+//! be made (a crash, a timeout of the stack) is an **infrastructure
+//! failure**, listed apart and never counted as a target's failure.
+
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rates, counts and byte figures far below the limits of the casts"
+)]
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
+
+use crate::memory::MemoryReport;
+use crate::open_loop::{Overrides, StepReport, TokenCacheFill};
+use crate::report::{Latency, Machine, Report, Stamp, WorkloadInfo};
+use crate::stack::{Running, pinned};
+use crate::stats::median;
+use crate::workload::{Engine, Http, Workload};
+
+/// spec 02 H1 and H2: loaded p50 and p99 at most this share of the
+/// single-user ones, in percent.
+pub const FLAT_PCT: f64 = 105.0;
+/// ADR 0020 section 4: the proposed connection bound per node.
+pub const CONNECTION_BOUND: u64 = 65_536;
+/// ADR 0020 section 7: the proposed longest admission wait W, in µs.
+pub const WAIT_BOUND_US: f64 = 10_000.0;
+/// spec 02 H2a: the capacity floor per node.
+pub const FLOOR_SESSIONS: u64 = 50_000;
+pub const FLOOR_RPS: f64 = 5_000.0;
+/// spec 02 H5: two nodes' C_rps at least this many times one node's.
+pub const SCALE_MIN: f64 = 1.9;
+/// spec 02 H4 (e): goodput past C_rps at least this share of C_rps.
+pub const GOODPUT_MIN_PCT: f64 = 95.0;
+/// spec 02 H4 (f): RSS past C_rps at most this share of RSS at C_rps.
+pub const RSS_MAX_PCT: f64 = 110.0;
+/// How long a single-user pass that had errors waits before it runs again.
+pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+/// The backend's capacity, as `docker-compose.yaml` starts the fleet
+/// workload's services.
+pub const CONNECTOR: &str = "ndc-postgres (docker-compose.yaml service \
+    postgres_connector_ndc_v01), its pool at the configuration's default of 50 connections";
+pub const DATABASE: &str =
+    "Postgres 16 with PostGIS (service postgres), max_connections 1000, fsync off";
+
+/// The default steps of the one-node and two-node runs, in percent of
+/// the stated rate: up to the saturated throughput.
+fn default_steps() -> Vec<u32> {
+    (1..=10).map(|k| k * 10).collect()
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct FleetArgs {
+    /// The workload file (JSON) with an `open_loop` and a `stack`.
+    #[arg(long)]
+    pub workload: PathBuf,
+    /// The repository root, which workload paths are relative to.
+    #[arg(long, default_value = ".")]
+    pub root: PathBuf,
+    /// Where the release binaries are.
+    #[arg(long, default_value = "target/release")]
+    pub bin_dir: PathBuf,
+    /// Where to write the JSON report; the runs' own reports go beside it.
+    #[arg(long)]
+    pub out: PathBuf,
+    /// Rounds of paired runs (spec 02 "Paired": at least 5).
+    #[arg(long, default_value_t = 5)]
+    pub rounds: usize,
+    /// Sessions of every loaded run but H6's (default: the workload's).
+    #[arg(long)]
+    pub sessions: Option<u64>,
+    /// The steps of the one-node and two-node runs, in percent of their
+    /// stated rate (default: 10 to 100 by 10).
+    #[arg(long, value_delimiter = ',')]
+    pub steps: Vec<u32>,
+    /// Seconds per step.
+    #[arg(long, default_value_t = 20)]
+    pub step_seconds: u64,
+    /// The single-user pass: this many sessions...
+    #[arg(long, default_value_t = 200)]
+    pub single_sessions: u64,
+    /// ...offering this many requests per second together...
+    #[arg(long, default_value_t = 40.0)]
+    pub single_rate: f64,
+    /// ...for this many seconds.
+    #[arg(long, default_value_t = 45)]
+    pub single_seconds: u64,
+    /// H6's sessions (default: 10 % above ADR 0020's connection bound).
+    #[arg(long)]
+    pub h6_sessions: Option<u64>,
+    /// One request in this many is traced in the loaded runs.
+    #[arg(long, default_value_t = 20)]
+    pub stages_one_in: u64,
+    /// One request in this many is traced in the single-user passes.
+    #[arg(long, default_value_t = 5)]
+    pub single_stages_one_in: u64,
+    /// The closed loop's concurrency that measures a node's stated rate.
+    #[arg(long, default_value_t = 64)]
+    pub calibrate_concurrency: usize,
+}
+
+/// Which cores each part of the run is pinned to (`taskset` lists).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layout {
+    /// One core per node.
+    pub nodes: Vec<String>,
+    /// Postgres and the connector.
+    pub backend: String,
+    /// The load generator.
+    pub harness: String,
+}
+
+/// Cores 0 and 1 for the two nodes, the last two for the load generator,
+/// those between for the backend.
+pub fn layout(cpus: usize) -> anyhow::Result<Layout> {
+    ensure!(
+        cpus >= 6,
+        "fleet needs at least 6 cores (two nodes, two for the backend, two for the load), \
+         found {cpus}"
+    );
+    Ok(Layout {
+        nodes: vec!["0".into(), "1".into()],
+        backend: format!("2-{}", cpus - 3),
+        harness: format!("{}-{}", cpus - 2, cpus - 1),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunKind {
+    /// One node, HTTP/1.1, the steps: H2, H2a, H3.
+    OneNode,
+    /// One node, HTTP/2: H3 over HTTP/2.
+    OneNodeHttp2,
+    /// Two nodes, requests in turn: H5, H1.
+    TwoNodes,
+    /// One node at and past C_rps: H4.
+    Overload,
+    /// One node, 10 % more sessions than the connection bound: H6.
+    OverBound,
+    /// One node, the verified-token cache filled first: H3 with it full.
+    TokenCacheFull,
+}
+
+/// One step of a run, or a single-user pass, in short: what the targets
+/// read. Latencies in µs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Point {
+    pub percent: u32,
+    pub offered_rps: f64,
+    pub goodput_rps: f64,
+    pub requests: u64,
+    pub errors: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_samples: Vec<String>,
+    pub shed: u64,
+    pub reconnects: u64,
+    pub connections_open: u64,
+    pub p50_us: Option<f64>,
+    pub p99_us: Option<f64>,
+    /// Requests scheduled 5 s or more into the step.
+    pub settled_p99_us: Option<f64>,
+    pub rss_bytes: Option<u64>,
+    pub connector_p50_us: Option<f64>,
+    pub connector_p99_us: Option<f64>,
+    pub engine_overhead_p99_us: Option<f64>,
+    /// The JWT stage (`authentication_middleware`).
+    pub auth_p50_us: Option<f64>,
+    pub auth_p99_us: Option<f64>,
+    pub jwt_claims_p50_us: Option<f64>,
+    pub jwt_claims_p99_us: Option<f64>,
+    /// `jwt_claims_p50_us` of the requests whose token the verified-token
+    /// cache cannot have held, and of the others (`stages::StepStages`).
+    pub jwt_claims_must_miss_p50_us: Option<f64>,
+    pub jwt_claims_may_hit_p50_us: Option<f64>,
+    /// Read from the traces' spans (`stages::TIER1_HIT_BELOW_NS`).
+    pub tier1_hit_pct: Option<f64>,
+    /// What caches with no bound would have hit, from what was sent.
+    pub ideal_tier1_hit_pct: Option<f64>,
+    pub ideal_verified_token_hit_pct: Option<f64>,
+    pub traces: u64,
+}
+
+impl Point {
+    pub fn of(step: &StepReport) -> Self {
+        let lat = |l: Option<&Latency>, f: fn(&Latency) -> f64| l.map(f);
+        let stages = step.stages.as_ref();
+        let stage = |pick: fn(&crate::stages::StepStages) -> Option<&Latency>,
+                     f: fn(&Latency) -> f64| stages.and_then(pick).map(f);
+        Self {
+            percent: step.percent,
+            offered_rps: step.offered_rps,
+            goodput_rps: step.goodput_rps,
+            requests: step.requests,
+            errors: step.errors,
+            error_samples: step.error_samples.iter().take(3).cloned().collect(),
+            shed: step.shed,
+            reconnects: step.reconnects,
+            connections_open: step.connections_open,
+            p50_us: lat(step.latency_us.as_ref(), |l| l.p50),
+            p99_us: lat(step.latency_us.as_ref(), |l| l.p99),
+            settled_p99_us: lat(step.settled_latency_us.as_ref(), |l| l.p99),
+            rss_bytes: step.rss.as_ref().map(|r| r.rss_bytes),
+            connector_p50_us: stage(|s| s.connector_round_trip_us.as_ref(), |l| l.p50),
+            connector_p99_us: stage(|s| s.connector_round_trip_us.as_ref(), |l| l.p99),
+            engine_overhead_p99_us: stage(|s| s.engine_overhead_us.as_ref(), |l| l.p99),
+            auth_p50_us: stage(|s| s.auth_us.as_ref(), |l| l.p50),
+            auth_p99_us: stage(|s| s.auth_us.as_ref(), |l| l.p99),
+            jwt_claims_p50_us: stage(|s| s.jwt_claims_us.as_ref(), |l| l.p50),
+            jwt_claims_p99_us: stage(|s| s.jwt_claims_us.as_ref(), |l| l.p99),
+            jwt_claims_must_miss_p50_us: stage(|s| s.jwt_claims_must_miss_us.as_ref(), |l| l.p50),
+            jwt_claims_may_hit_p50_us: stage(|s| s.jwt_claims_may_hit_us.as_ref(), |l| l.p50),
+            tier1_hit_pct: stages.and_then(|s| s.tier1_hit_pct),
+            ideal_tier1_hit_pct: step.ideal_hits.as_ref().map(|h| h.tier1_pct),
+            ideal_verified_token_hit_pct: step.ideal_hits.as_ref().map(|h| h.verified_token_pct),
+            traces: stages.map_or(0, |s| s.complete),
+        }
+    }
+}
+
+/// One pass: its single-user pass and its loaded run, in short.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub kind: RunKind,
+    /// From 1; 0 for a run made once.
+    pub round: usize,
+    pub http: Http,
+    pub nodes: usize,
+    pub sessions: u64,
+    /// The loaded run's 100 %, in requests per second.
+    pub stated_rps: f64,
+    pub single_user: Option<Point>,
+    /// The single-user pass had errors and was run again after
+    /// [`RETRY_AFTER`].
+    #[serde(default)]
+    pub single_user_retried: bool,
+    pub connected: u64,
+    pub connect_errors: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect_error_samples: Vec<String>,
+    pub connect_shed: u64,
+    pub connect_s: f64,
+    pub memory: Option<MemoryReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_cache_fill: Option<TokenCacheFill>,
+    /// Role-check pairs alike and role-check errors.
+    pub role_check_failures: u64,
+    pub steps: Vec<Point>,
+    /// The child reports this record was made from, beside the report.
+    pub files: Vec<String>,
+}
+
+/// A ratio paired within rounds (spec 02 "Paired"): each round's loaded
+/// figure over its single-user one, in percent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Paired {
+    pub per_round: Vec<f64>,
+    pub median: f64,
+    pub min: f64,
+    pub max: f64,
+    /// Rounds at or under the target.
+    pub within: usize,
+}
+
+/// `(single, loaded)` per round, against `limit` percent.
+pub fn paired(pairs: &[(f64, f64)], limit: f64) -> Option<Paired> {
+    let per_round: Vec<f64> = pairs
+        .iter()
+        .filter(|(single, _)| *single > 0.0)
+        .map(|(single, loaded)| round1(loaded / single * 100.0))
+        .collect();
+    Some(Paired {
+        median: round1(median(&per_round)?),
+        min: per_round.iter().copied().reduce(f64::min)?,
+        max: per_round.iter().copied().reduce(f64::max)?,
+        within: per_round.iter().filter(|&&r| r <= limit).count(),
+        per_round,
+    })
+}
+
+/// Rounds that must be within a target: 4 of 5 (spec 02 "Paired").
+pub fn rounds_needed(rounds: usize) -> usize {
+    (rounds * 4).div_ceil(5)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    Pass,
+    Fail,
+    /// The connector round trip rose: neither pass nor fail (spec 02).
+    BackendBound,
+    /// Not measurable on this build, or not reached.
+    NotMeasured,
+}
+
+/// One step across the rounds of one kind of run: the per-concurrency
+/// level row of the report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Level {
+    pub percent: u32,
+    pub offered_rps: f64,
+    pub connections: u64,
+    /// Medians across rounds.
+    pub goodput_rps: Option<f64>,
+    pub p50_us: Option<f64>,
+    pub p99_us: Option<f64>,
+    pub p50_pct: Option<Paired>,
+    pub p99_pct: Option<Paired>,
+    /// The connector round trip's p99, to the single-user pass's.
+    pub connector_p99_pct: Option<Paired>,
+    /// p50 and p99 against the same run's first step instead (for the
+    /// one-node and two-node runs, 10 % of the stated rate): a second view,
+    /// not a target, since a single-user pass at about 0.1 requests in flight
+    /// can be slower than a lightly loaded step.
+    #[serde(default)]
+    pub p50_vs_first_pct: Option<Paired>,
+    #[serde(default)]
+    pub p99_vs_first_pct: Option<Paired>,
+    /// Summed over the rounds.
+    pub errors: u64,
+    pub shed: u64,
+    /// (RSS at the step's end − RSS at zero connections) ÷ sessions.
+    pub rss_per_session_bytes: Option<f64>,
+    pub auth_p50_us: Option<f64>,
+    pub auth_p99_us: Option<f64>,
+    /// The JWT span of requests that must miss the verified-token cache,
+    /// and of those that may hit it: the cache serves hits when the second
+    /// is clearly the shorter.
+    pub jwt_claims_must_miss_p50_us: Option<f64>,
+    pub jwt_claims_may_hit_p50_us: Option<f64>,
+    pub tier1_hit_pct: Option<f64>,
+    /// What caches with no byte bound would have hit: the verified-token
+    /// cache's actual ratio is not counted by the engine.
+    pub ideal_tier1_hit_pct: Option<f64>,
+    pub ideal_verified_token_hit_pct: Option<f64>,
+    pub rounds: usize,
+    pub status: Status,
+}
+
+/// The levels of every step of `runs` (one kind, one run per round).
+pub fn levels(runs: &[&RunRecord]) -> Vec<Level> {
+    let steps = runs.iter().map(|r| r.steps.len()).min().unwrap_or(0);
+    (0..steps).map(|k| level(runs, k)).collect()
+}
+
+fn level(runs: &[&RunRecord], k: usize) -> Level {
+    let points: Vec<(&Point, Option<&Point>, &RunRecord)> = runs
+        .iter()
+        .map(|r| (&r.steps[k], r.single_user.as_ref(), *r))
+        .collect();
+    let pair = |f: fn(&Point) -> Option<f64>| {
+        let pairs: Vec<(f64, f64)> = points
+            .iter()
+            .filter_map(|(p, single, _)| Some((f((*single)?)?, f(p)?)))
+            .collect();
+        paired(&pairs, FLAT_PCT)
+    };
+    let vs_first = |f: fn(&Point) -> Option<f64>| {
+        let pairs: Vec<(f64, f64)> = points
+            .iter()
+            .filter_map(|(p, _, r)| Some((f(r.steps.first()?)?, f(p)?)))
+            .collect();
+        paired(&pairs, FLAT_PCT)
+    };
+    let mid = |f: fn(&Point) -> Option<f64>| {
+        let values: Vec<f64> = points.iter().filter_map(|(p, _, _)| f(p)).collect();
+        median(&values).map(round1)
+    };
+    let rss: Vec<f64> = points
+        .iter()
+        .filter_map(|(p, _, r)| {
+            let zero = r.memory.as_ref()?.zero_connections.rss_bytes;
+            Some((p.rss_bytes?.saturating_sub(zero)) as f64 / r.sessions.max(1) as f64)
+        })
+        .collect();
+    let first = points[0].0;
+    let mut level = Level {
+        percent: first.percent,
+        offered_rps: first.offered_rps,
+        connections: points[0].2.sessions * points[0].2.nodes as u64,
+        goodput_rps: mid(|p| Some(p.goodput_rps)),
+        p50_us: mid(|p| p.p50_us),
+        p99_us: mid(|p| p.p99_us),
+        p50_pct: pair(|p| p.p50_us),
+        p99_pct: pair(|p| p.p99_us),
+        connector_p99_pct: pair(|p| p.connector_p99_us),
+        p50_vs_first_pct: vs_first(|p| p.p50_us),
+        p99_vs_first_pct: vs_first(|p| p.p99_us),
+        errors: points.iter().map(|(p, _, _)| p.errors).sum(),
+        shed: points.iter().map(|(p, _, _)| p.shed).sum(),
+        rss_per_session_bytes: median(&rss).map(round1),
+        auth_p50_us: mid(|p| p.auth_p50_us),
+        auth_p99_us: mid(|p| p.auth_p99_us),
+        tier1_hit_pct: mid(|p| p.tier1_hit_pct),
+        jwt_claims_must_miss_p50_us: mid(|p| p.jwt_claims_must_miss_p50_us),
+        jwt_claims_may_hit_p50_us: mid(|p| p.jwt_claims_may_hit_p50_us),
+        ideal_tier1_hit_pct: mid(|p| p.ideal_tier1_hit_pct),
+        ideal_verified_token_hit_pct: mid(|p| p.ideal_verified_token_hit_pct),
+        rounds: points.len(),
+        status: Status::NotMeasured,
+    };
+    level.status = judge(&level);
+    level
+}
+
+/// spec 02 H2 for one level: p50 and p99 flat (median ratio and 4 of 5
+/// rounds within 105 %) with no error and nothing shed; otherwise
+/// backend-bound when the connector's p99 rose past 105 %, or a fail.
+pub fn judge(level: &Level) -> Status {
+    let need = rounds_needed(level.rounds);
+    let flat = |p: Option<&Paired>| p.is_some_and(|p| p.median <= FLAT_PCT && p.within >= need);
+    if flat(level.p50_pct.as_ref())
+        && flat(level.p99_pct.as_ref())
+        && level.errors == 0
+        && level.shed == 0
+    {
+        Status::Pass
+    } else if level
+        .connector_p99_pct
+        .as_ref()
+        .is_some_and(|c| c.median > FLAT_PCT)
+    {
+        Status::BackendBound
+    } else {
+        Status::Fail
+    }
+}
+
+/// spec 02 H2's C_rps: the last level of the unbroken run of passes from
+/// the first, and the first level that broke it (both by index).
+pub fn capacity(levels: &[Level]) -> (Option<usize>, Option<usize>) {
+    let broke = levels.iter().position(|l| l.status != Status::Pass);
+    let top = match broke {
+        Some(0) => None,
+        Some(k) => Some(k - 1),
+        None => levels.len().checked_sub(1),
+    };
+    (top, broke)
+}
+
+/// A target's verdict, as the report and the as-built note give it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Verdict {
+    pub target: String,
+    pub status: Status,
+    pub measured: String,
+    pub spread: String,
+    pub proposed: String,
+}
+
+fn verdict(
+    target: &str,
+    status: Status,
+    measured: String,
+    spread: String,
+    proposed: &str,
+) -> Verdict {
+    Verdict {
+        target: target.into(),
+        status,
+        measured,
+        spread,
+        proposed: proposed.into(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Calibration {
+    pub concurrency: usize,
+    pub throughput_rps: f64,
+    pub p50_us: Option<f64>,
+    pub p99_us: Option<f64>,
+    pub errors: u64,
+    /// The first few errors, when there were any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_samples: Vec<String>,
+    /// The node's stated rate: the throughput, to 10 req/s.
+    pub stated_rps: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FleetSettings {
+    pub rounds: usize,
+    pub sessions: u64,
+    pub steps: Vec<u32>,
+    pub step_seconds: u64,
+    pub single_sessions: u64,
+    pub single_rate: f64,
+    pub single_seconds: u64,
+    pub h6_sessions: u64,
+    pub stages_one_in: u64,
+    pub single_stages_one_in: u64,
+    pub connection_bound: u64,
+    pub flat_pct: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Levels {
+    pub one_node: Vec<Level>,
+    pub one_node_http2: Vec<Level>,
+    pub two_nodes: Vec<Level>,
+    pub overload: Vec<Level>,
+    pub over_bound: Vec<Level>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FleetReport {
+    pub harness: String,
+    pub workload: WorkloadInfo,
+    pub stamp: Stamp,
+    pub machine: Machine,
+    /// `MemTotal` of `/proc/meminfo`.
+    pub memory_total_bytes: Option<u64>,
+    pub started_at: String,
+    pub finished_at: String,
+    pub elapsed_s: f64,
+    pub layout: Layout,
+    pub connector: String,
+    pub database: String,
+    pub settings: FleetSettings,
+    pub calibration: Option<Calibration>,
+    /// Every pass, in the order run.
+    pub runs: Vec<RunRecord>,
+    pub levels: Levels,
+    /// H3 with the verified-token cache full, per HTTP version.
+    #[serde(default)]
+    pub token_cache_full: Vec<TokenCacheDelta>,
+    /// spec 02's H1 to H6.
+    pub targets: Vec<Verdict>,
+    /// Runs that could not be made: never a target's failure.
+    pub infrastructure_failures: Vec<String>,
+    /// Runs made, but with errors the verdicts must allow for (a
+    /// single-user pass with errors, sessions that could not connect), and
+    /// what the verdicts left out because of them. A note names what
+    /// happened, not whose fault it was: the error samples tell.
+    #[serde(default)]
+    pub run_notes: Vec<String>,
+    /// What the engine failed to do outside every target (a calibration
+    /// that served nothing). Not infrastructure: the run fails on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub engine_failures: Vec<String>,
+}
+
+/// The arguments of one child `run --open-loop` against `urls` (the first
+/// node, then the others), tracing one request in `one_in`.
+fn open_loop_args(urls: &[String], one_in: u64, overrides: &Overrides) -> Vec<String> {
+    let mut args = vec![
+        "--open-loop".to_string(),
+        "--url".into(),
+        urls[0].clone(),
+        "--stages-one-in".into(),
+        one_in.to_string(),
+    ];
+    let mut overrides = overrides.clone();
+    overrides.node_urls = urls[1..].to_vec();
+    args.extend(overrides.to_args());
+    // `to_args` leaves the pid out: a profile's own run starts its engine.
+    if let Some(pid) = overrides.engine_pid {
+        args.extend(["--engine-pid".into(), pid.to_string()]);
+    }
+    args
+}
+
+/// One pass of the load test: what it measures, and with what load.
+#[derive(Debug, Clone)]
+struct Pass {
+    kind: RunKind,
+    /// From 1; 0 for a pass made once.
+    round: usize,
+    http: Http,
+    nodes: usize,
+    sessions: u64,
+    /// The loaded run's 100 %, in requests per second.
+    rate: f64,
+    steps: Vec<u32>,
+    /// A single-user pass first, for the ratios.
+    single: bool,
+    fill_token_cache: bool,
+}
+
+impl Pass {
+    /// How the report's notes and the log name it.
+    fn describe(&self) -> String {
+        format!("{:?} round {} ({:?})", self.kind, self.round, self.http)
+    }
+}
+
+/// Child runs a load test makes without a single retry: the calibration;
+/// per round a single-user pass and a loaded run for each of three passes,
+/// and for the overload pass; H6's pair; the two full-cache runs.
+fn planned_runs(rounds: usize) -> u64 {
+    1 + 8 * rounds as u64 + 2 + 2
+}
+
+/// Starts engines and child runs, and keeps what they report.
+struct Fleet<'a> {
+    args: &'a FleetArgs,
+    root: PathBuf,
+    workload_file: PathBuf,
+    logs: PathBuf,
+    exe: PathBuf,
+    bin_dir: PathBuf,
+    metadata: PathBuf,
+    engine: Engine,
+    layout: Layout,
+    running: Running,
+    /// The next child's run index: each draws fresh values of its own.
+    run_index: u64,
+    /// Run indexes left for single-user passes run again: each run needs its
+    /// own, and there are [`crate::draw::MAX_RUNS`].
+    spare_runs: u64,
+}
+
+impl Fleet<'_> {
+    /// The URL of node `k`.
+    fn url(&self, k: usize) -> String {
+        format!("http://localhost:{}", self.engine.port + k as u16)
+    }
+
+    /// Starts `count` nodes, each afresh on its own core; their names. On a
+    /// failure, stops those it started, so no engine outlives its pass.
+    fn start_nodes(&mut self, count: usize) -> anyhow::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for k in 0..count {
+            let name = format!("node-{k}");
+            let mut engine = self.engine.clone();
+            engine.port += k as u16;
+            crate::say(&format!("starting {name} on cpu {}", self.layout.nodes[k]));
+            let started = self.running.start_engine(
+                &name,
+                &engine,
+                &self.metadata,
+                &self.bin_dir,
+                &self.layout.nodes[k],
+            );
+            // A start that failed may have spawned the process all the same.
+            names.push(name);
+            if let Err(error) = started {
+                self.stop(&names);
+                return Err(error);
+            }
+        }
+        Ok(names)
+    }
+
+    fn stop(&mut self, names: &[String]) {
+        for name in names {
+            self.running.stop(name);
+        }
+    }
+
+    /// Runs one child `latency-harness run` with `args`, its report written
+    /// to `<name>.json` among the logs.
+    fn child(&mut self, name: &str, args: &[String]) -> anyhow::Result<Report> {
+        ensure!(
+            self.run_index < crate::draw::MAX_RUNS,
+            "more than {} runs would repeat fresh values",
+            crate::draw::MAX_RUNS
+        );
+        let out = self.logs.join(format!("{name}.json"));
+        let _ = std::fs::remove_file(&out);
+        let mut client = pinned(&self.layout.harness, &self.exe);
+        client
+            .arg("run")
+            .arg("--workload")
+            .arg(&self.workload_file)
+            .args(["--quiet", "--run-index"])
+            .arg(self.run_index.to_string())
+            .arg("--out")
+            .arg(&out)
+            .args(args)
+            .current_dir(&self.root);
+        self.run_index += 1;
+        crate::say(&format!("{name}: {}", args.join(" ")));
+        let status = client.status().context("could not start the client")?;
+        // A run with errors exits 1 but still writes its report.
+        ensure!(
+            status.success() || out.is_file(),
+            "{name}: the client failed ({status})"
+        );
+        let text = std::fs::read_to_string(&out)
+            .with_context(|| format!("could not read {}", out.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("{} is not a report", out.display()))
+    }
+
+    /// The closed loop at the calibration concurrency on one node. An
+    /// engine that served nothing is reported, not an error: it is the
+    /// engine's failure, not the infrastructure's.
+    fn calibrate(&mut self) -> anyhow::Result<Calibration> {
+        let nodes = self.start_nodes(1)?;
+        let concurrency = self.args.calibrate_concurrency;
+        let url = self.url(0);
+        let result = self.child(
+            "calibrate",
+            &[
+                "--url".into(),
+                url,
+                "--concurrency".into(),
+                concurrency.to_string(),
+            ],
+        );
+        self.stop(&nodes);
+        let report = result?;
+        let run = report
+            .profiles
+            .first()
+            .and_then(|p| p.runs.first())
+            .context("the calibration run reported no run")?;
+        Ok(Calibration {
+            concurrency,
+            throughput_rps: run.throughput_rps,
+            p50_us: run.latency_us.as_ref().map(|l| l.p50),
+            p99_us: run.latency_us.as_ref().map(|l| l.p99),
+            errors: run.errors,
+            error_samples: run.error_samples.iter().take(3).cloned().collect(),
+            stated_rps: (run.throughput_rps / 10.0).round() * 10.0,
+        })
+    }
+
+    /// One pass: engines started afresh, the single-user pass (when the
+    /// pass has one), the loaded run, engines stopped.
+    fn pass(&mut self, pass: &Pass) -> anyhow::Result<RunRecord> {
+        let names = self.start_nodes(pass.nodes)?;
+        let result = self.pass_on(pass, &names);
+        self.stop(&names);
+        result
+    }
+
+    /// The single-user pass of `pass` on `urls`: run again once, after
+    /// [`RETRY_AFTER`], when it had errors and a run index is spare. Its
+    /// point, whether it was run again, and the files it wrote.
+    fn single_user(
+        &mut self,
+        pass: &Pass,
+        label: &str,
+        urls: &[String],
+    ) -> anyhow::Result<(Option<Point>, bool, Vec<String>)> {
+        let args = open_loop_args(
+            urls,
+            self.args.single_stages_one_in,
+            &Overrides {
+                sessions: Some(self.args.single_sessions),
+                rate: Some(self.args.single_rate),
+                steps: vec![100],
+                step_seconds: Some(self.args.single_seconds),
+                http: Some(pass.http),
+                idle_seconds: Some(0),
+                skip_role_check: true,
+                ..Overrides::default()
+            },
+        );
+        let mut files = Vec::new();
+        let mut retried = false;
+        loop {
+            let name = format!("{label}-single{}", if retried { "-again" } else { "" });
+            let report = self.child(&name, &args)?;
+            files.push(format!("{name}.json"));
+            let point = report
+                .open_loop
+                .context("the single-user pass reported no open loop")?
+                .steps
+                .first()
+                .map(Point::of);
+            if retried || point.as_ref().is_some_and(|p| p.errors == 0) || self.spare_runs == 0 {
+                return Ok((point, retried, files));
+            }
+            // The backend can still be working off the requests a collapsed
+            // run left behind (#135's first run: a pass right after one had
+            // every request fail with "internal error").
+            crate::say(&format!(
+                "{label}: the single-user pass had errors; again in {} s",
+                RETRY_AFTER.as_secs()
+            ));
+            std::thread::sleep(RETRY_AFTER);
+            self.spare_runs -= 1;
+            retried = true;
+        }
+    }
+
+    fn pass_on(&mut self, pass: &Pass, names: &[String]) -> anyhow::Result<RunRecord> {
+        let urls: Vec<String> = (0..names.len()).map(|k| self.url(k)).collect();
+        let label = format!(
+            "{}-r{}",
+            serde_json::to_value(pass.kind)?.as_str().unwrap_or("run"),
+            pass.round
+        );
+        let (single_user, single_user_retried, mut files) = if pass.single {
+            self.single_user(pass, &label, &urls)?
+        } else {
+            (None, false, Vec::new())
+        };
+        let name = format!("{label}-loaded");
+        let args = open_loop_args(
+            &urls,
+            self.args.stages_one_in,
+            &Overrides {
+                sessions: Some(pass.sessions),
+                rate: Some(pass.rate),
+                steps: pass.steps.clone(),
+                step_seconds: Some(self.args.step_seconds),
+                http: Some(pass.http),
+                engine_pid: self.running.pid(&names[0]),
+                fill_token_cache: pass.fill_token_cache,
+                ..Overrides::default()
+            },
+        );
+        let report = self.child(&name, &args)?;
+        files.push(format!("{name}.json"));
+        let open = report
+            .open_loop
+            .context("the loaded run reported no open loop")?;
+        Ok(RunRecord {
+            kind: pass.kind,
+            round: pass.round,
+            http: pass.http,
+            nodes: names.len(),
+            sessions: open.sessions,
+            stated_rps: open.stated_rps,
+            single_user,
+            single_user_retried,
+            connected: open.connect.connected,
+            connect_errors: open.connect.errors,
+            connect_error_samples: open.connect.error_samples.iter().take(3).cloned().collect(),
+            connect_shed: open.connect.shed,
+            connect_s: open.connect.elapsed_s,
+            role_check_failures: open
+                .role_check
+                .as_ref()
+                .map_or(0, |c| (c.identical_pairs.len() + c.errors.len()) as u64),
+            memory: open.memory,
+            token_cache_fill: open.token_cache_fill,
+            steps: open.steps.iter().map(Point::of).collect(),
+            files,
+        })
+    }
+}
+
+/// Runs the whole load test and writes its report to `args.out`.
+pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
+    ensure!(args.rounds > 0, "--rounds must be at least 1");
+    ensure!(
+        planned_runs(args.rounds) <= crate::draw::MAX_RUNS,
+        "{} rounds need {} runs; each draws fresh values of its own and there are {}",
+        args.rounds,
+        planned_runs(args.rounds),
+        crate::draw::MAX_RUNS
+    );
+    let begun = Instant::now();
+    let started_at = crate::now();
+    let root = std::path::absolute(&args.root)?;
+    let workload_file = std::path::absolute(&args.workload)?;
+    let out = std::path::absolute(&args.out)?;
+    let workload = Workload::read_in(&workload_file, &root)?;
+    let open_loop = workload
+        .open_loop
+        .as_ref()
+        .with_context(|| format!("workload {} has no open_loop", workload.name))?;
+    ensure!(
+        workload.jwt.is_some(),
+        "the open loop needs the workload's jwt"
+    );
+    let stack = workload
+        .stack
+        .as_ref()
+        .with_context(|| format!("workload {} has no stack", workload.name))?;
+    let machine = Machine::detect();
+    let layout = layout(machine.cpus)?;
+    let steps = if args.steps.is_empty() {
+        default_steps()
+    } else {
+        args.steps.clone()
+    };
+    let sessions = args.sessions.unwrap_or(open_loop.sessions);
+    let h6_sessions = args
+        .h6_sessions
+        .unwrap_or((CONNECTION_BOUND * 11).div_ceil(10));
+    let settings = FleetSettings {
+        rounds: args.rounds,
+        sessions,
+        steps: steps.clone(),
+        step_seconds: args.step_seconds,
+        single_sessions: args.single_sessions,
+        single_rate: args.single_rate,
+        single_seconds: args.single_seconds,
+        h6_sessions,
+        stages_one_in: args.stages_one_in,
+        single_stages_one_in: args.single_stages_one_in,
+        connection_bound: CONNECTION_BOUND,
+        flat_pct: FLAT_PCT,
+    };
+
+    let stem = out
+        .file_stem()
+        .map_or_else(|| "fleet".into(), |s| s.to_string_lossy().into_owned());
+    let logs = out.with_file_name(format!("{stem}-logs"));
+    std::fs::create_dir_all(&logs)
+        .with_context(|| format!("could not create {}", logs.display()))?;
+    let mut inputs = Vec::new();
+    for path in &stack.engine.metadata {
+        let text = std::fs::read_to_string(root.join(path))
+            .with_context(|| format!("could not read {}", path.display()))?;
+        inputs.push(serde_json::from_str(&text)?);
+    }
+    if let Some(synthetic) = &stack.engine.synthetic {
+        inputs.push(synthetic.generate()?);
+    }
+    let metadata = logs.join("metadata.json");
+    std::fs::write(
+        &metadata,
+        serde_json::to_vec_pretty(&crate::metadata::compose(&inputs)?)?,
+    )?;
+
+    let mut running = Running::new(&root, &logs);
+    if let Some(compose) = &stack.compose {
+        crate::say(&format!(
+            "starting {} on cpus {}",
+            compose.services.join(", "),
+            layout.backend
+        ));
+        running.compose_up(compose, &layout.backend)?;
+    }
+    for process in &stack.processes {
+        running.start_process(
+            process,
+            &std::path::absolute(&args.bin_dir)?,
+            &layout.backend,
+        )?;
+    }
+    let mut fleet = Fleet {
+        args,
+        root: root.clone(),
+        workload_file: workload_file.clone(),
+        logs,
+        exe: std::env::current_exe()?,
+        bin_dir: std::path::absolute(&args.bin_dir)?,
+        metadata,
+        engine: stack.engine.clone(),
+        layout: layout.clone(),
+        running,
+        run_index: 0,
+        spare_runs: crate::draw::MAX_RUNS - planned_runs(args.rounds),
+    };
+
+    let mut runs: Vec<RunRecord> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut engine_failures: Vec<String> = Vec::new();
+    crate::say("calibrating one node");
+    let calibration = match fleet.calibrate() {
+        Ok(c) if c.stated_rps > 0.0 => Some(c),
+        Ok(c) => {
+            engine_failures.push(format!(
+                "calibration: the engine served nothing: {} errors{}",
+                c.errors,
+                c.error_samples
+                    .first()
+                    .map_or_else(String::new, |e| format!(" (first: {e})"))
+            ));
+            None
+        }
+        Err(error) => {
+            crate::say(&format!("infrastructure failure: calibration: {error:#}"));
+            failures.push(format!("calibration: {error:#}"));
+            None
+        }
+    };
+    let mut run = |fleet: &mut Fleet, pass: Pass, runs: &mut Vec<RunRecord>| {
+        let result = fleet.pass(&pass);
+        keep(result, &pass.describe(), runs, &mut failures);
+    };
+    if let Some(calibration) = &calibration {
+        let rate = calibration.stated_rps;
+        crate::say(&format!("stated rate of one node: {rate} req/s"));
+        let at = |kind, round, http, nodes, rate, steps: &[u32]| Pass {
+            kind,
+            round,
+            http,
+            nodes,
+            sessions,
+            rate,
+            steps: steps.to_vec(),
+            single: true,
+            fill_token_cache: false,
+        };
+        for round in 1..=args.rounds {
+            let passes = [
+                at(RunKind::OneNode, round, Http::Http1, 1, rate, &steps),
+                at(
+                    RunKind::OneNodeHttp2,
+                    round,
+                    Http::Http2,
+                    1,
+                    rate,
+                    &[50, 100],
+                ),
+                at(RunKind::TwoNodes, round, Http::Http1, 2, rate * 2.0, &steps),
+            ];
+            for pass in passes {
+                run(&mut fleet, pass, &mut runs);
+            }
+        }
+        let one_node = levels(&of_kind(&runs, RunKind::OneNode));
+        let base = capacity_rps(&one_node).unwrap_or(rate * f64::from(steps[0]) / 100.0);
+        crate::say(&format!("overload and the bound at {base} req/s"));
+        for round in 1..=args.rounds {
+            let overload = &[100, 150, 200, 50];
+            run(
+                &mut fleet,
+                at(RunKind::Overload, round, Http::Http1, 1, base, overload),
+                &mut runs,
+            );
+        }
+        let over_bound = Pass {
+            sessions: h6_sessions,
+            ..at(RunKind::OverBound, 0, Http::Http1, 1, base, &[100])
+        };
+        run(&mut fleet, over_bound, &mut runs);
+        for http in [Http::Http1, Http::Http2] {
+            let full = Pass {
+                single: false,
+                fill_token_cache: true,
+                ..at(RunKind::TokenCacheFull, 0, http, 1, rate, &[10])
+            };
+            run(&mut fleet, full, &mut runs);
+        }
+    }
+    drop(fleet);
+
+    let mut report = FleetReport {
+        harness: crate::HARNESS.into(),
+        workload: WorkloadInfo::new(
+            &workload,
+            &workload_file
+                .strip_prefix(&root)
+                .unwrap_or(&workload_file)
+                .display()
+                .to_string(),
+        ),
+        stamp: Stamp::detect(),
+        machine,
+        memory_total_bytes: memory_total(),
+        started_at,
+        finished_at: crate::now(),
+        elapsed_s: round1(begun.elapsed().as_secs_f64()),
+        layout,
+        connector: CONNECTOR.into(),
+        database: DATABASE.into(),
+        settings,
+        calibration,
+        runs,
+        levels: Levels::default(),
+        token_cache_full: Vec::new(),
+        targets: Vec::new(),
+        infrastructure_failures: failures,
+        run_notes: Vec::new(),
+        engine_failures,
+    };
+    judge_runs(&mut report);
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(
+        &out,
+        format!("{}\n", serde_json::to_string_pretty(&report)?),
+    )
+    .with_context(|| format!("could not write {}", out.display()))?;
+    ensure!(
+        report.infrastructure_failures.is_empty(),
+        "{} run(s) could not be made (infrastructure, not a target): {}; the report is {}",
+        report.infrastructure_failures.len(),
+        report.infrastructure_failures.join("; "),
+        out.display()
+    );
+    ensure!(
+        report.engine_failures.is_empty(),
+        "the engine failed outside the targets: {}; the report is {}",
+        report.engine_failures.join("; "),
+        out.display()
+    );
+    Ok(report)
+}
+
+/// Keeps a pass that was made; lists one that could not be as an
+/// infrastructure failure.
+fn keep(
+    result: anyhow::Result<RunRecord>,
+    what: &str,
+    runs: &mut Vec<RunRecord>,
+    failures: &mut Vec<String>,
+) {
+    match result {
+        Ok(record) => runs.push(record),
+        Err(error) => {
+            crate::say(&format!("infrastructure failure: {what}: {error:#}"));
+            failures.push(format!("{what}: {error:#}"));
+        }
+    }
+}
+
+/// Derives everything the report judges from its runs and settings: the
+/// levels, H3 with the token cache full, the targets and the notes.
+pub fn judge_runs(report: &mut FleetReport) {
+    let runs = &report.runs;
+    report.levels = Levels {
+        one_node: levels(&of_kind(runs, RunKind::OneNode)),
+        one_node_http2: levels(&of_kind(runs, RunKind::OneNodeHttp2)),
+        two_nodes: levels(&of_kind(runs, RunKind::TwoNodes)),
+        overload: levels(&of_kind(runs, RunKind::Overload)),
+        over_bound: levels(&of_kind(runs, RunKind::OverBound)),
+    };
+    report.token_cache_full = [Http::Http1, Http::Http2]
+        .into_iter()
+        .filter_map(|http| token_cache_full(runs, http))
+        .collect();
+    report.targets = targets(
+        runs,
+        &report.levels,
+        report.settings.sessions,
+        report.settings.h6_sessions,
+    );
+    report.run_notes = run_notes(runs);
+}
+
+/// Reads a `fleet` report, judges it again from its runs ([`judge_runs`])
+/// and writes it back.
+pub fn rejudge(path: &std::path::Path) -> anyhow::Result<FleetReport> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    let mut report: FleetReport = serde_json::from_str(&text)
+        .with_context(|| format!("{} is not a fleet report", path.display()))?;
+    judge_runs(&mut report);
+    std::fs::write(
+        path,
+        format!("{}\n", serde_json::to_string_pretty(&report)?),
+    )
+    .with_context(|| format!("could not write {}", path.display()))?;
+    Ok(report)
+}
+
+/// What went wrong outside the engine in runs that were made.
+pub fn run_notes(runs: &[RunRecord]) -> Vec<String> {
+    let first = |samples: &[String]| {
+        samples
+            .first()
+            .map_or_else(String::new, |e| format!(" (first: {e})"))
+    };
+    let mut notes = Vec::new();
+    for r in runs {
+        let name = format!("{:?} round {} ({:?})", r.kind, r.round, r.http);
+        if let Some(single) = r.single_user.as_ref().filter(|s| s.errors > 0) {
+            notes.push(format!(
+                "{name}: its single-user pass had {} errors and {} successes{}{}",
+                single.errors,
+                single.requests,
+                first(&single.error_samples),
+                if single.p50_us.is_none() {
+                    "; the round is left out of every ratio against single-user"
+                } else {
+                    ""
+                },
+            ));
+        }
+        if r.connect_errors > 0 && r.connected < r.sessions {
+            notes.push(format!(
+                "{name}: {} of {} sessions could not connect{}; its figures are over the {} \
+                 that did",
+                r.sessions - r.connected,
+                r.sessions,
+                first(&r.connect_error_samples),
+                r.connected,
+            ));
+        } else if r.connect_errors > 0 {
+            notes.push(format!(
+                "{name}: {} connection attempts failed{} and were made again; all {} sessions \
+                 connected",
+                r.connect_errors,
+                first(&r.connect_error_samples),
+                r.sessions,
+            ));
+        }
+    }
+    notes
+}
+
+fn of_kind(runs: &[RunRecord], kind: RunKind) -> Vec<&RunRecord> {
+    runs.iter().filter(|r| r.kind == kind).collect()
+}
+
+/// C_rps of these levels, in requests per second.
+fn capacity_rps(levels: &[Level]) -> Option<f64> {
+    capacity(levels).0.map(|k| levels[k].offered_rps)
+}
+
+/// One round's own C_rps, as a percent of the stated rate: the last step of
+/// the unbroken run from the first in which p50 and p99 stayed within 105 %
+/// of the round's single-user pass, with no error and nothing shed. `None`
+/// when the first step broke it; `Err` when the round has no single-user
+/// figures to compare with.
+fn round_capacity(run: &RunRecord) -> Result<Option<u32>, ()> {
+    let single = run.single_user.as_ref().ok_or(())?;
+    let (p50, p99) = single.p50_us.zip(single.p99_us).ok_or(())?;
+    let within =
+        |loaded: Option<f64>, alone: f64| loaded.is_some_and(|l| l / alone * 100.0 <= FLAT_PCT);
+    let mut top = None;
+    for p in &run.steps {
+        if !(within(p.p50_us, p50) && within(p.p99_us, p99) && p.errors == 0 && p.shed == 0) {
+            break;
+        }
+        top = Some(p.percent);
+    }
+    Ok(top)
+}
+
+/// Each round's own C_rps ([`round_capacity`]), for a verdict's spread.
+fn capacity_spread(runs: &[&RunRecord]) -> String {
+    let rounds: Vec<String> = runs
+        .iter()
+        .map(|r| match round_capacity(r) {
+            Ok(Some(percent)) => format!("{percent} %"),
+            Ok(None) => "none".into(),
+            Err(()) => "no single-user figures".into(),
+        })
+        .collect();
+    if rounds.is_empty() {
+        "n/a".into()
+    } else {
+        format!("C_rps per round: {}", rounds.join(", "))
+    }
+}
+
+/// `MemTotal` of `/proc/meminfo`, in bytes (Linux).
+fn memory_total() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib * 1024)
+}
+
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+/// A figure with its unit, or `n/a`.
+fn show(value: Option<f64>, unit: &str) -> String {
+    value.map_or_else(|| "n/a".into(), |v| format!("{v}{unit}"))
+}
+
+fn spread_of(p: Option<&Paired>) -> String {
+    p.map_or_else(
+        || "n/a".into(),
+        |p| {
+            format!(
+                "{} % to {} % over {} rounds, {} within",
+                p.min,
+                p.max,
+                p.per_round.len(),
+                p.within
+            )
+        },
+    )
+}
+
+/// H3 with the verified-token cache filled to its bound before the reading
+/// at zero connections, against the default runs of the same HTTP version.
+/// The cache is node-wide, so most of what it adds is in that reading, which
+/// the per-session figure subtracts: `fixed_per_session_bytes` spreads it
+/// over the run's sessions, and `total_per_session_bytes` is the two summed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenCacheDelta {
+    pub http: Http,
+    pub sessions: u64,
+    pub fill: Option<TokenCacheFill>,
+    /// Its zero-connections RSS less the default runs' median.
+    pub zero_connections_delta_bytes: Option<f64>,
+    pub fixed_per_session_bytes: Option<f64>,
+    /// The H3 figure of the full-cache run.
+    pub per_session_bytes: Option<f64>,
+    pub total_per_session_bytes: Option<f64>,
+    /// The default runs' median H3 figure.
+    pub default_per_session_bytes: Option<f64>,
+    /// `total_per_session_bytes` less `default_per_session_bytes`.
+    pub delta_per_session_bytes: Option<f64>,
+}
+
+/// [`TokenCacheDelta`] for `http`, when its full-cache run was made.
+pub fn token_cache_full(runs: &[RunRecord], http: Http) -> Option<TokenCacheDelta> {
+    let kind = match http {
+        Http::Http1 => RunKind::OneNode,
+        Http::Http2 => RunKind::OneNodeHttp2,
+    };
+    let full = runs
+        .iter()
+        .find(|r| r.kind == RunKind::TokenCacheFull && r.http == http)?;
+    let memory = full.memory.as_ref()?;
+    let defaults: Vec<&MemoryReport> = runs
+        .iter()
+        .filter(|r| r.kind == kind)
+        .filter_map(|r| r.memory.as_ref())
+        .collect();
+    let zero: Vec<f64> = defaults
+        .iter()
+        .map(|m| m.zero_connections.rss_bytes as f64)
+        .collect();
+    let per: Vec<f64> = defaults
+        .iter()
+        .filter_map(|m| m.per_session_bytes)
+        .collect();
+    let zero_delta = median(&zero).map(|z| round1(memory.zero_connections.rss_bytes as f64 - z));
+    let fixed = zero_delta.map(|z| round1(z / memory.sessions.max(1) as f64));
+    let total = fixed
+        .zip(memory.per_session_bytes)
+        .map(|(f, p)| round1(f + p));
+    let default = median(&per).map(round1);
+    Some(TokenCacheDelta {
+        http,
+        sessions: memory.sessions,
+        fill: full.token_cache_fill.clone(),
+        zero_connections_delta_bytes: zero_delta,
+        fixed_per_session_bytes: fixed,
+        per_session_bytes: memory.per_session_bytes,
+        total_per_session_bytes: total,
+        default_per_session_bytes: default,
+        delta_per_session_bytes: total.zip(default).map(|(t, d)| round1(t - d)),
+    })
+}
+
+/// The status of a capacity, from the level that ended it.
+fn capacity_status(levels: &[Level]) -> Status {
+    match capacity(levels) {
+        (Some(_), _) => Status::Pass,
+        (None, Some(k)) if levels[k].status == Status::BackendBound => Status::BackendBound,
+        (None, Some(_)) => Status::Fail,
+        (None, None) => Status::NotMeasured,
+    }
+}
+
+/// Judges H1 to H6 from the runs and their levels.
+pub fn targets(
+    runs: &[RunRecord],
+    levels: &Levels,
+    sessions: u64,
+    h6_sessions: u64,
+) -> Vec<Verdict> {
+    let mut out = Vec::new();
+    let one = &levels.one_node;
+    let two = &levels.two_nodes;
+    let (one_top, one_broke) = capacity(one);
+    let c_rps = one_top.map(|k| one[k].offered_rps);
+    let (two_top, two_broke) = capacity(two);
+    let pair_rps = two_top.map(|k| two[k].offered_rps);
+    let broke_text = |levels: &[Level], broke: Option<usize>| {
+        broke.map_or_else(String::new, |k| {
+            let l = &levels[k];
+            format!(
+                "; broken at {} % ({} req/s): {:?}, p50 {} of single-user, p99 {} ({} of the \
+                 run's first step), {} errors, {} shed",
+                l.percent,
+                l.offered_rps,
+                l.status,
+                show(l.p50_pct.as_ref().map(|p| p.median), " %"),
+                show(l.p99_pct.as_ref().map(|p| p.median), " %"),
+                show(l.p99_vs_first_pct.as_ref().map(|p| p.median), " %"),
+                l.errors,
+                l.shed
+            )
+        })
+    };
+
+    // H5 and H1.
+    let scale = c_rps
+        .zip(pair_rps)
+        .map(|(one, two)| round1(two / one * 100.0) / 100.0);
+    // A capacity that ended on a backend-bound step is the backend's, not
+    // the engine's: short of a target, that is backend-bound (spec 02).
+    let on_backend = |levels: &[Level], broke: Option<usize>| {
+        broke.is_some_and(|k| levels[k].status == Status::BackendBound)
+    };
+    let backend = on_backend(one, one_broke) || on_backend(two, two_broke);
+    let h5 = match (scale, capacity_status(two)) {
+        (Some(s), _) if s >= SCALE_MIN => Status::Pass,
+        (_, Status::BackendBound) => Status::BackendBound,
+        (Some(_), _) if backend => Status::BackendBound,
+        (Some(_), _) | (None, Status::Fail) => Status::Fail,
+        _ => Status::NotMeasured,
+    };
+    let at_pair = two_top.map(|k| &two[k]);
+    let h1_status = match (capacity_status(one), h5) {
+        (Status::Pass, Status::Pass) => Status::Pass,
+        (_, Status::BackendBound) | (Status::BackendBound, _) => Status::BackendBound,
+        (Status::NotMeasured, _) | (_, Status::NotMeasured) => Status::NotMeasured,
+        _ => Status::Fail,
+    };
+    let nodes_needed = runs
+        .iter()
+        .filter(|r| r.kind == RunKind::OneNode)
+        .map(|r| r.sessions)
+        .max()
+        .map(|c_conn| 500_000_u64.div_ceil(c_conn.max(1)));
+    out.push(verdict(
+        "H1",
+        h1_status,
+        format!(
+            "two nodes, {} sessions, at the pair's C_rps {}: p50 {} and p99 {} of single-user; \
+             500,000 sessions not run on one machine (infrastructure): at {} sessions a node, \
+             {} nodes, and at C_rps {} nodes for 50,000 req/s",
+            sessions,
+            show(pair_rps, " req/s"),
+            show(
+                at_pair.and_then(|l| l.p50_pct.as_ref()).map(|p| p.median),
+                " %"
+            ),
+            show(
+                at_pair.and_then(|l| l.p99_pct.as_ref()).map(|p| p.median),
+                " %"
+            ),
+            sessions,
+            nodes_needed.map_or_else(|| "n/a".into(), |n| n.to_string()),
+            c_rps.map_or_else(|| "n/a".into(), |c| (50_000.0 / c).ceil().to_string()),
+        ),
+        spread_of(at_pair.and_then(|l| l.p99_pct.as_ref())),
+        "p50 and p99 at most 105 % of single-user with about 500,000 sessions on N nodes",
+    ));
+
+    // H2. The overload rounds start at the same rate, so their first step
+    // measures C_rps again.
+    let again = levels.overload.first().map_or_else(String::new, |l| {
+        format!(
+            "; the overload rounds measured it again: p50 {} and p99 {} of single-user ({} \
+             of {} rounds within on p99), {:?}",
+            show(l.p50_pct.as_ref().map(|p| p.median), " %"),
+            show(l.p99_pct.as_ref().map(|p| p.median), " %"),
+            l.p99_pct.as_ref().map_or(0, |p| p.within),
+            l.p99_pct.as_ref().map_or(0, |p| p.per_round.len()),
+            l.status,
+        )
+    });
+    out.push(verdict(
+        "H2",
+        capacity_status(one),
+        format!(
+            "C_rps {} on one node with {} sessions{}{again}",
+            show(c_rps, " req/s"),
+            sessions,
+            broke_text(one, one_broke)
+        ),
+        spread_of(one_top.and_then(|k| one[k].p99_pct.as_ref())),
+        "flat (p50 and p99 at most 105 % of single-user, no error, none shed) to C_rps",
+    ));
+
+    // H2a: C_conn is the run's sessions, or H6's when its step at C_rps
+    // passed too.
+    let over = levels.over_bound.first();
+    let c_conn = if c_rps.is_none() {
+        None
+    } else if over.is_some_and(|l| l.status == Status::Pass) {
+        Some(h6_sessions)
+    } else {
+        Some(sessions)
+    };
+    // spec 02: "A node below the floor fails H2a even if it is flat below
+    // its own capacity", so a measured C_rps below it fails, even when the
+    // step that ended it was backend-bound (the text says so).
+    let h2a = match (c_conn, c_rps) {
+        (Some(conn), Some(rps)) if conn >= FLOOR_SESSIONS && rps >= FLOOR_RPS => Status::Pass,
+        (Some(_), Some(_)) => Status::Fail,
+        _ => match capacity_status(one) {
+            Status::BackendBound => Status::BackendBound,
+            Status::NotMeasured => Status::NotMeasured,
+            _ => Status::Fail,
+        },
+    };
+    out.push(verdict(
+        "H2a",
+        h2a,
+        format!(
+            "C_conn {}, C_rps {} (a node is one core){}",
+            c_conn.map_or_else(|| "n/a".into(), |c| c.to_string()),
+            show(c_rps, " req/s"),
+            if on_backend(one, one_broke) {
+                "; the step that ended C_rps was backend-bound, so the engine's own capacity \
+                 may be higher"
+            } else {
+                ""
+            }
+        ),
+        capacity_spread(&of_kind(runs, RunKind::OneNode)),
+        "C_conn at least 50,000 and C_rps at least 5,000 req/s per node",
+    ));
+
+    // H3, per HTTP version, then with the token cache full.
+    for (kind, version, http) in [
+        (RunKind::OneNode, Http::Http1, "HTTP/1.1"),
+        (RunKind::OneNodeHttp2, Http::Http2, "HTTP/2"),
+    ] {
+        let budget = crate::memory::budget_bytes(version) as f64;
+        let memory: Vec<&MemoryReport> = runs
+            .iter()
+            .filter(|r| r.kind == kind)
+            .filter_map(|r| r.memory.as_ref())
+            .collect();
+        let per: Vec<f64> = memory.iter().filter_map(|m| m.per_session_bytes).collect();
+        let growth: Vec<f64> = memory.iter().filter_map(|m| m.growth_pct).collect();
+        let full = token_cache_full(runs, version);
+        let per_median = median(&per).map(round1);
+        let growth_median = median(&growth).map(round1);
+        let status = match (per_median, growth_median) {
+            (Some(p), Some(g)) if p <= budget && g <= crate::memory::LEAK_PCT => Status::Pass,
+            (Some(_), _) => Status::Fail,
+            _ => Status::NotMeasured,
+        };
+        let full_text = full.map_or_else(
+            || "; with the verified-token cache full: not measured".into(),
+            |d| {
+                format!(
+                    "; with the verified-token cache filled to its bound first: {} more RSS at \
+                     zero connections ({} per session at {} sessions), {} per session above \
+                     it, {} per session in all against the default's {}",
+                    show(d.zero_connections_delta_bytes, " B"),
+                    show(d.fixed_per_session_bytes, " B"),
+                    d.sessions,
+                    show(d.per_session_bytes, " B"),
+                    show(d.total_per_session_bytes, " B"),
+                    show(d.default_per_session_bytes, " B"),
+                )
+            },
+        );
+        out.push(verdict(
+            "H3",
+            status,
+            format!(
+                "{http}: {} per session at {} sessions (median), growth after the steps {}{}",
+                show(per_median, " B"),
+                memory.first().map_or(0, |m| m.sessions),
+                show(growth_median, " %"),
+                full_text
+            ),
+            format!(
+                "{} to {} B over {} rounds",
+                show(per.iter().copied().reduce(f64::min), ""),
+                show(per.iter().copied().reduce(f64::max), ""),
+                per.len()
+            ),
+            match version {
+                Http::Http1 => "at most 16 KiB per idle session on HTTP/1.1, growth at most 10 %",
+                Http::Http2 => "at most 32 KiB per idle session on HTTP/2, growth at most 10 %",
+            },
+        ));
+    }
+
+    // H4, from the overload rounds: steps 100, 150, 200 and 50 % of C_rps.
+    out.extend(overload_verdicts(runs, &levels.overload));
+
+    // H5.
+    out.push(verdict(
+        "H5",
+        h5,
+        format!(
+            "two nodes' C_rps {} against one node's {}: {} times{}",
+            show(pair_rps, " req/s"),
+            show(c_rps, " req/s"),
+            show(scale, ""),
+            broke_text(two, two_broke)
+        ),
+        format!(
+            "one node: {}; two nodes: {}",
+            capacity_spread(&of_kind(runs, RunKind::OneNode)),
+            capacity_spread(&of_kind(runs, RunKind::TwoNodes))
+        ),
+        "two nodes' C_rps at least 1.9 times one node's, H1 holding at that load",
+    ));
+
+    // H6.
+    let bound_run = runs.iter().find(|r| r.kind == RunKind::OverBound);
+    let h6 = match bound_run {
+        Some(r) if r.connected > CONNECTION_BOUND && r.connect_shed == 0 => Status::Fail,
+        Some(r) if r.connect_shed > 0 && over.is_some_and(|l| l.status == Status::Pass) => {
+            Status::Pass
+        }
+        Some(_) => Status::Fail,
+        None => Status::NotMeasured,
+    };
+    out.push(verdict(
+        "H6",
+        h6,
+        bound_run.map_or_else(
+            || "not run".into(),
+            |r| {
+                format!(
+                    "{} sessions against a bound of {}: {} connected, {} refused with 503, {} \
+                     failed; the connected sessions' p99 {} of single-user (no bound on this build)",
+                    r.sessions,
+                    CONNECTION_BOUND,
+                    r.connected,
+                    r.connect_shed,
+                    r.connect_errors,
+                    show(over.and_then(|l| l.p99_pct.as_ref()).map(|p| p.median), " %"),
+                )
+            },
+        ),
+        format!(
+            "run once; its p99 against single-user: {}",
+            spread_of(over.and_then(|l| l.p99_pct.as_ref()))
+        ),
+        "past the bound, a new connection's first request gets 503 and is closed; connected \
+         sessions keep H2's latency",
+    ));
+    out
+}
+
+/// H4 (a) to (g) from the overload levels (100, 150, 200 and 50 % of
+/// C_rps, in that order) and their runs.
+fn overload_verdicts(runs: &[RunRecord], levels: &[Level]) -> Vec<Verdict> {
+    let mut out = Vec::new();
+    let runs: Vec<&RunRecord> = of_kind(runs, RunKind::Overload);
+    let need = rounds_needed(runs.len());
+    let at = |k: usize| levels.get(k);
+    let past: Vec<&Level> = [at(1), at(2)].into_iter().flatten().collect();
+    let errors: u64 = past.iter().map(|l| l.errors).sum();
+    let shed: u64 = past.iter().map(|l| l.shed).sum();
+    let measured = !past.is_empty();
+    out.push(verdict(
+        "H4 (a)",
+        if measured {
+            Status::Fail
+        } else {
+            Status::NotMeasured
+        },
+        "no admission queue on this build (ADR 0020's admission control is not built): the \
+         requests waiting are not bounded by Q"
+            .into(),
+        String::new(),
+        "requests waiting at most Q = 512, none waiting longer than W = 10 ms",
+    ));
+    out.push(verdict(
+        "H4 (b)",
+        if !measured {
+            Status::NotMeasured
+        } else if errors > 0 {
+            Status::Fail
+        } else if shed > 0 {
+            Status::Pass
+        } else {
+            Status::NotMeasured
+        },
+        format!(
+            "at 150 % and 200 % of C_rps: {shed} answered 503, {errors} failed otherwise \
+             (timeouts, resets or other statuses)"
+        ),
+        String::new(),
+        "every request not admitted gets 503 with Retry-After, never a timeout or reset",
+    ));
+    out.push(verdict(
+        "H4 (c)",
+        Status::NotMeasured,
+        format!(
+            "{shed} 503s; the server-side time of a 503 needs the admission layer's own span, \
+             not built"
+        ),
+        String::new(),
+        "a 503 answered in at most 1 ms at p99, server side",
+    ));
+    // spec 02's backend-bound rule: a latency target missed while the
+    // connector's own p99 rose past 105 % is the backend's.
+    let on_backend = |levels: &[&Level]| {
+        levels.iter().any(|l| {
+            l.connector_p99_pct
+                .as_ref()
+                .is_some_and(|c| c.median > FLAT_PCT)
+        })
+    };
+    let range = |values: &[f64], unit: &str, within: usize| {
+        format!(
+            "{} to {}{unit} over {} rounds, {} within",
+            show(values.iter().copied().reduce(f64::min), ""),
+            show(values.iter().copied().reduce(f64::max), ""),
+            values.len(),
+            within
+        )
+    };
+    // (d): admitted p99 against single-user p99 + W, per round.
+    let over_w: Vec<f64> = runs
+        .iter()
+        .filter_map(|r| {
+            let single = r.single_user.as_ref()?.p99_us?;
+            let worst = r
+                .steps
+                .iter()
+                .skip(1)
+                .take(2)
+                .filter_map(|p| p.p99_us)
+                .reduce(f64::max)?;
+            Some(round1(worst - single))
+        })
+        .collect();
+    let admitted_over_w = median(&over_w).map(round1);
+    let d_within = over_w.iter().filter(|&&x| x <= WAIT_BOUND_US).count();
+    out.push(verdict(
+        "H4 (d)",
+        match admitted_over_w {
+            Some(v) if v <= WAIT_BOUND_US && d_within >= need => Status::Pass,
+            Some(_) if on_backend(&past) => Status::BackendBound,
+            Some(_) => Status::Fail,
+            None => Status::NotMeasured,
+        },
+        format!(
+            "admitted p99 at 150 % and 200 % of C_rps exceeds single-user p99 by {} (median of \
+             the rounds' worse step)",
+            show(admitted_over_w, " µs")
+        ),
+        range(&over_w, " µs", d_within),
+        "admitted p99 at most single-user p99 + W (10 ms)",
+    ));
+    // (e): goodput at 150 % and 200 %, against C_rps, per round.
+    let goodput: Vec<f64> = runs
+        .iter()
+        .filter_map(|r| {
+            let c = r.steps.first()?.offered_rps;
+            let lower = r
+                .steps
+                .iter()
+                .skip(1)
+                .take(2)
+                .map(|p| p.goodput_rps)
+                .reduce(f64::min)?;
+            (c > 0.0).then(|| round1(lower / c * 100.0))
+        })
+        .collect();
+    let goodput_pct = median(&goodput).map(round1);
+    let e_within = goodput.iter().filter(|&&g| g >= GOODPUT_MIN_PCT).count();
+    out.push(verdict(
+        "H4 (e)",
+        match goodput_pct {
+            Some(g) if g >= GOODPUT_MIN_PCT && e_within >= need => Status::Pass,
+            Some(_) => Status::Fail,
+            None => Status::NotMeasured,
+        },
+        format!(
+            "goodput past C_rps {} of C_rps (median of the rounds' lower step)",
+            show(goodput_pct, " %")
+        ),
+        range(&goodput, " %", e_within),
+        "goodput at least 95 % of C_rps",
+    ));
+    // (f): RSS at 150 % and 200 % against RSS at 100 %, per round.
+    let rss: Vec<f64> = runs
+        .iter()
+        .filter_map(|r| {
+            let at_c = r.steps.first()?.rss_bytes? as f64;
+            let worst = r
+                .steps
+                .iter()
+                .skip(1)
+                .take(2)
+                .filter_map(|p| p.rss_bytes)
+                .max()? as f64;
+            (at_c > 0.0).then(|| round1(worst / at_c * 100.0))
+        })
+        .collect();
+    let rss_pct = median(&rss).map(round1);
+    let f_within = rss.iter().filter(|&&v| v <= RSS_MAX_PCT).count();
+    out.push(verdict(
+        "H4 (f)",
+        match rss_pct {
+            Some(v) if v <= RSS_MAX_PCT && f_within >= need => Status::Pass,
+            Some(_) => Status::Fail,
+            None => Status::NotMeasured,
+        },
+        format!(
+            "RSS past C_rps {} of RSS at C_rps (median of the rounds)",
+            show(rss_pct, " %")
+        ),
+        range(&rss, " %", f_within),
+        "RSS within 110 % of RSS at C_rps",
+    ));
+    // (g): the 50 % step's settled p99 against single-user p99.
+    let recovered: Vec<(f64, f64)> = runs
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r.single_user.as_ref()?.p99_us?,
+                r.steps.get(3)?.settled_p99_us?,
+            ))
+        })
+        .collect();
+    let recovery = paired(&recovered, FLAT_PCT);
+    let back: Vec<&Level> = at(3).into_iter().collect();
+    out.push(verdict(
+        "H4 (g)",
+        match &recovery {
+            Some(p) if p.median <= FLAT_PCT && p.within >= need => Status::Pass,
+            Some(_) if on_backend(&back) => Status::BackendBound,
+            Some(_) => Status::Fail,
+            None => Status::NotMeasured,
+        },
+        format!(
+            "back at 50 % of C_rps, p99 of the requests 5 s or more into the step {} of \
+             single-user",
+            show(recovery.as_ref().map(|p| p.median), " %")
+        ),
+        spread_of(recovery.as_ref()),
+        "within 5 s of the load dropping to 50 % of C_rps, p99 back within 105 %",
+    ));
+    out
+}
+
+/// The report's summary on stderr: the levels and the verdicts.
+#[allow(clippy::print_stderr, reason = "a command-line tool's summary")]
+pub fn summarize(report: &FleetReport) {
+    let say = |line: String| eprintln!("latency-harness: {line}");
+    if let Some(c) = &report.calibration {
+        say(format!(
+            "calibration: {} req/s at concurrency {} (p50 {}, p99 {}); stated rate {} req/s",
+            c.throughput_rps,
+            c.concurrency,
+            show(c.p50_us, " us"),
+            show(c.p99_us, " us"),
+            c.stated_rps
+        ));
+    }
+    for (name, levels) in [
+        ("one node", &report.levels.one_node),
+        ("one node, HTTP/2", &report.levels.one_node_http2),
+        ("two nodes", &report.levels.two_nodes),
+        ("overload", &report.levels.overload),
+        ("over the bound", &report.levels.over_bound),
+    ] {
+        for l in levels {
+            say(format!(
+                "{name} {} % ({} req/s, {} connections): goodput {}, p50 {} ({}), p99 {} ({}; {} of the first step), \
+                 connector p99 {}, {} errors, {} shed, jwt span p50 {} must-miss / {} may-hit, \
+                 tier 1 hits {} (ideal {}), token hits ideal {}, {:?}",
+                l.percent,
+                l.offered_rps,
+                l.connections,
+                show(l.goodput_rps, " req/s"),
+                show(l.p50_us, " us"),
+                show(l.p50_pct.as_ref().map(|p| p.median), " %"),
+                show(l.p99_us, " us"),
+                show(l.p99_pct.as_ref().map(|p| p.median), " %"),
+                show(l.p99_vs_first_pct.as_ref().map(|p| p.median), " %"),
+                show(l.connector_p99_pct.as_ref().map(|p| p.median), " %"),
+                l.errors,
+                l.shed,
+                show(l.jwt_claims_must_miss_p50_us, " us"),
+                show(l.jwt_claims_may_hit_p50_us, " us"),
+                show(l.tier1_hit_pct, " %"),
+                show(l.ideal_tier1_hit_pct, " %"),
+                show(l.ideal_verified_token_hit_pct, " %"),
+                l.status
+            ));
+        }
+    }
+    for d in &report.token_cache_full {
+        say(format!(
+            "verified-token cache full, {:?}: +{} at zero connections, {} per session in all \
+             against {} ({} more)",
+            d.http,
+            show(d.zero_connections_delta_bytes, " B"),
+            show(d.total_per_session_bytes, " B"),
+            show(d.default_per_session_bytes, " B"),
+            show(d.delta_per_session_bytes, " B"),
+        ));
+    }
+    for v in &report.targets {
+        say(format!("{}: {:?}: {}", v.target, v.status, v.measured));
+    }
+    for f in &report.infrastructure_failures {
+        say(format!("infrastructure failure: {f}"));
+    }
+    for n in &report.run_notes {
+        say(format!("note: {n}"));
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::float_cmp,
+    reason = "values rounded to 0.1 and compared exactly"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_part_gets_cores_of_its_own() {
+        let l = layout(8).unwrap();
+        assert_eq!(l.nodes, ["0", "1"]);
+        assert_eq!((l.backend.as_str(), l.harness.as_str()), ("2-5", "6-7"));
+        let l = layout(6).unwrap();
+        assert_eq!((l.backend.as_str(), l.harness.as_str()), ("2-3", "4-5"));
+        assert!(layout(4).is_err());
+    }
+
+    #[test]
+    fn ratios_are_paired_within_rounds_and_judged_on_their_median() {
+        let p = paired(
+            &[
+                (100.0, 103.0),
+                (100.0, 110.0),
+                (200.0, 200.0),
+                (100.0, 104.0),
+                (100.0, 99.0),
+            ],
+            FLAT_PCT,
+        )
+        .unwrap();
+        assert_eq!(p.per_round, [103.0, 110.0, 100.0, 104.0, 99.0]);
+        assert_eq!((p.median, p.min, p.max, p.within), (103.0, 99.0, 110.0, 4));
+        assert!(paired(&[], FLAT_PCT).is_none());
+        assert_eq!(rounds_needed(5), 4);
+        assert_eq!(rounds_needed(1), 1);
+    }
+
+    fn point(p50: f64, p99: f64, connector_p99: f64) -> Point {
+        Point {
+            percent: 10,
+            offered_rps: 100.0,
+            p50_us: Some(p50),
+            p99_us: Some(p99),
+            connector_p99_us: Some(connector_p99),
+            ..Point::default()
+        }
+    }
+
+    fn record(single: Point, steps: Vec<Point>) -> RunRecord {
+        RunRecord {
+            kind: RunKind::OneNode,
+            round: 1,
+            http: Http::Http1,
+            nodes: 1,
+            sessions: 1_000,
+            stated_rps: 1_000.0,
+            single_user: Some(single),
+            single_user_retried: false,
+            connected: 1_000,
+            connect_errors: 0,
+            connect_error_samples: Vec::new(),
+            connect_shed: 0,
+            connect_s: 1.0,
+            memory: None,
+            token_cache_fill: None,
+            role_check_failures: 0,
+            steps,
+            files: Vec::new(),
+        }
+    }
+
+    /// Five rounds of three steps: flat, then the engine's p99 up with the
+    /// connector flat (a fail), then both up (backend-bound).
+    #[test]
+    fn a_level_passes_flat_and_clean_and_capacity_is_its_unbroken_top() {
+        let rounds: Vec<RunRecord> = (0..5)
+            .map(|_| {
+                record(
+                    point(1000.0, 2000.0, 1500.0),
+                    vec![
+                        point(1010.0, 2050.0, 1510.0),
+                        point(1020.0, 2400.0, 1500.0),
+                        point(1500.0, 4000.0, 3000.0),
+                    ],
+                )
+            })
+            .collect();
+        let refs: Vec<&RunRecord> = rounds.iter().collect();
+        let levels = levels(&refs);
+        assert_eq!(levels.len(), 3);
+        assert_eq!(levels[0].status, Status::Pass);
+        assert_eq!(levels[0].p99_pct.as_ref().unwrap().median, 102.5);
+        assert_eq!(levels[1].status, Status::Fail);
+        assert_eq!(levels[2].status, Status::BackendBound);
+        assert_eq!(capacity(&levels), (Some(0), Some(1)));
+
+        let mut shed = levels[0].clone();
+        shed.shed = 1;
+        assert_eq!(judge(&shed), Status::Fail, "a shed request is not flat");
+        let mut all_pass = levels[0].clone();
+        all_pass.status = Status::Pass;
+        assert_eq!(capacity(&[all_pass.clone(), all_pass]), (Some(1), None));
+        assert_eq!(capacity(&levels[2..]), (None, Some(0)));
+        assert_eq!(capacity_status(&levels[2..]), Status::BackendBound);
+    }
+
+    /// A level of `percent` % at `rps` with `status`, from a real one.
+    fn level_at(percent: u32, rps: f64, status: Status) -> Level {
+        let run = record(point(1.0, 1.0, 1.0), vec![point(1.0, 1.0, 1.0)]);
+        let mut l = levels(&[&run]).remove(0);
+        (l.percent, l.offered_rps, l.status) = (percent, rps, status);
+        l
+    }
+
+    /// Both capacities ended on backend-bound steps, the pair's at 1.5
+    /// times one node's: H5 and H1 are the backend's, not failures; H2a
+    /// fails all the same, a capacity below the floor (spec 02).
+    #[test]
+    fn a_capacity_that_ended_on_the_backend_is_backend_bound_short_of_a_target() {
+        let levels = Levels {
+            one_node: vec![
+                level_at(10, 100.0, Status::Pass),
+                level_at(20, 200.0, Status::BackendBound),
+            ],
+            two_nodes: vec![
+                level_at(10, 150.0, Status::Pass),
+                level_at(20, 300.0, Status::BackendBound),
+            ],
+            ..Levels::default()
+        };
+        let verdict = |target: &str| {
+            targets(&[], &levels, 50_000, 72_090)
+                .into_iter()
+                .find(|v| v.target == target)
+                .unwrap()
+        };
+        assert_eq!(verdict("H5").status, Status::BackendBound);
+        assert_eq!(verdict("H1").status, Status::BackendBound);
+        assert_eq!(verdict("H2").status, Status::Pass);
+        let h2a = verdict("H2a");
+        assert_eq!(h2a.status, Status::Fail);
+        assert!(h2a.measured.contains("backend-bound"), "{}", h2a.measured);
+
+        let mut engine = levels.clone();
+        engine.two_nodes[1].status = Status::Fail;
+        engine.one_node[1].status = Status::Fail;
+        let h5 = targets(&[], &engine, 50_000, 72_090)
+            .into_iter()
+            .find(|v| v.target == "H5")
+            .unwrap();
+        assert_eq!(h5.status, Status::Fail, "{}", h5.measured);
+    }
+
+    /// Each round's own C_rps: the top of its unbroken run of flat steps.
+    #[test]
+    fn a_rounds_capacity_is_its_last_flat_step_from_the_first() {
+        let step = |percent: u32, p99: f64| Point {
+            percent,
+            ..point(100.0, p99, 1.0)
+        };
+        let flat_then_up = record(
+            point(100.0, 100.0, 1.0),
+            vec![
+                step(10, 100.0),
+                step(20, 104.0),
+                step(30, 120.0),
+                step(40, 100.0),
+            ],
+        );
+        let up_at_once = record(point(100.0, 100.0, 1.0), vec![step(10, 106.0)]);
+        let mut alone_failed = up_at_once.clone();
+        alone_failed.single_user.as_mut().unwrap().p99_us = None;
+        assert_eq!(round_capacity(&flat_then_up), Ok(Some(20)));
+        assert_eq!(round_capacity(&up_at_once), Ok(None));
+        assert_eq!(round_capacity(&alone_failed), Err(()));
+        assert_eq!(
+            capacity_spread(&[&flat_then_up, &up_at_once, &alone_failed]),
+            "C_rps per round: 20 %, none, no single-user figures"
+        );
+    }
+
+    /// Back at 50 %, p99 still up with the connector's p99 up too: H4 (g)
+    /// is the backend's; with the connector flat, the engine's failure.
+    #[test]
+    fn h4_g_missed_with_the_connector_up_is_backend_bound() {
+        let round = |connector: f64| {
+            let mut back = point(100.0, 300.0, connector);
+            back.settled_p99_us = Some(300.0);
+            let mut r = record(
+                point(100.0, 100.0, 100.0),
+                vec![
+                    point(100.0, 100.0, 100.0),
+                    point(100.0, 100.0, 100.0),
+                    point(100.0, 100.0, 100.0),
+                    back,
+                ],
+            );
+            r.kind = RunKind::Overload;
+            r
+        };
+        let status = |connector: f64| {
+            let runs: Vec<RunRecord> = (0..5).map(|_| round(connector)).collect();
+            let refs: Vec<&RunRecord> = runs.iter().collect();
+            overload_verdicts(&runs, &levels(&refs))
+                .into_iter()
+                .find(|v| v.target == "H4 (g)")
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(200.0), Status::BackendBound);
+        assert_eq!(status(100.0), Status::Fail);
+    }
+
+    #[test]
+    fn errors_outside_the_engine_are_noted_and_steps_compared_with_the_first() {
+        let mut single = point(1.0, 1.0, 1.0);
+        (single.errors, single.p50_us, single.p99_us) = (12, None, None);
+        single.error_samples = vec!["internal error".into()];
+        let mut r = record(
+            single,
+            vec![point(100.0, 200.0, 1.0), point(110.0, 260.0, 1.0)],
+        );
+        (r.connect_errors, r.connected) = (3, 997);
+        r.connect_error_samples = vec!["could not bind 127.0.0.1".into()];
+        let notes = run_notes(std::slice::from_ref(&r));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("12 errors") && notes[0].contains("left out of every ratio"));
+        assert!(notes[1].contains("3 of 1000 sessions could not connect"));
+        assert!(notes[1].contains("could not bind"));
+
+        let levels = levels(&[&r]);
+        assert!(
+            levels[1].p99_pct.is_none(),
+            "no single-user latency to pair with"
+        );
+        assert_eq!(levels[1].p99_vs_first_pct.as_ref().unwrap().median, 130.0);
+        assert_eq!(levels[1].p50_vs_first_pct.as_ref().unwrap().median, 110.0);
+    }
+
+    fn memory(http: Http, zero: u64, per_session: f64) -> MemoryReport {
+        let reading = crate::memory::Reading {
+            at_s: 0.0,
+            rss_bytes: zero,
+            tcp: None,
+        };
+        MemoryReport {
+            pid: 1,
+            http,
+            sessions: 1_000,
+            idle_seconds: 5,
+            zero_connections: reading.clone(),
+            idle_sessions: reading,
+            per_session_bytes: Some(per_session),
+            budget_bytes: 16_384,
+            within_budget: Some(true),
+            idle_after_steps: None,
+            per_session_after_bytes: None,
+            growth_pct: None,
+        }
+    }
+
+    /// The cache adds 40 MB at zero connections (40,000 B a session over
+    /// 1,000) and 500 B a session above it.
+    #[test]
+    fn the_full_token_cache_counts_its_fixed_cost_per_session_too() {
+        let mut runs: Vec<RunRecord> = [80_000_000, 81_000_000, 79_000_000]
+            .into_iter()
+            .map(|zero| {
+                let mut r = record(point(1.0, 1.0, 1.0), Vec::new());
+                r.memory = Some(memory(Http::Http1, zero, 10_000.0));
+                r
+            })
+            .collect();
+        let mut full = record(point(1.0, 1.0, 1.0), Vec::new());
+        full.kind = RunKind::TokenCacheFull;
+        full.memory = Some(memory(Http::Http1, 120_000_000, 10_500.0));
+        runs.push(full);
+        let d = token_cache_full(&runs, Http::Http1).unwrap();
+        assert_eq!(d.zero_connections_delta_bytes, Some(40_000_000.0));
+        assert_eq!(d.fixed_per_session_bytes, Some(40_000.0));
+        assert_eq!(d.total_per_session_bytes, Some(50_500.0));
+        assert_eq!(d.default_per_session_bytes, Some(10_000.0));
+        assert_eq!(d.delta_per_session_bytes, Some(40_500.0));
+        assert!(token_cache_full(&runs, Http::Http2).is_none());
+    }
+
+    #[test]
+    fn the_child_arguments_name_every_node_and_setting() {
+        let urls = vec![
+            "http://localhost:3000".to_string(),
+            "http://localhost:3001".into(),
+        ];
+        let args = open_loop_args(
+            &urls,
+            20,
+            &Overrides {
+                sessions: Some(50_000),
+                rate: Some(3_000.0),
+                steps: vec![10, 20],
+                step_seconds: Some(20),
+                http: Some(Http::Http2),
+                idle_seconds: Some(0),
+                engine_pid: Some(7),
+                skip_role_check: true,
+                fill_token_cache: true,
+                ..Overrides::default()
+            },
+        );
+        let line = args.join(" ");
+        assert_eq!(
+            line,
+            "--open-loop --url http://localhost:3000 --stages-one-in 20 --sessions 50000 \
+             --rate 3000 --steps 10,20 --step-seconds 20 --http http2 --idle-seconds 0 \
+             --skip-role-check --node-url http://localhost:3001 --fill-token-cache \
+             --engine-pid 7"
+        );
+    }
+
+    #[test]
+    fn the_planned_runs_fit_the_fresh_values() {
+        assert_eq!(planned_runs(5), 45);
+        assert!(planned_runs(5) <= crate::draw::MAX_RUNS);
+        assert!(planned_runs(8) > crate::draw::MAX_RUNS);
+    }
+}

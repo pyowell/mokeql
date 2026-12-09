@@ -32,11 +32,19 @@
 //!   per session read from `/proc` ([`memory`]). The closed loop stays the
 //!   default for every workload.
 //!
+//! - `latency-harness fleet` is spec 02's high-concurrency load test
+//!   ([`fleet`]): it starts the stack, then runs rounds of a single-user
+//!   pass and loaded open-loop runs back to back on engines pinned to cores
+//!   of their own (one node, then two behind a per-request round robin),
+//!   and judges targets H1 to H6 on the median of the per-round ratios.
+//!   `cargo xtask perf-full` runs it.
+//!
 //! `cargo xtask bench` builds the release binaries and runs `bench` on the
 //! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
 
 pub mod bench;
 pub mod draw;
+pub mod fleet;
 pub mod load;
 pub mod memory;
 pub mod metadata;
