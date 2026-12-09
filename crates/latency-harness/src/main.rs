@@ -15,8 +15,9 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 
 use latency_harness::bench::{BenchArgs, bench, parse_variants};
+use latency_harness::fleet::{self, FleetArgs};
 use latency_harness::load::Sampling;
-use latency_harness::open_loop::{self, Overrides, Settings};
+use latency_harness::open_loop::{self, Overrides, Settings, StageSampling};
 use latency_harness::otlp::{Keep, Receiver};
 use latency_harness::report::{Machine, ProfileReport, Report, RunReport, Stamp, WorkloadInfo};
 use latency_harness::stack::OTLP_RECEIVER;
@@ -64,8 +65,12 @@ enum Commands {
         run_index: u64,
         /// Run the workload's `open_loop` instead of a profile: many
         /// sessions, each on its own connection, offering load in steps.
+        /// With `--stages-one-in`, its steps are traced and report stages.
         #[arg(long)]
         open_loop: bool,
+        /// The profile's concurrency instead of its own (closed loop).
+        #[arg(long)]
+        concurrency: Option<usize>,
         #[command(flatten)]
         open: Overrides,
     },
@@ -114,6 +119,22 @@ enum Commands {
         #[command(flatten)]
         open: Overrides,
     },
+    /// The high-concurrency load test of spec 02 ("High concurrency", H1 to
+    /// H6): start the stack, then in each round a single-user pass and the
+    /// loaded open-loop runs back to back on engines pinned to cores of
+    /// their own, and judge each target on the median of the per-round
+    /// ratios.
+    Fleet {
+        #[command(flatten)]
+        args: FleetArgs,
+    },
+    /// Judge a `fleet` report again from the runs it holds (levels, targets,
+    /// notes), and write it back: for a report made by an older harness.
+    FleetRejudge {
+        /// The `fleet` report (JSON) to judge and rewrite.
+        #[arg(long)]
+        report: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -129,16 +150,30 @@ fn main() -> ExitCode {
             otlp_listen,
             run_index,
             open_loop,
+            concurrency,
             open,
         } => {
             let print = out.is_none();
             let with_stages = stages_one_in.map(|one_in| (one_in, otlp_listen));
             let report = if open_loop {
-                run_open_loop(&workload, &url, &open, run_index)
+                run_open_loop(&workload, &url, &open, run_index, with_stages)
             } else {
-                run(&workload, &url, profile.as_deref(), with_stages, run_index)
+                run(
+                    &workload,
+                    &url,
+                    profile.as_deref(),
+                    concurrency,
+                    with_stages,
+                    run_index,
+                )
             };
             (report, out, print, quiet)
+        }
+        Commands::Fleet { args } => {
+            return fleet_done(fleet::fleet(&args), "wrote", &args.out);
+        }
+        Commands::FleetRejudge { report: path } => {
+            return fleet_done(fleet::rejudge(&path), "rewrote", &path);
         }
         Commands::Bench {
             workload,
@@ -191,6 +226,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// The end of `fleet` and `fleet-rejudge`: the summary and what was
+/// written to `path` (`verb`), or the error.
+fn fleet_done(result: anyhow::Result<fleet::FleetReport>, verb: &str, path: &Path) -> ExitCode {
+    match result {
+        Ok(report) => {
+            fleet::summarize(&report);
+            eprintln!("latency-harness: {verb} {}", path.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("latency-harness: {error:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// The hit rates of every request, for each number of sendings, as JSON.
 fn hit_rates(workload_file: &Path, sendings: &[u64]) -> anyhow::Result<String> {
     let workload = Workload::read(workload_file)?;
@@ -207,6 +258,7 @@ fn run(
     workload_file: &Path,
     url: &str,
     profile: Option<&str>,
+    concurrency: Option<usize>,
     with_stages: Option<(u64, SocketAddr)>,
     run_index: u64,
 ) -> anyhow::Result<Report> {
@@ -214,8 +266,16 @@ fn run(
         with_stages.is_none_or(|(one_in, _)| one_in > 0),
         "--stages-one-in must be at least 1"
     );
+    anyhow::ensure!(
+        concurrency.is_none_or(|c| c > 0),
+        "--concurrency must be at least 1"
+    );
     let workload = Workload::read(workload_file)?;
-    let profile = workload.profile(profile)?;
+    let mut profile = workload.profile(profile)?.clone();
+    if let Some(concurrency) = concurrency {
+        profile.concurrency = concurrency;
+    }
+    let profile = &profile;
     let started_at = now();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -296,9 +356,10 @@ fn run_open_loop(
     url: &str,
     overrides: &Overrides,
     run_index: u64,
+    with_stages: Option<(u64, SocketAddr)>,
 ) -> anyhow::Result<Report> {
     let workload = Workload::read(workload_file)?;
-    let settings = Settings::new(
+    let mut settings = Settings::new(
         workload
             .open_loop
             .as_ref()
@@ -306,6 +367,14 @@ fn run_open_loop(
         overrides,
         run_index,
     )?;
+    if let Some((one_in, listen)) = with_stages {
+        anyhow::ensure!(one_in > 0, "--stages-one-in must be at least 1");
+        settings.stages = Some(StageSampling {
+            one_in,
+            prefix: trace_prefix(),
+            listen,
+        });
+    }
     let started_at = now();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

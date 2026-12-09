@@ -13,7 +13,7 @@
 //! when a request calls connectors concurrently (remote joins), it counts the
 //! overlapping calls twice.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -530,6 +530,129 @@ pub fn traceparent(trace_id: u128, parent_span_id: u64) -> String {
     format!("00-{trace_id:032x}-{parent_span_id:016x}-01")
 }
 
+/// The span in which the JWT stage verifies a token, or finds it in the
+/// verified-token cache (the JWT crate's `auth.rs`, under crates/auth).
+pub const JWT_CLAIMS_SPAN: &str = "decode_and_parse_jwt_claims";
+
+/// A trace whose `normalize` span is shorter than this found its operation
+/// in the normalized-query cache: on a hit the span only names the
+/// operation (`graphql/frontend`'s `tier1.rs`), on a miss it normalizes,
+/// 26.7 µs at p50 for the reference query (#9's baseline). The engine
+/// counts no hits, so this is how a run tells them.
+pub const TIER1_HIT_BELOW_NS: u64 = 3_000;
+
+/// The stages that judge a step of the open loop (spec 02, "High
+/// concurrency"): its JWT stage, its connector round trip (a run whose
+/// connector p99 rises is backend-bound), the engine's own share, the
+/// tier 1 hits that its traces show, and the JWT stage split by whether the
+/// verified-token cache could have held the token.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepStages {
+    pub one_in: u64,
+    /// Successful requests sent traced, and those whose trace came whole.
+    pub traced: u64,
+    pub complete: u64,
+    /// `authentication_middleware`: the JWT stage of the latency budget.
+    pub auth_us: Option<Latency>,
+    /// [`JWT_CLAIMS_SPAN`] alone.
+    pub jwt_claims_us: Option<Latency>,
+    pub normalize_us: Option<Latency>,
+    pub connector_round_trip_us: Option<Latency>,
+    /// End to end minus the connector round trip.
+    pub engine_overhead_us: Option<Latency>,
+    pub server_total_us: Option<Latency>,
+    /// Complete traces whose `normalize` was a hit ([`TIER1_HIT_BELOW_NS`]).
+    pub tier1_hit_pct: Option<f64>,
+    /// [`JWT_CLAIMS_SPAN`] of the requests whose token the verified-token
+    /// cache cannot have held: its first use on the node, or its entry past
+    /// the cache's lifetime. Every one of them verifies the token in full.
+    pub jwt_claims_must_miss_us: Option<Latency>,
+    /// The others: a hit, unless the cache's byte bound evicted the entry.
+    /// The engine counts no hits, and for a cheap signature such as HS256 a
+    /// hit and a miss are too close to tell one trace from another, so the
+    /// gap between these two is what shows the cache serving hits.
+    pub jwt_claims_may_hit_us: Option<Latency>,
+}
+
+/// Summarizes the traced requests of one step (`shapes` by request index).
+pub fn step_stages(
+    traced: &[TracedRequest],
+    must_miss: &HashSet<u128>,
+    traces: &HashMap<u128, Vec<SpanRecord>>,
+    shapes: &[Shape],
+    one_in: u64,
+) -> StepStages {
+    let mut auth = Vec::new();
+    let mut claims = Vec::new();
+    let (mut claims_miss, mut claims_may_hit) = (Vec::new(), Vec::new());
+    let mut normalize = Vec::new();
+    let mut connector = Vec::new();
+    let mut overhead = Vec::new();
+    let mut server = Vec::new();
+    let mut tier1_hits = 0_u64;
+    for request in traced {
+        let Some((spans, &shape)) = traces
+            .get(&request.trace_id)
+            .zip(shapes.get(request.request))
+        else {
+            continue;
+        };
+        let Ok(stages) = stages_of(spans, shape) else {
+            continue;
+        };
+        let total = |name: &str| -> Option<u64> {
+            let mut matching = spans.iter().filter(|s| s.name == name).peekable();
+            matching.peek()?;
+            Some(matching.map(SpanRecord::duration_ns).sum())
+        };
+        if let Some(ns) = stage_of(&stages, "auth") {
+            auth.push(ns);
+        }
+        if let Some(ns) = total(JWT_CLAIMS_SPAN) {
+            claims.push(ns);
+            if must_miss.contains(&request.trace_id) {
+                claims_miss.push(ns);
+            } else {
+                claims_may_hit.push(ns);
+            }
+        }
+        if let Some(ns) = total("normalize") {
+            normalize.push(ns);
+            tier1_hits += u64::from(ns < TIER1_HIT_BELOW_NS);
+        }
+        connector.push(stages.connector());
+        overhead.push(request.latency_ns.saturating_sub(stages.connector()));
+        server.push(stages.server_total);
+    }
+    #[allow(clippy::cast_precision_loss, reason = "counts of traces")]
+    let pct =
+        |hits: u64, of: usize| (of > 0).then(|| (hits as f64 * 1000.0 / of as f64).round() / 10.0);
+    let summary = |samples: Vec<u64>| Summary::from_samples(samples).map(Latency::from);
+    StepStages {
+        one_in,
+        traced: traced.len() as u64,
+        complete: server.len() as u64,
+        tier1_hit_pct: pct(tier1_hits, normalize.len()),
+        auth_us: summary(auth),
+        jwt_claims_us: summary(claims),
+        jwt_claims_must_miss_us: summary(claims_miss),
+        jwt_claims_may_hit_us: summary(claims_may_hit),
+        normalize_us: summary(normalize),
+        connector_round_trip_us: summary(connector),
+        engine_overhead_us: summary(overhead),
+        server_total_us: summary(server),
+    }
+}
+
+/// The time of the stage called `name` in one trace, if it had it.
+fn stage_of(stages: &TraceStages, name: &str) -> Option<u64> {
+    stages
+        .table
+        .iter()
+        .position(|s| s.name == name)
+        .and_then(|i| stages.stages.get(i).copied().flatten())
+}
+
 #[cfg(test)]
 #[allow(
     clippy::float_cmp,
@@ -597,6 +720,56 @@ mod tests {
             ]
         );
         assert_eq!(t.connector(), 600_000);
+    }
+
+    /// Two traced requests of a step: one with a tier 1 hit and a cached
+    /// token (short `normalize` and claims spans), one that missed both.
+    #[test]
+    fn a_step_s_traces_give_its_jwt_stage_connector_and_hits() {
+        let mut hit = trace();
+        hit.retain(|s| s.name != "normalize");
+        hit.push(span("normalize", 40, 1));
+        hit.push(span(JWT_CLAIMS_SPAN, 2, 2));
+        let mut miss = trace();
+        miss.push(span(JWT_CLAIMS_SPAN, 2, 8));
+        let mut traces = HashMap::new();
+        traces.insert(1, hit);
+        traces.insert(2, miss);
+        let traced = [
+            TracedRequest {
+                trace_id: 1,
+                request: 0,
+                latency_ns: 1_100_000,
+            },
+            TracedRequest {
+                trace_id: 2,
+                request: 0,
+                latency_ns: 1_300_000,
+            },
+            // Its trace never came.
+            TracedRequest {
+                trace_id: 3,
+                request: 0,
+                latency_ns: 1_000_000,
+            },
+        ];
+        let must_miss = HashSet::from([2]);
+        let step = step_stages(&traced, &must_miss, &traces, &[Shape::Graphql], 20);
+        assert_eq!((step.one_in, step.traced, step.complete), (20, 3, 2));
+        assert_eq!(step.tier1_hit_pct, Some(50.0));
+        assert_eq!(step.jwt_claims_must_miss_us.as_ref().unwrap().p50, 8.0);
+        assert_eq!(step.jwt_claims_may_hit_us.as_ref().unwrap().p50, 2.0);
+        assert_eq!(step.auth_us.as_ref().unwrap().p50, 10.0);
+        assert_eq!(step.connector_round_trip_us.as_ref().unwrap().max, 600.0);
+        // End to end less the 600 µs connector round trip.
+        let overhead = step.engine_overhead_us.as_ref().unwrap();
+        assert_eq!((overhead.min, overhead.max), (500.0, 700.0));
+        assert_eq!(step.normalize_us.as_ref().unwrap().min, 1.0);
+        assert_eq!(step.jwt_claims_us.as_ref().unwrap().max, 8.0);
+
+        let none = step_stages(&[], &must_miss, &traces, &[Shape::Graphql], 20);
+        assert_eq!((none.complete, none.tier1_hit_pct), (0, None));
+        assert!(none.connector_round_trip_us.is_none());
     }
 
     #[test]

@@ -38,7 +38,8 @@
     reason = "rates, counts and durations far below the limits of the casts"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,15 +51,17 @@ use http_body_util::{BodyExt, Full};
 use hyper::client::conn::{http1, http2};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use reqwest::StatusCode;
-use reqwest::header::{AUTHORIZATION, HOST, HeaderMap, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HOST, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::draw::{self, Choice, Sending};
-use crate::load::{self, Form, Shared, keep_error_sample, response_error};
+use crate::load::{self, Form, Sampling, Shared, keep_error_sample, response_error};
 use crate::memory::{self, MemoryReport, Reading};
+use crate::otlp::{Keep, Receiver};
 use crate::report::Latency;
 use crate::sessions::{Sessions, unit};
+use crate::stages::{Shape, StepStages, TracedRequest, step_stages, traceparent};
 use crate::stats::Summary;
 use crate::workload::{Http, Kind, OpenLoop, Phase, Steps, Workload};
 
@@ -105,6 +108,19 @@ pub struct Overrides {
     /// Skip the check that every role's answers differ.
     #[arg(long)]
     pub skip_role_check: bool,
+    /// Another engine node, by its base URL; repeatable. Each session then
+    /// holds one connection to every node (`--url` and these), and the
+    /// requests go to the nodes in turn, round robin over all the run's
+    /// requests (spec 02 H5: per request, not per session), as a
+    /// round-robin balancer in front of them would send them.
+    #[arg(long = "node-url")]
+    pub node_urls: Vec<String>,
+    /// Before the reading at zero connections, fill the engine's
+    /// verified-token cache to its default bound with distinct valid tokens
+    /// of sessions past the run's own (ADR 0020 section 3: H3 is measured
+    /// again with the cache full).
+    #[arg(long)]
+    pub fill_token_cache: bool,
 }
 
 impl Overrides {
@@ -147,8 +163,49 @@ impl Overrides {
         if self.skip_role_check {
             args.push("--skip-role-check".into());
         }
+        for url in &self.node_urls {
+            args.push("--node-url".into());
+            args.push(url.clone());
+        }
+        if self.fill_token_cache {
+            args.push("--fill-token-cache".into());
+        }
         args
     }
+}
+
+/// The engine's verified-token cache (ADR 0020 section 3, #156), as
+/// the JWT crate's `verified_token_cache.rs` (crates/auth) sets it
+/// (`DEFAULT_MAX_BYTES`, `ENTRY_OVERHEAD_BYTES`, `BYTES_PER_TOKEN_BYTE`,
+/// `DEFAULT_MAX_LIFETIME_SECONDS`; that module is private to its crate).
+/// The harness fills it to its bound and models its lifetime with these;
+/// they must change with it.
+pub mod token_cache {
+    use std::time::Duration;
+
+    /// The default bound on the weighed size of all entries: 32 MiB.
+    pub const BOUND_BYTES: u64 = 32 * 1024 * 1024;
+    /// What an entry weighs besides its token.
+    pub const ENTRY_BYTES: u64 = 256;
+    /// What an entry weighs per byte of its token.
+    pub const BYTES_PER_TOKEN_BYTE: u64 = 4;
+    /// How long an entry lives after the verification that inserted it
+    /// (the token's `exp` is later for every generated session).
+    pub const LIFETIME: Duration = Duration::from_secs(30);
+
+    /// The weight of the entry of a token of `token_len` bytes.
+    pub fn weight(token_len: usize) -> u64 {
+        ENTRY_BYTES + BYTES_PER_TOKEN_BYTE * token_len as u64
+    }
+}
+
+/// Stage sampling in the steps: one request in `one_in`, traced with a
+/// trace id under `prefix`, its spans received on `listen`.
+#[derive(Debug, Clone, Copy)]
+pub struct StageSampling {
+    pub one_in: u64,
+    pub prefix: u64,
+    pub listen: SocketAddr,
 }
 
 /// One open-loop run's settings: the workload's, with the overrides.
@@ -165,6 +222,13 @@ pub struct Settings {
     /// The run's index in its profile, for fresh values ([`draw`]).
     pub run: u64,
     pub request_timeout: Duration,
+    /// More nodes, besides the URL the run is given.
+    pub node_urls: Vec<String>,
+    /// Fill the verified-token cache to this many bytes of entries before
+    /// the reading at zero connections.
+    pub fill_token_cache_bytes: Option<u64>,
+    /// Trace some requests of the steps and report their stages.
+    pub stages: Option<StageSampling>,
 }
 
 impl Settings {
@@ -202,6 +266,11 @@ impl Settings {
             check_roles: !overrides.skip_role_check,
             run,
             request_timeout: REQUEST_TIMEOUT,
+            node_urls: overrides.node_urls.clone(),
+            fill_token_cache_bytes: overrides
+                .fill_token_cache
+                .then_some(token_cache::BOUND_BYTES),
+            stages: None,
         })
     }
 }
@@ -379,7 +448,8 @@ enum Sender {
 
 /// What every session task shares.
 struct Ctx {
-    target: Target,
+    /// The nodes; one alone without `--node-url`.
+    targets: Vec<Target>,
     http: Http,
     shared: Shared,
     kinds: Vec<Kind>,
@@ -387,23 +457,129 @@ struct Ctx {
     /// Connections open now.
     open: Arc<AtomicU64>,
     timeout: Duration,
+    /// The node of the next request of the steps, round robin.
+    turn: AtomicU64,
+    /// Requests of the steps sent so far: which are traced.
+    sent: AtomicU64,
+    sampling: Option<Sampling>,
+    /// The normalized-query cache keys each node has been sent.
+    seen: Vec<Mutex<HashSet<u64>>>,
+}
+
+/// What a session's request would find in a cache with no bound: the
+/// node's normalized-query cache (keyed by role, operation, text and
+/// variable values, ADR 0015) and its verified-token cache (keyed by the
+/// token, an entry living [`token_cache::LIFETIME`] from its insert).
+#[derive(Debug, Clone, Copy, Default)]
+struct Ideal {
+    tier1_hit: bool,
+    token_hit: bool,
+}
+
+/// Hits an unbounded cache would have had, out of the requests counted.
+#[derive(Debug, Clone, Copy, Default)]
+struct Hits {
+    requests: u64,
+    tier1: u64,
+    token: u64,
+}
+
+impl Hits {
+    fn add(&mut self, ideal: Ideal) {
+        self.requests += 1;
+        self.tier1 += u64::from(ideal.tier1_hit);
+        self.token += u64::from(ideal.token_hit);
+    }
+
+    fn report(self) -> Option<IdealHits> {
+        (self.requests > 0).then(|| IdealHits {
+            requests: self.requests,
+            tier1_pct: round1(self.tier1 as f64 * 100.0 / self.requests as f64),
+            verified_token_pct: round1(self.token as f64 * 100.0 / self.requests as f64),
+        })
+    }
+}
+
+/// A request ready to send, and what it would find in unbounded caches.
+struct Prepared {
+    request: http::Request<Full<Bytes>>,
+    tier1_hit: bool,
+    trace_id: Option<u128>,
 }
 
 impl Ctx {
-    async fn connect(&self, source: Option<IpAddr>) -> Result<Sender, String> {
-        let socket = if self.target.addr.is_ipv4() {
+    /// The node of the next request: in turn, over every request.
+    fn node(&self) -> usize {
+        if self.targets.len() == 1 {
+            return 0;
+        }
+        (self.turn.fetch_add(1, Ordering::Relaxed) % self.targets.len() as u64) as usize
+    }
+
+    /// Notes that node `node` is sent `body` as role `role` for request
+    /// `index`; `true` when it was sent the same before (a hit).
+    fn tier1(&self, node: usize, role: usize, index: usize, body: &[u8]) -> bool {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (role, index, body).hash(&mut hasher);
+        let key = hasher.finish();
+        self.seen[node]
+            .lock()
+            .map(|mut seen| !seen.insert(key))
+            .unwrap_or(false)
+    }
+
+    /// The next sending of request `index` as `session` to `node`, traced
+    /// when it is a sampled request of the steps (`steps`).
+    fn prepare(
+        &self,
+        index: usize,
+        session: &Session,
+        node: usize,
+        steps: bool,
+    ) -> Result<Prepared, String> {
+        let (body, mut headers, _) = self.shared.next(index).map_err(|e| format!("{e:#}"))?;
+        let tier1_hit = self.tier1(node, session.role, index, &body);
+        let trace_id = match (steps, self.sampling) {
+            (true, Some(sampling)) => {
+                let n = self.sent.fetch_add(1, Ordering::Relaxed);
+                sampling.trace_id(index, n)
+            }
+            _ => None,
+        };
+        if let Some(id) = trace_id
+            && let Ok(value) = HeaderValue::try_from(traceparent(id, (id as u64) | 1))
+        {
+            headers.insert(HeaderName::from_static("traceparent"), value);
+        }
+        Ok(Prepared {
+            request: self.request(index, body, headers, &session.bearer, node)?,
+            tier1_hit,
+            trace_id,
+        })
+    }
+
+    async fn connect(&self, source: Option<IpAddr>, node: usize) -> Result<Sender, String> {
+        let target = &self.targets[node];
+        let socket = if target.addr.is_ipv4() {
             tokio::net::TcpSocket::new_v4()
         } else {
             tokio::net::TcpSocket::new_v6()
         }
         .map_err(|e| format!("could not make a socket: {e}"))?;
         if let Some(ip) = source {
+            // A run right after one with as many connections finds most of
+            // the address's ports in TIME_WAIT; without this, binding to
+            // port 0 skips them and runs out (#135's first run: 1,881 of
+            // 50,000 sessions failed so).
+            socket
+                .set_reuseaddr(true)
+                .map_err(|e| format!("could not set SO_REUSEADDR: {e}"))?;
             socket
                 .bind(SocketAddr::new(ip, 0))
                 .map_err(|e| format!("could not bind {ip}: {e}"))?;
         }
         let stream = socket
-            .connect(self.target.addr)
+            .connect(target.addr)
             .await
             .map_err(|e| format!("could not connect: {e}"))?;
         stream
@@ -438,19 +614,21 @@ impl Ctx {
         Ok(sender)
     }
 
-    /// The HTTP request of request `index` with `body` and `headers`, as
-    /// session `bearer`.
+    /// The HTTP request of request `index` to `node` with `body` and
+    /// `headers`, as session `bearer`.
     fn request(
         &self,
         index: usize,
         body: Bytes,
         headers: HeaderMap,
         bearer: &HeaderValue,
+        node: usize,
     ) -> Result<http::Request<Full<Bytes>>, String> {
-        let path = format!("{}{}", self.target.prefix, self.paths[index]);
+        let target = &self.targets[node];
+        let path = format!("{}{}", target.prefix, self.paths[index]);
         let uri = match self.http {
             Http::Http1 => path,
-            Http::Http2 => format!("http://{}{path}", self.target.authority),
+            Http::Http2 => format!("http://{}{path}", target.authority),
         };
         let mut request = http::Request::post(uri)
             .body(Full::new(body))
@@ -458,46 +636,55 @@ impl Ctx {
         *request.headers_mut() = headers;
         request.headers_mut().insert(AUTHORIZATION, bearer.clone());
         if self.http == Http::Http1 {
-            let host = HeaderValue::try_from(self.target.authority.as_str())
+            let host = HeaderValue::try_from(target.authority.as_str())
                 .map_err(|e| format!("bad host: {e}"))?;
             request.headers_mut().insert(HOST, host);
         }
         Ok(request)
     }
 
-    /// The next sending of request `index`, as `session`.
-    fn next(&self, index: usize, session: &Session) -> Result<http::Request<Full<Bytes>>, String> {
-        let (body, headers, _) = self.shared.next(index).map_err(|e| format!("{e:#}"))?;
-        self.request(index, body, headers, &session.bearer)
+    /// The next sending of request `index`, as `session`, to `node`,
+    /// untraced.
+    fn next(
+        &self,
+        index: usize,
+        session: &Session,
+        node: usize,
+    ) -> Result<http::Request<Full<Bytes>>, String> {
+        self.prepare(index, session, node, false).map(|p| p.request)
     }
 
-    /// Sends `request` on the session's connection, opening one first if it
-    /// has none; `true` with it when a connection was opened. On a failure
-    /// the connection is dropped, so the next sending opens another.
+    /// Sends `request` on the session's connection to `node`, opening one
+    /// first if it has none; `true` with it when a connection was opened.
+    /// On a failure the connection is dropped, so the next sending opens
+    /// another. A `200` notes the token as verified there.
     async fn send(
         &self,
         session: &mut Session,
+        node: usize,
         request: http::Request<Full<Bytes>>,
     ) -> (Result<(StatusCode, Bytes), String>, bool) {
         let mut opened = false;
-        if session.sender.is_none() {
-            match self.connect(session.source).await {
+        if session.senders[node].is_none() {
+            match self.connect(session.source, node).await {
                 Ok(sender) => {
-                    session.sender = Some(sender);
+                    session.senders[node] = Some(sender);
                     opened = true;
                 }
                 Err(error) => return (Err(error), false),
             }
         }
-        let Some(sender) = session.sender.as_mut() else {
+        let Some(sender) = session.senders[node].as_mut() else {
             return (Err("no connection".into()), opened);
         };
         let result = match tokio::time::timeout(self.timeout, exchange(sender, request)).await {
             Ok(result) => result,
             Err(_) => Err(format!("timed out after {} s", self.timeout.as_secs())),
         };
-        if result.is_err() {
-            session.sender = None;
+        match &result {
+            Err(_) => session.senders[node] = None,
+            Ok((status, _)) if *status == StatusCode::OK => session.verified(node),
+            Ok(_) => {}
         }
         (result, opened)
     }
@@ -532,42 +719,89 @@ async fn exchange(
     Ok((status, body))
 }
 
-/// One session: its token, where it connects from, its connection and its
-/// random numbers.
+/// One session: its token and role, where it connects from, its
+/// connection to each node, when each node last inserted its token in its
+/// verified-token cache, and its random numbers.
 struct Session {
     bearer: HeaderValue,
+    role: usize,
     source: Option<IpAddr>,
-    sender: Option<Sender>,
+    senders: Vec<Option<Sender>>,
+    token_inserted: Vec<Option<Instant>>,
     rng: Rng,
 }
+
+impl Session {
+    /// Whether `node`'s verified-token cache holds this session's token
+    /// now, had it no bound.
+    fn token_hit(&self, node: usize) -> bool {
+        self.token_inserted[node].is_some_and(|at| at.elapsed() < token_cache::LIFETIME)
+    }
+
+    /// `node` verified the token: a miss inserts it, a hit leaves the
+    /// entry's insert time as it was (an entry's lifetime runs from it).
+    fn verified(&mut self, node: usize) {
+        if !self.token_hit(node) {
+            self.token_inserted[node] = Some(Instant::now());
+        }
+    }
+
+    fn connected(&self) -> bool {
+        self.senders.iter().all(Option::is_some)
+    }
+}
+
+/// How long into a step its requests are counted as settled: spec 02 H4
+/// (g) asks for p99 back within H2's bound 5 s after the load drops.
+pub const SETTLE: Duration = Duration::from_secs(5);
 
 /// What one step (or the connect phase) recorded.
 #[derive(Debug, Default)]
 struct Record {
     scheduled: u64,
     ok: Vec<u64>,
+    /// The successful requests scheduled [`SETTLE`] or more into the step.
+    settled: Vec<u64>,
     shed: Vec<u64>,
     errors: u64,
     error_samples: Vec<String>,
     /// Connections opened again after one failed.
     reconnects: u64,
+    /// The successful requests that were traced.
+    traced: Vec<TracedRequest>,
+    /// Those whose token the verified-token cache cannot have held
+    /// ([`StepStages::jwt_claims_must_miss_us`]).
+    must_miss: HashSet<u128>,
+    /// Requests sent traced, answered or not.
+    sampled: u64,
+    hits: Hits,
 }
 
 impl Record {
-    fn add(&mut self, kind: Kind, result: Result<(StatusCode, Bytes), String>, latency: Duration) {
+    /// Counts one answer; `true` when it was a success.
+    fn add(
+        &mut self,
+        kind: Kind,
+        result: Result<(StatusCode, Bytes), String>,
+        latency: Duration,
+    ) -> bool {
         let ns = u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX);
         let outcome = match result {
             Ok((status, body)) => outcome(kind, status, &body),
             Err(error) => Outcome::Error(error),
         };
         match outcome {
-            Outcome::Ok => self.ok.push(ns),
+            Outcome::Ok => {
+                self.ok.push(ns);
+                return true;
+            }
             Outcome::Shed => self.shed.push(ns),
             Outcome::Error(error) => {
                 self.errors += 1;
                 keep_error_sample(&mut self.error_samples, error);
             }
         }
+        false
     }
 }
 
@@ -606,6 +840,44 @@ pub struct OpenLoopReport {
     pub steps: Vec<StepReport>,
     /// Errors of the connect phase and the steps.
     pub errors: u64,
+    /// Every node's base URL, when there is more than one: each session
+    /// holds a connection to each, and requests go to them in turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<String>,
+    /// The verified-token cache filled before the reading at zero
+    /// connections (`--fill-token-cache`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_cache_fill: Option<TokenCacheFill>,
+}
+
+/// The verified-token cache filled to its bound: distinct valid tokens of
+/// sessions past the run's, one request each, on node 0.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenCacheFill {
+    /// The bound filled to, in bytes of weighed entries.
+    pub bound_bytes: u64,
+    /// Tokens sent, and what their entries weigh together.
+    pub tokens: u64,
+    pub weighed_bytes: u64,
+    /// The sessions whose tokens they were: `first_session` and on.
+    pub first_session: u64,
+    pub ok: u64,
+    pub errors: u64,
+    pub error_samples: Vec<String>,
+    pub elapsed_s: f64,
+}
+
+/// The hit ratios caches with no bound would have had over a step's
+/// requests, counted by the harness from what it sent each node: the
+/// normalized-query cache (role, operation, text and variable values) and
+/// the verified-token cache (the token, each entry living
+/// [`token_cache::LIFETIME`] from the miss that inserted it). The engine
+/// keeps no hit counters; the bounded caches hit at most this often.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IdealHits {
+    pub requests: u64,
+    pub tier1_pct: f64,
+    pub verified_token_pct: f64,
 }
 
 impl OpenLoopReport {
@@ -688,6 +960,14 @@ pub struct StepReport {
     /// The engine's RSS at the step's end, with `--engine-pid`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rss: Option<Reading>,
+    /// The successful requests scheduled [`SETTLE`] or more into the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_latency_us: Option<Latency>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ideal_hits: Option<IdealHits>,
+    /// The stages of the step's traced requests, with stages on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stages: Option<StepStages>,
 }
 
 fn latency(samples: Vec<u64>) -> Option<Latency> {
@@ -698,7 +978,11 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// Runs the workload's open loop against the engine at `base_url`.
+/// How many connections fill the verified-token cache.
+const FILL_CONNECTIONS: usize = 32;
+
+/// Runs the workload's open loop against the engine at `base_url`, and the
+/// other nodes of `settings.node_urls`.
 pub async fn run(
     base_url: &str,
     workload: &Workload,
@@ -710,24 +994,43 @@ pub async fn run(
         .context("the workload has no open_loop")?;
     let jwt = workload.jwt.as_ref().context("the workload has no jwt")?;
     let n = settings.sessions;
+    let mut urls = vec![base_url.to_string()];
+    urls.extend(settings.node_urls.iter().cloned());
+    let nodes = urls.len();
+    let connections = n * nodes as u64;
 
     let open_files_limit = memory::open_files_limit_of("self");
-    memory::check_files("the harness", open_files_limit, n)?;
+    memory::check_files("the harness", open_files_limit, connections)?;
     let engine_open_files_limit = settings
         .engine_pid
         .and_then(|pid| memory::open_files_limit_of(&pid.to_string()));
     memory::check_files("the engine", engine_open_files_limit, n)?;
 
-    let target = Target::resolve(base_url).await?;
+    let mut targets = Vec::with_capacity(nodes);
+    for url in &urls {
+        targets.push(Target::resolve(url).await?);
+    }
     let ports_per_address = memory::local_ports();
-    let needed = memory::addresses_needed(n, ports_per_address);
-    let sources = source_addresses(target.addr.ip(), needed, &settings.source_addresses)?;
+    let needed = memory::addresses_needed(connections, ports_per_address);
+    let sources = source_addresses(targets[0].addr.ip(), needed, &settings.source_addresses)?;
     crate::say(&format!(
-        "open loop: {n} sessions over {} source address(es) ({needed} needed), {:?}",
+        "open loop: {n} sessions on {nodes} node(s) over {} source address(es) ({needed} needed), {:?}",
         sources.len().max(1),
         settings.http
     ));
 
+    let receiver = match settings.stages {
+        Some(stages) => Some(
+            Receiver::start(
+                stages.listen,
+                Keep {
+                    prefix: stages.prefix,
+                },
+            )
+            .await?,
+        ),
+        None => None,
+    };
     let ctx = Arc::new(Ctx {
         shared: Shared::new(workload, settings.run, base_url)?,
         kinds: workload
@@ -740,10 +1043,17 @@ pub async fn run(
             .iter()
             .map(|r| workload.endpoint_of(r).to_string())
             .collect(),
-        target,
+        targets,
         http: settings.http,
         open: Arc::new(AtomicU64::new(0)),
         timeout: settings.request_timeout,
+        turn: AtomicU64::new(0),
+        sent: AtomicU64::new(0),
+        sampling: settings.stages.map(|s| Sampling {
+            one_in: s.one_in,
+            prefix: s.prefix,
+        }),
+        seen: (0..nodes).map(|_| Mutex::new(HashSet::new())).collect(),
     });
     let sessions = Sessions::new(open_loop, workload.seed);
     let started = Instant::now();
@@ -764,6 +1074,17 @@ pub async fn run(
     crate::say("warming up on one connection");
     let warmup = warm_up(&ctx, workload.warmup, &sessions, jwt, workload.seed).await?;
     wait_closed(&ctx.open).await;
+    let token_cache_fill = match settings.fill_token_cache_bytes {
+        Some(bound) => {
+            crate::say(&format!(
+                "filling the verified-token cache to {bound} bytes of entries"
+            ));
+            let fill = fill_token_cache(&ctx, &sessions, jwt, workload.seed, n, bound).await?;
+            wait_closed(&ctx.open).await;
+            Some(fill)
+        }
+        None => None,
+    };
     let zero = reading(Instant::now())?;
 
     crate::say(&format!("connecting {n} sessions"));
@@ -772,7 +1093,7 @@ pub async fn run(
     tokio::time::sleep(Duration::from_secs(settings.idle_seconds)).await;
     let idle = reading(Instant::now())?;
     let connect = ConnectReport {
-        connected: all.iter().filter(|s| s.sender.is_some()).count() as u64,
+        connected: all.iter().filter(|s| s.connected()).count() as u64,
         errors: connect_record.errors,
         shed: connect_record.shed.len() as u64,
         error_samples: connect_record.error_samples,
@@ -844,15 +1165,39 @@ pub async fn run(
     }
     drop(all);
 
-    let records =
-        Arc::try_unwrap(records).map_err(|_| anyhow::anyhow!("a session task outlived its run"))?;
+    let records: Vec<Record> = Arc::try_unwrap(records)
+        .map_err(|_| anyhow::anyhow!("a session task outlived its run"))?
+        .into_iter()
+        .map(|record| record.into_inner().unwrap_or_default())
+        .collect();
+    let received = match receiver {
+        Some(receiver) => {
+            let sampled = records.iter().map(|r| r.sampled).sum();
+            // The engine exports in batches; wait for the last ones.
+            receiver
+                .wait_for_roots(sampled, Duration::from_secs(3), Duration::from_secs(60))
+                .await;
+            Some(receiver.finish().await)
+        }
+        None => None,
+    };
+    let shapes: Vec<Shape> = workload.requests.iter().map(Shape::of).collect();
+    let one_in = settings.stages.map_or(0, |s| s.one_in);
     let steps: Vec<StepReport> = plans
         .iter()
         .zip(records)
         .zip(step_ends)
         .map(|((step, record), (connections_open, rss))| {
-            let record = record.into_inner().unwrap_or_default();
             let seconds = settings.steps.seconds;
+            let stages = received.as_ref().map(|r| {
+                step_stages(
+                    &record.traced,
+                    &record.must_miss,
+                    &r.traces,
+                    &shapes,
+                    one_in,
+                )
+            });
             StepReport {
                 percent: step.percent,
                 offered_rps: round1(step.offered_rps),
@@ -868,6 +1213,9 @@ pub async fn run(
                 connections_open,
                 reconnects: record.reconnects,
                 rss,
+                settled_latency_us: latency(record.settled),
+                ideal_hits: record.hits.report(),
+                stages,
             }
         })
         .collect();
@@ -910,6 +1258,8 @@ pub async fn run(
         memory,
         steps,
         errors,
+        nodes: if nodes > 1 { urls } else { Vec::new() },
+        token_cache_fill,
     })
 }
 
@@ -929,11 +1279,14 @@ fn session(
     seed: u64,
     index: u64,
     source: Option<IpAddr>,
+    nodes: usize,
 ) -> anyhow::Result<Session> {
     Ok(Session {
         bearer: sessions.bearer(jwt, index)?,
+        role: sessions.role_index(index),
         source,
-        sender: None,
+        senders: (0..nodes).map(|_| None).collect(),
+        token_inserted: vec![None; nodes],
         rng: Rng::new(seed, index),
     })
 }
@@ -955,7 +1308,7 @@ async fn check_roles(
             check.without_sessions.push(role.role.clone());
             continue;
         };
-        let mut s = session(sessions, jwt, workload.seed, index, None)?;
+        let mut s = session(sessions, jwt, workload.seed, index, None, ctx.targets.len())?;
         check
             .sessions
             .insert(role.role.clone(), format!("session-{index}"));
@@ -967,10 +1320,11 @@ async fn check_roles(
             };
             let variables = draw::variables(request, &first);
             let body = load::body(request, variables.as_ref(), Form::Text)?;
+            ctx.tier1(0, s.role, r, &body);
             let http_request = ctx
-                .request(r, body, ctx.shared.headers(r), &s.bearer)
+                .request(r, body, ctx.shared.headers(r), &s.bearer, 0)
                 .map_err(anyhow::Error::msg)?;
-            match ctx.send(&mut s, http_request).await.0 {
+            match ctx.send(&mut s, 0, http_request).await.0 {
                 Ok((status, answer)) => match outcome(ctx.kinds[r], status, &answer) {
                     Outcome::Ok => bodies.push(answer),
                     Outcome::Shed => check
@@ -999,8 +1353,8 @@ async fn check_roles(
     Ok(check)
 }
 
-/// The workload's warm-up, closed loop on one connection as session 0,
-/// the requests in turn; the connection is closed after.
+/// The workload's warm-up, closed loop on one connection to the first node
+/// as session 0, the requests in turn; the connection is closed after.
 async fn warm_up(
     ctx: &Ctx,
     phase: Phase,
@@ -1008,7 +1362,7 @@ async fn warm_up(
     jwt: &crate::workload::Jwt,
     seed: u64,
 ) -> anyhow::Result<WarmupReport> {
-    let mut s = session(sessions, jwt, seed, 0, None)?;
+    let mut s = session(sessions, jwt, seed, 0, None, ctx.targets.len())?;
     let started = Instant::now();
     let mut record = Record::default();
     let mut sent = 0_u64;
@@ -1022,8 +1376,8 @@ async fn warm_up(
         }
         let index = (sent % ctx.paths.len() as u64) as usize;
         sent += 1;
-        let result = match ctx.next(index, &s) {
-            Ok(request) => ctx.send(&mut s, request).await.0,
+        let result = match ctx.next(index, &s, 0) {
+            Ok(request) => ctx.send(&mut s, 0, request).await.0,
             Err(error) => Err(error),
         };
         record.add(ctx.kinds[index], result, Duration::ZERO);
@@ -1036,8 +1390,84 @@ async fn warm_up(
     })
 }
 
-/// Opens every session's connection, `CONNECT_AT_ONCE` at a time, and
-/// sends its first request.
+/// Fills the first node's verified-token cache: the tokens of sessions
+/// `first` and on, as many as their entries fit in `bound` bytes, each sent
+/// once, over [`FILL_CONNECTIONS`] connections that are closed after.
+async fn fill_token_cache(
+    ctx: &Arc<Ctx>,
+    sessions: &Sessions,
+    jwt: &crate::workload::Jwt,
+    seed: u64,
+    first: u64,
+    bound: u64,
+) -> anyhow::Result<TokenCacheFill> {
+    let started = Instant::now();
+    let mut bearers = Vec::new();
+    let mut weighed = 0;
+    let mut index = first;
+    loop {
+        let bearer = sessions.bearer(jwt, index)?;
+        // The engine weighs the token without its `Bearer ` prefix.
+        let weight = token_cache::weight(bearer.as_bytes().len().saturating_sub(7));
+        if weighed + weight > bound {
+            break;
+        }
+        weighed += weight;
+        // With its own role, so the ideal tier 1 model keys its requests as
+        // the engine does.
+        bearers.push((bearer, sessions.role_index(index)));
+        index += 1;
+    }
+    let fit = bearers.len();
+    let record = Arc::new(Mutex::new(Record::default()));
+    let per_connection = fit.div_ceil(FILL_CONNECTIONS).max(1);
+    let mut tasks = tokio::task::JoinSet::new();
+    for (k, part) in bearers.chunks(per_connection).enumerate() {
+        let part = part.to_vec();
+        let (ctx, record) = (ctx.clone(), record.clone());
+        let mut s = session(
+            sessions,
+            jwt,
+            seed,
+            first + (k * per_connection) as u64,
+            None,
+            ctx.targets.len(),
+        )?;
+        tasks.spawn(async move {
+            for (i, (bearer, role)) in part.into_iter().enumerate() {
+                (s.bearer, s.role) = (bearer, role);
+                let index = i % ctx.paths.len();
+                let result = match ctx.next(index, &s, 0) {
+                    Ok(request) => ctx.send(&mut s, 0, request).await.0,
+                    Err(error) => Err(error),
+                };
+                if let Ok(mut record) = record.lock() {
+                    record.add(ctx.kinds[index], result, Duration::ZERO);
+                }
+            }
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.context("a task filling the token cache failed")?;
+    }
+    let record = Arc::try_unwrap(record)
+        .map_err(|_| anyhow::anyhow!("a fill task outlived its phase"))?
+        .into_inner()
+        .unwrap_or_default();
+    Ok(TokenCacheFill {
+        bound_bytes: bound,
+        tokens: fit as u64,
+        weighed_bytes: weighed,
+        first_session: first,
+        ok: record.ok.len() as u64,
+        errors: record.errors,
+        error_samples: record.error_samples,
+        elapsed_s: round1(started.elapsed().as_secs_f64()),
+    })
+}
+
+/// Opens every session's connection to each node, `CONNECT_AT_ONCE`
+/// sessions at a time, and sends its first request on each.
 async fn connect_all(
     ctx: &Arc<Ctx>,
     sessions: &Sessions,
@@ -1053,21 +1483,23 @@ async fn connect_all(
     for index in 0..n {
         let source =
             (!sources.is_empty()).then(|| sources[(index % sources.len() as u64) as usize]);
-        let mut s = session(sessions, jwt, seed, index, source)?;
+        let mut s = session(sessions, jwt, seed, index, source, ctx.targets.len())?;
         let (ctx, permits, record) = (ctx.clone(), permits.clone(), record.clone());
         tasks.spawn(async move {
             let Ok(_permit) = permits.acquire().await else {
                 return s;
             };
-            let index = s.rng.below(ctx.paths.len());
-            let sent = Instant::now();
-            let result = match ctx.next(index, &s) {
-                Ok(request) => ctx.send(&mut s, request).await.0,
-                Err(error) => Err(error),
-            };
-            if let Ok(mut record) = record.lock() {
-                record.scheduled += 1;
-                record.add(ctx.kinds[index], result, sent.elapsed());
+            for node in 0..ctx.targets.len() {
+                let index = s.rng.below(ctx.paths.len());
+                let sent = Instant::now();
+                let result = match ctx.next(index, &s, node) {
+                    Ok(request) => ctx.send(&mut s, node, request).await.0,
+                    Err(error) => Err(error),
+                };
+                if let Ok(mut record) = record.lock() {
+                    record.scheduled += 1;
+                    record.add(ctx.kinds[index], result, sent.elapsed());
+                }
             }
             s
         });
@@ -1084,9 +1516,9 @@ async fn connect_all(
 }
 
 /// One session through every step: each scheduled start drawn from its
-/// exponential gaps, the request built, then sent at that time or, when
-/// the last one is still out, as soon as it is answered, and timed from
-/// the scheduled start.
+/// exponential gaps, the request built for the next node in turn, then
+/// sent at that time or, when the session's last one is still out, as
+/// soon as it is answered, and timed from the scheduled start.
 async fn steps_of(
     ctx: Arc<Ctx>,
     mut s: Session,
@@ -1095,25 +1527,52 @@ async fn steps_of(
     records: Arc<Vec<Mutex<Record>>>,
 ) -> Session {
     for (k, step) in plans.iter().enumerate() {
+        let begin = t0 + step.start;
         let end = t0 + step.end;
-        let mut at = t0 + step.start;
+        let mut at = begin;
         loop {
             at += s.rng.gap(step.per_session_rps);
             if at >= end {
                 break;
             }
             let index = s.rng.below(ctx.paths.len());
-            let request = ctx.next(index, &s);
+            let node = ctx.node();
+            let prepared = ctx.prepare(index, &s, node, true);
             tokio::time::sleep_until(at).await;
-            let (result, opened) = match request {
-                Ok(request) => ctx.send(&mut s, request).await,
-                Err(error) => (Err(error), false),
+            let token_hit = s.token_hit(node);
+            let (result, opened, tier1_hit, trace_id) = match prepared {
+                Ok(p) => {
+                    let (result, opened) = ctx.send(&mut s, node, p.request).await;
+                    (result, opened, p.tier1_hit, p.trace_id)
+                }
+                Err(error) => (Err(error), false, false, None),
             };
             let latency = at.elapsed();
+            let ns = u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX);
+            let settled = at.duration_since(begin) >= SETTLE;
             if let Ok(mut record) = records[k].lock() {
                 record.scheduled += 1;
                 record.reconnects += u64::from(opened);
-                record.add(ctx.kinds[index], result, latency);
+                record.sampled += u64::from(trace_id.is_some());
+                record.hits.add(Ideal {
+                    tier1_hit,
+                    token_hit,
+                });
+                if record.add(ctx.kinds[index], result, latency) {
+                    if settled {
+                        record.settled.push(ns);
+                    }
+                    if let Some(trace_id) = trace_id {
+                        if !token_hit {
+                            record.must_miss.insert(trace_id);
+                        }
+                        record.traced.push(TracedRequest {
+                            trace_id,
+                            request: index,
+                            latency_ns: ns,
+                        });
+                    }
+                }
             }
         }
     }

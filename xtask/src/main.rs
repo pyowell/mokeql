@@ -52,8 +52,9 @@
 //! checks run on demand"): the Perf workflow
 //! (`.github/workflows/perf-full.yml`) runs it for a pull request labelled
 //! `perf-full`, a manual dispatch and a release tag, never on every pull
-//! request. It runs every step of [`perf_full_steps`] (today
-//! `cargo xtask bench`, the latency harness), even after one fails, and
+//! request. It runs every step of [`perf_full_steps`] (`cargo xtask bench`,
+//! the latency harness, then `cargo xtask load-test`, spec 02's
+//! high-concurrency load test), even after one fails, and
 //! copies each step's report into `target/perf-full/`, which the workflow
 //! uploads. A new measurement joins by adding a step there, not a workflow.
 //!
@@ -108,7 +109,12 @@ tasks:
                           its stack, writes target/bench/<workload>.json
                           (.github/boat/run cargo xtask bench); after --, more
                           arguments for `latency-harness bench` (--variant, --stages)
-  perf-full               the expensive on-demand measurements (today `bench`), each
+  load-test [-- harness fleet args]
+                          spec 02's high-concurrency load test (H1 to H6; hours, not
+                          minutes): `latency-harness fleet` on the fleet workload, its
+                          report target/bench/fleet-load-test.json; after --, more
+                          arguments for `latency-harness fleet` (--rounds, --steps)
+  perf-full               the expensive on-demand measurements (`bench`, `load-test`), each
                           report copied to target/perf-full/; what the Perf workflow runs
                           for the perf-full label, a manual dispatch and a release tag
   supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
@@ -153,6 +159,7 @@ fn main() -> ExitCode {
         Some("brand-check") if rest.is_empty() => brand::run(),
         Some("bench-gate") => bench_gate(&rest),
         Some("bench") => bench(&rest),
+        Some("load-test") => load_test(&rest),
         Some("perf-full") if rest.is_empty() => perf_full(),
         Some("supergraphs") => supergraphs(&rest),
         _ => {
@@ -605,11 +612,72 @@ struct PerfStep {
 /// The measurements `cargo xtask perf-full` runs, in order. A later
 /// measurement (size and memory profiling, large load tests) joins here.
 fn perf_full_steps() -> Result<Vec<PerfStep>, String> {
-    Ok(vec![PerfStep {
-        name: "cargo xtask bench",
-        run: || bench(&[]),
-        report: bench_report(SMOKE_WORKLOAD)?,
-    }])
+    Ok(vec![
+        PerfStep {
+            name: "cargo xtask bench",
+            run: || bench(&[]),
+            report: bench_report(SMOKE_WORKLOAD)?,
+        },
+        PerfStep {
+            name: "cargo xtask load-test",
+            run: || load_test(&[]),
+            report: LOAD_TEST_REPORT.to_string(),
+        },
+    ])
+}
+
+/// The workload of `cargo xtask load-test`.
+const FLEET_WORKLOAD: &str = "crates/latency-harness/workloads/fleet.json";
+/// Where `cargo xtask load-test` writes its report; the runs it is made
+/// of go to `target/bench/fleet-load-test-logs/`.
+const LOAD_TEST_REPORT: &str = "target/bench/fleet-load-test.json";
+
+/// spec 02's high-concurrency load test (`latency-harness fleet`, H1 to
+/// H6) on one machine. Tens of thousands of connections need as many open
+/// files, so the soft limit is raised to the hard one first. Fails only when
+/// a run could not be made (infrastructure); a target that fails is in the
+/// report, not in the exit status.
+fn load_test(extra: &[String]) -> Result<(), String> {
+    let start = Instant::now();
+    let extra: Vec<&str> = match extra.split_first() {
+        None => Vec::new(),
+        Some((dashes, rest)) if dashes == "--" => rest.iter().map(String::as_str).collect(),
+        Some((other, _)) => {
+            return Err(format!("load-test: unexpected argument {other}\n{USAGE}"));
+        }
+    };
+    run(
+        "cargo",
+        &[
+            "build",
+            "--release",
+            "--locked",
+            "--bin",
+            "mokeql",
+            "--bin",
+            "latency-harness",
+        ],
+    )?;
+    let mut script = vec![
+        "-c",
+        "ulimit -n \"$(ulimit -Hn)\" && exec \"$@\"",
+        "load-test",
+        "target/release/latency-harness",
+        "fleet",
+        "--workload",
+        FLEET_WORKLOAD,
+        "--bin-dir",
+        "target/release",
+        "--out",
+        LOAD_TEST_REPORT,
+    ];
+    script.extend(extra);
+    run("bash", &script)?;
+    eprintln!(
+        "xtask: cargo xtask load-test finished in {}; the report is {LOAD_TEST_REPORT}",
+        minutes(start.elapsed().as_secs())
+    );
+    Ok(())
 }
 
 /// Runs every step of [`perf_full_steps`], even after one fails, so one
@@ -853,6 +921,14 @@ mod tests {
             .find(|step| step.name == "cargo xtask bench")
             .expect("perf-full runs `cargo xtask bench`");
         assert_eq!(bench.report, "target/bench/smoke.json");
+    }
+
+    #[test]
+    fn perf_full_runs_the_load_test_after_the_bench() {
+        let steps = perf_full_steps().unwrap();
+        let names: Vec<_> = steps.iter().map(|step| step.name).collect();
+        assert_eq!(names, ["cargo xtask bench", "cargo xtask load-test"]);
+        assert_eq!(steps[1].report, "target/bench/fleet-load-test.json");
     }
 
     #[test]

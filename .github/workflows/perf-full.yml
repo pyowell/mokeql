@@ -1,8 +1,10 @@
 # The expensive performance work, only on demand, never on every pull request
 # (docs/spec/14-benchmarking-plan.md, "Expensive checks run on demand"). Three
 # ways to ask for it, one entry point: the job runs `cargo xtask perf-full`
-# (today the full latency harness, `cargo xtask bench`) and uploads the
-# reports it gathers in target/perf-full/ as one artifact. A new measurement
+# (the full latency harness, `cargo xtask bench`, then spec 02's
+# high-concurrency load test, `cargo xtask load-test`) and uploads the reports
+# it gathers in target/perf-full/, with the load test's per-run reports, as
+# one artifact. A new measurement
 # joins as a step of `cargo xtask perf-full` (xtask/src/main.rs), not as a
 # workflow or a job here.
 #
@@ -60,8 +62,10 @@ jobs:
     # boat-large: 8 vCPU, 16 GB, Docker; the same runner as Checks, so the
     # numbers compare with the as-built notes measured on `large` sandboxes.
     runs-on: ${{ vars.BOAT_SNAPSHOT && format('boat-large/from={0}', vars.BOAT_SNAPSHOT) || 'boat-large' }}
-    # From nothing: about 4 minutes of release builds and 2 of benchmark.
-    timeout-minutes: 60
+    # From nothing: about 4 minutes of release builds, 2 of benchmark and
+    # about 4 hours of load test (5 paired rounds; its as-built note,
+    # docs/adr/0020/as-built/135-first-load-test.md, has the measured time).
+    timeout-minutes: 330
     env:
       CI: "true"
       # Recorded in the harness report (.github/boat/run sets it for a sandbox).
@@ -90,7 +94,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: perf-full-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/perf-full/
+          path: |
+            target/perf-full/
+            target/bench/fleet-load-test-logs/*.json
           if-no-files-found: error
           retention-days: 90
 

@@ -259,3 +259,4 @@ These are for Paul. Each is decided later, not here.
 
 - [As built: the open loop, generated sessions and the fleet workload in the latency harness (#134)](0020/as-built/134-harness-open-loop-and-sessions.md)
 - [As built: RS256 JWT verification with 3072-bit keys next to 2048-bit (#153)](0020/as-built/153-jwt-rs256-3072.md)
+- [As built: the high-concurrency load test and its first run on main (#135)](0020/as-built/135-first-load-test.md)
