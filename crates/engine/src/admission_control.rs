@@ -177,6 +177,40 @@ mod tests {
         assert_eq!(mcp::OVERLOADED, -32001);
     }
 
+    /// The first request of a connection past the connection bound
+    /// (`crate::serve`) gets the same `503` in its route's shape, with the
+    /// reason `connection_bound`, though permits are free; an exempt path is
+    /// served.
+    #[tokio::test]
+    async fn a_request_past_the_connection_bound_gets_the_503_of_its_route() {
+        let app = app(Admission::new(LIMITS), Arc::new(Notify::new()));
+        let refused = |method, path| {
+            let mut request = request(method, path);
+            request
+                .extensions_mut()
+                .insert(admission::ConnectionRefused);
+            request
+        };
+        for path in ["/graphql", "/mcp"] {
+            let response = app.clone().oneshot(refused("POST", path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let header = |name: &str| response.headers().get(name).map(|v| v.to_str().unwrap());
+            assert_eq!(header("retry-after"), Some("1"));
+            assert_eq!(
+                header(mokeql_brand::OVERLOAD_REASON_HEADER),
+                Some("connection_bound")
+            );
+            let body = json(response).await;
+            if path == "/mcp" {
+                assert_eq!(body["error"]["code"], mcp::OVERLOADED, "{body}");
+            } else {
+                assert_eq!(body["errors"][0]["message"], OVERLOADED_MESSAGE, "{body}");
+            }
+        }
+        let health = app.oneshot(refused("GET", "/health")).await.unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+    }
+
     #[tokio::test]
     async fn health_metrics_and_metadata_are_exempt() {
         let (app, _holder) = full_app().await;

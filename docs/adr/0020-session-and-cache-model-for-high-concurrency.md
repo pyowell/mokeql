@@ -263,3 +263,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: the load test judges flatness against its 10 % step, not the single-user pass (#168)](0020/as-built/168-flatness-against-the-light-step.md)
 - [As built: verified-token cache counters at /metrics, and the load test's measured hit ratio (#166)](0020/as-built/166-verified-token-cache-counters.md)
 - [As built: admission control, a 503 with Retry-After and a reason header (#164)](0020/as-built/164-admission-control.md)
+- [As built: a connection bound per node, 65,536 by default, and the same 503 past it (#165)](0020/as-built/165-connection-bound.md)

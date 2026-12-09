@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: adds the /mcp route; adds admission control on the request routes (ADR 0020)
+// MokeQL modified this upstream file: adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4)
 mod admission_control;
 mod cors;
 pub mod internal_flags;
@@ -6,6 +6,7 @@ mod mcp_route;
 mod middleware;
 
 mod routes;
+mod serve;
 mod state;
 mod types;
 pub use admission_control::admission_layer;
@@ -16,6 +17,11 @@ pub use middleware::{
     graphql_request_tracing_middleware, plugins_middleware,
 };
 pub use routes::{get_base_routes, get_cors_layer, get_jsonapi_route, get_metadata_routes};
+pub use serve::{
+    DEFAULT_MAX_CONNECTIONS, HTTP2_KEEP_ALIVE_INTERVAL, HTTP2_KEEP_ALIVE_TIMEOUT,
+    HTTP2_MAX_CONCURRENT_STREAMS, REFUSED_CONNECTION_TIMEOUT, node_connection_bound,
+    parse_max_connections, serve,
+};
 pub use state::{build_state, print_warnings, resolve_metadata};
 pub use types::{EngineState, RequestType, StartupError};
 

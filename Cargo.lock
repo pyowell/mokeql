@@ -2290,6 +2290,8 @@ dependencies = [
  "hasura-authn-jwt",
  "hasura-authn-noauth",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "iai-callgrind",
  "json_value_merge",
  "jsonapi 0.7.0",

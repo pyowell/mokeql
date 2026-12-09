@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020)
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020); adds hyper and hyper-util to serve connections with a connection bound per node (ADR 0020, section 4)
 [package]
 name = "engine"
 version.workspace = true
@@ -61,6 +61,9 @@ base64 = { workspace = true }
 clap = { workspace = true }
 futures-util = {workspace = true}
 http-body-util = { workspace = true }
+# The connection builder the engine serves through (ADR 0020, section 4).
+hyper = { version = "1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "http2", "server-auto", "tokio"] }
 json_value_merge = { workspace = true }
 jsonapi_library = { workspace =  true }
 mimalloc = { workspace = true }
@@ -71,7 +74,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
-tower = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true }
 
 [build-dependencies]
@@ -88,6 +91,8 @@ query-usage-analytics = { path = "../query-usage-analytics" }
 criterion = { workspace = true }
 goldenfile = { workspace = true }
 iai-callgrind = { workspace = true }
+# The HTTP/2 client of the connection bound's test.
+hyper = { version = "1", features = ["client", "http2"] }
 jsonwebtoken = { workspace = true }
 ndc-models = { workspace = true }
 opentelemetry = { workspace = true }
