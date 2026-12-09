@@ -22,7 +22,7 @@ use crate::decode::{Decoded, ToolError};
 use crate::decoded_calls::DecodedCalls;
 use crate::jsonrpc::{
     Envelope, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
-    PARSE_ERROR, PROTOCOL_VERSION, Params, ParamsRead, RpcError, SUPPORTED_VERSIONS,
+    OVERLOADED, PARSE_ERROR, PROTOCOL_VERSION, Params, ParamsRead, RpcError, SUPPORTED_VERSIONS,
     UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_valid_id, result_head,
 };
 use crate::tools::CompiledTool;
@@ -186,6 +186,16 @@ pub fn middleware_error_response(error: MiddlewareError) -> Response {
         RpcError::new(INVALID_REQUEST, error.message)
     };
     error_response(error.status, None, &rpc_error)
+}
+
+/// The `503` of admission control (ADR 0020, section 7) on `/mcp`: a JSON-RPC
+/// error with no id and the code [`OVERLOADED`], under the error's status.
+pub fn overloaded_response(error: MiddlewareError) -> Response {
+    error_response(
+        error.status,
+        None,
+        &RpcError::new(OVERLOADED, error.message),
+    )
 }
 
 /// A request that passed every check up to dispatch.

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: exposes Server-Timing to cross-origin clients
+// MokeQL modified this upstream file: exposes Server-Timing, and the Retry-After and reason header of an overload 503, to cross-origin clients
 use axum::http::header::HeaderName;
 use reqwest::Method;
 use std::time::Duration;
@@ -10,7 +10,7 @@ use tower_http::cors;
 // (https://github.com/rust-lang/rust-clippy/issues/9776). This will get fixed
 // when we upgrade Clippy.
 #[allow(clippy::declare_interior_mutable_const)]
-const TRACE_RESPONSE_HEADER_NAMES: [HeaderName; 8] = [
+const TRACE_RESPONSE_HEADER_NAMES: [HeaderName; 10] = [
     // W3C headers
     HeaderName::from_static("traceresponse"),
     HeaderName::from_static("traceparent"),
@@ -22,6 +22,9 @@ const TRACE_RESPONSE_HEADER_NAMES: [HeaderName; 8] = [
     HeaderName::from_static("x-b3-sampled"),
     // The stage durations of /graphql and JSON:API
     tracing_util::SERVER_TIMING,
+    // An overload 503 (admission control, ADR 0020): when to retry, and why
+    axum::http::header::RETRY_AFTER,
+    HeaderName::from_static(mokeql_brand::OVERLOAD_REASON_HEADER),
 ];
 
 // match origin header against a CORS pattern

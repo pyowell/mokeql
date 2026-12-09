@@ -30,6 +30,10 @@
 //!    check), and the connections closed.
 //!
 //! A `503` is **shed**, counted with its latency apart and not as an error;
+//! with it, what the engine's admission control says of it (#164): its
+//! `Retry-After`, its reason header and its server-side time from
+//! `Server-Timing`, and of an admitted request that waited for its permit,
+//! its `admission_wait`.
 //! a timeout, a reset connection, any other status, or a `200` with
 //! `errors` is an error, as in the closed loop.
 
@@ -360,6 +364,63 @@ pub enum Outcome {
     Error(String),
 }
 
+/// What a response says of the engine's admission control (ADR 0020 section
+/// 7, #164): read from every `503`, and from the `Server-Timing` of an
+/// admitted request whose first stage is `admission_wait`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdmissionSeen {
+    /// A `503` that carries `Retry-After`.
+    pub retry_after: bool,
+    /// A `503`'s reason header (`mokeql_brand::OVERLOAD_REASON_HEADER`).
+    pub reason: Option<String>,
+    /// `admission_wait` of `Server-Timing`, in ns.
+    pub wait_ns: Option<u64>,
+    /// A `503`'s `total` of `Server-Timing`: its time in the engine, in ns.
+    pub total_ns: Option<u64>,
+}
+
+/// The `admission_wait` stage of `Server-Timing`, always first when there.
+const ADMISSION_WAIT: &str = "admission_wait";
+
+impl AdmissionSeen {
+    pub fn of(status: StatusCode, headers: &HeaderMap) -> Self {
+        let timing = headers
+            .get("server-timing")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if status != StatusCode::SERVICE_UNAVAILABLE {
+            return Self {
+                wait_ns: timing
+                    .strip_prefix(ADMISSION_WAIT)
+                    .and_then(|rest| rest.strip_prefix(";dur="))
+                    .and_then(milliseconds_ns),
+                ..Self::default()
+            };
+        }
+        let metric = |name: &str| {
+            timing
+                .split(", ")
+                .find_map(|m| m.strip_prefix(name)?.strip_prefix(";dur="))
+                .and_then(milliseconds_ns)
+        };
+        Self {
+            retry_after: headers.contains_key(reqwest::header::RETRY_AFTER),
+            reason: headers
+                .get(mokeql_brand::OVERLOAD_REASON_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            wait_ns: metric(ADMISSION_WAIT),
+            total_ns: metric("total"),
+        }
+    }
+}
+
+/// A `Server-Timing` duration, milliseconds with a fraction, up to a `,`, in ns.
+fn milliseconds_ns(text: &str) -> Option<u64> {
+    let ms: f64 = text.split(',').next()?.trim().parse().ok()?;
+    (ms >= 0.0).then(|| (ms * 1e6).round() as u64)
+}
+
 /// A `503` is shed; anything else is judged as the closed loop judges it.
 pub fn outcome(kind: Kind, status: StatusCode, body: &[u8]) -> Outcome {
     if status == StatusCode::SERVICE_UNAVAILABLE {
@@ -665,7 +726,7 @@ impl Ctx {
         session: &mut Session,
         node: usize,
         request: http::Request<Full<Bytes>>,
-    ) -> (Result<(StatusCode, Bytes), String>, bool) {
+    ) -> (Result<(StatusCode, Bytes, AdmissionSeen), String>, bool) {
         let mut opened = false;
         if session.senders[node].is_none() {
             match self.connect(session.source, node).await {
@@ -685,7 +746,7 @@ impl Ctx {
         };
         match &result {
             Err(_) => session.senders[node] = None,
-            Ok((status, _)) if *status == StatusCode::OK => session.verified(node),
+            Ok((status, _, _)) if *status == StatusCode::OK => session.verified(node),
             Ok(_) => {}
         }
         (result, opened)
@@ -695,7 +756,7 @@ impl Ctx {
 async fn exchange(
     sender: &mut Sender,
     request: http::Request<Full<Bytes>>,
-) -> Result<(StatusCode, Bytes), String> {
+) -> Result<(StatusCode, Bytes, AdmissionSeen), String> {
     let response = match sender {
         Sender::H1(s) => {
             s.ready()
@@ -712,13 +773,14 @@ async fn exchange(
     }
     .map_err(|e| format!("request failed: {e}"))?;
     let status = response.status();
+    let seen = AdmissionSeen::of(status, response.headers());
     let body = response
         .into_body()
         .collect()
         .await
         .map_err(|e| format!("reading the response failed: {e}"))?
         .to_bytes();
-    Ok((status, body))
+    Ok((status, body, seen))
 }
 
 /// One session: its token and role, where it connects from, its
@@ -765,6 +827,13 @@ struct Record {
     /// The successful requests scheduled [`SETTLE`] or more into the step.
     settled: Vec<u64>,
     shed: Vec<u64>,
+    /// The `503`s' time in the engine, and that less their wait, in ns.
+    shed_server: Vec<u64>,
+    shed_answer: Vec<u64>,
+    shed_without_retry_after: u64,
+    shed_reasons: BTreeMap<String, u64>,
+    /// The `admission_wait` of admitted requests that waited, in ns.
+    waits: Vec<u64>,
     errors: u64,
     error_samples: Vec<String>,
     /// Connections opened again after one failed.
@@ -784,20 +853,33 @@ impl Record {
     fn add(
         &mut self,
         kind: Kind,
-        result: Result<(StatusCode, Bytes), String>,
+        result: Result<(StatusCode, Bytes, AdmissionSeen), String>,
         latency: Duration,
     ) -> bool {
         let ns = u64::try_from(latency.as_nanos()).unwrap_or(u64::MAX);
-        let outcome = match result {
-            Ok((status, body)) => outcome(kind, status, &body),
-            Err(error) => Outcome::Error(error),
+        let (outcome, seen) = match result {
+            Ok((status, body, seen)) => (outcome(kind, status, &body), seen),
+            Err(error) => (Outcome::Error(error), AdmissionSeen::default()),
         };
         match outcome {
             Outcome::Ok => {
                 self.ok.push(ns);
+                self.waits.extend(seen.wait_ns);
                 return true;
             }
-            Outcome::Shed => self.shed.push(ns),
+            Outcome::Shed => {
+                self.shed.push(ns);
+                self.shed_without_retry_after += u64::from(!seen.retry_after);
+                *self
+                    .shed_reasons
+                    .entry(seen.reason.unwrap_or_else(|| "none".into()))
+                    .or_default() += 1;
+                if let Some(total) = seen.total_ns {
+                    self.shed_server.push(total);
+                    self.shed_answer
+                        .push(total.saturating_sub(seen.wait_ns.unwrap_or(0)));
+                }
+            }
             Outcome::Error(error) => {
                 self.errors += 1;
                 keep_error_sample(&mut self.error_samples, error);
@@ -955,6 +1037,25 @@ pub struct StepReport {
     pub latency_us: Option<Latency>,
     /// The shed requests, from their scheduled start.
     pub shed_latency_us: Option<Latency>,
+    /// The `503`s by their reason header (`none` without one).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shed_reasons: BTreeMap<String, u64>,
+    /// The `503`s without `Retry-After` (spec 02 H4 (b)).
+    #[serde(default)]
+    pub shed_without_retry_after: u64,
+    /// The `503`s' time in the engine: their `Server-Timing` `total`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shed_server_us: Option<Latency>,
+    /// The same less each one's `admission_wait`: the time to answer once
+    /// shed (H4 (c)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shed_answer_us: Option<Latency>,
+    /// Successful requests that waited for an admission permit
+    /// (`admission_wait` in `Server-Timing`), and their waits (H4 (a)).
+    #[serde(default)]
+    pub admitted_after_wait: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_wait_us: Option<Latency>,
     /// Successful requests per second of the step.
     pub goodput_rps: f64,
     /// Connections open at the step's end.
@@ -1228,6 +1329,12 @@ pub async fn run(
                 goodput_rps: round1(record.ok.len() as f64 / seconds as f64),
                 latency_us: latency(record.ok),
                 shed_latency_us: latency(record.shed),
+                shed_reasons: record.shed_reasons,
+                shed_without_retry_after: record.shed_without_retry_after,
+                shed_server_us: latency(record.shed_server),
+                shed_answer_us: latency(record.shed_answer),
+                admitted_after_wait: record.waits.len() as u64,
+                admission_wait_us: latency(record.waits),
                 connections_open,
                 reconnects: record.reconnects,
                 rss,
@@ -1344,7 +1451,7 @@ async fn check_roles(
                 .request(r, body, ctx.shared.headers(r), &s.bearer, 0)
                 .map_err(anyhow::Error::msg)?;
             match ctx.send(&mut s, 0, http_request).await.0 {
-                Ok((status, answer)) => match outcome(ctx.kinds[r], status, &answer) {
+                Ok((status, answer, _)) => match outcome(ctx.kinds[r], status, &answer) {
                     Outcome::Ok => bodies.push(answer),
                     Outcome::Shed => check
                         .errors
@@ -1602,6 +1709,62 @@ async fn steps_of(
 mod tests {
     use super::*;
     use crate::stub::{Mode, Stub};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        pairs
+            .iter()
+            .map(|(name, value)| {
+                (
+                    HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                    HeaderValue::from_str(value).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_503_says_its_reason_retry_after_and_time_in_the_engine() {
+        let seen = AdmissionSeen::of(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &headers(&[
+                ("retry-after", "1"),
+                (mokeql_brand::OVERLOAD_REASON_HEADER, "wait_timeout"),
+                (
+                    "server-timing",
+                    "admission_wait;dur=10.012, total;dur=10.040",
+                ),
+            ]),
+        );
+        assert_eq!(
+            seen,
+            AdmissionSeen {
+                retry_after: true,
+                reason: Some("wait_timeout".into()),
+                wait_ns: Some(10_012_000),
+                total_ns: Some(10_040_000),
+            }
+        );
+        let bare = AdmissionSeen::of(StatusCode::SERVICE_UNAVAILABLE, &HeaderMap::new());
+        assert_eq!(bare, AdmissionSeen::default());
+    }
+
+    #[test]
+    fn an_admitted_request_says_how_long_it_waited() {
+        let waited = AdmissionSeen::of(
+            StatusCode::OK,
+            &headers(&[(
+                "server-timing",
+                "admission_wait;dur=0.250, parse;dur=0.010, total;dur=2.000",
+            )]),
+        );
+        assert_eq!(waited.wait_ns, Some(250_000));
+        assert!(!waited.retry_after);
+        let not = AdmissionSeen::of(
+            StatusCode::OK,
+            &headers(&[("server-timing", "parse;dur=0.010, total;dur=2.000")]),
+        );
+        assert_eq!(not, AdmissionSeen::default());
+    }
 
     #[test]
     fn a_503_is_shed_and_not_an_error() {

@@ -1,4 +1,5 @@
-// MokeQL modified this upstream file: adds the /mcp route
+// MokeQL modified this upstream file: adds the /mcp route; adds admission control on the request routes (ADR 0020)
+mod admission_control;
 mod cors;
 pub mod internal_flags;
 mod mcp_route;
@@ -7,6 +8,7 @@ mod middleware;
 mod routes;
 mod state;
 mod types;
+pub use admission_control::admission_layer;
 pub use cors::build_cors_layer;
 pub use mcp_route::get_mcp_route;
 pub use middleware::{

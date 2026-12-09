@@ -262,3 +262,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: the high-concurrency load test and its first run on main (#135)](0020/as-built/135-first-load-test.md)
 - [As built: the load test judges flatness against its 10 % step, not the single-user pass (#168)](0020/as-built/168-flatness-against-the-light-step.md)
 - [As built: verified-token cache counters at /metrics, and the load test's measured hit ratio (#166)](0020/as-built/166-verified-token-cache-counters.md)
+- [As built: admission control, a 503 with Retry-After and a reason header (#164)](0020/as-built/164-admission-control.md)

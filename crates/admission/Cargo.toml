@@ -1,0 +1,34 @@
+[package]
+name = "admission"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Admission control for the engine's request routes (ADR 0020 section 7): at most L requests in flight, a FIFO queue of at most Q, each waiting at most W, and an immediate 503 past them"
+
+[lib]
+bench = false
+
+# Instruction counts of the uncontended admit path, which every request pays,
+# for the pull-request gate (`cargo xtask bench-gate`). Every bench target
+# named `iai_*` is in the gate.
+[[bench]]
+name = "iai_admission"
+harness = false
+
+[dependencies]
+mokeql-brand = { path = "../mokeql-brand" }
+
+axum = { workspace = true }
+http = { workspace = true }
+pin-project-lite = "0.2"
+tokio = { workspace = true, features = ["sync", "time"] }
+tower = { workspace = true, features = ["util"] }
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+iai-callgrind = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true
