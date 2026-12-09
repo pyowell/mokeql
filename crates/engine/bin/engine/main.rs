@@ -1,8 +1,8 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020); serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4)
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4)
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
-    StartupError, VERSION, admission_layer, get_base_routes, get_cors_layer, get_jsonapi_route,
-    get_mcp_route, get_metadata_routes,
+    StartupError, VERSION, admission_layer_with, get_base_routes, get_cors_layer,
+    get_jsonapi_route, get_mcp_route, get_metadata_routes,
     internal_flags::{UnstableFeature, resolve_unstable_features},
 };
 use engine_types::ExposeInternalErrors;
@@ -106,6 +106,13 @@ struct ServerOptions {
         value_parser = engine::parse_max_connections
     )]
     max_connections: NonZeroUsize,
+
+    // Admission control settings (ADR 0020, section 7): L, Q and W. Their
+    // names are provisional until operator settings are named (ADR 0020,
+    // open question 5).
+    #[command(flatten)]
+    #[serde(flatten)]
+    admission: engine::AdmissionSettings,
 }
 
 /// What the command line asks for: run the engine (no subcommand), or one of
@@ -227,7 +234,7 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     // Admission control (ADR 0020, section 7): outermost on the request
     // routes, before authentication and before any body is read; inside CORS,
     // so a preflight takes no permit and a `503` carries the CORS headers.
-    app = app.layer(admission_layer());
+    app = app.layer(admission_layer_with(server.admission.limits()));
 
     // If `--enable-cors` is specified, we add a CORS layer to the app.
     if server.enable_cors {

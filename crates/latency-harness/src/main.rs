@@ -22,7 +22,7 @@ use latency_harness::otlp::{Keep, Receiver};
 use latency_harness::report::{Machine, ProfileReport, Report, RunReport, Stamp, WorkloadInfo};
 use latency_harness::stack::OTLP_RECEIVER;
 use latency_harness::workload::Workload;
-use latency_harness::{HARNESS, draw, load, now, stages};
+use latency_harness::{HARNESS, draw, load, now, overload_table, stages};
 
 #[derive(Parser)]
 #[command(version, about = "Client-side end-to-end latency harness")]
@@ -140,6 +140,25 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Compare engine builds past capacity (#173): the overload runs of
+    /// `fleet --overload-at` reports, per step and build, as a Markdown table
+    /// on stdout, with each build's wait, p99 and goodput verdicts.
+    OverloadTable {
+        /// A build's report as LABEL=PATH; repeat it, also with the same
+        /// label for one report per round.
+        #[arg(long = "report", value_name = "LABEL=PATH", required = true)]
+        reports: Vec<String>,
+        /// The build the others' goodput is compared with (default: the
+        /// first label).
+        #[arg(long)]
+        baseline: Option<String>,
+        /// W, the admission wait bound, in milliseconds.
+        #[arg(long, default_value_t = 10.0)]
+        wait_ms: f64,
+        /// Also write the table as JSON here.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -180,6 +199,20 @@ fn main() -> ExitCode {
         Commands::FleetRejudge { report: path, out } => {
             let written = out.as_deref().unwrap_or(path.as_path());
             return fleet_done(fleet::rejudge(&path, out.as_deref()), "wrote", written);
+        }
+        Commands::OverloadTable {
+            reports,
+            baseline,
+            wait_ms,
+            out,
+        } => {
+            return match overload_table(&reports, baseline.as_deref(), wait_ms, out.as_deref()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("latency-harness: {error:#}");
+                    ExitCode::from(2)
+                }
+            };
         }
         Commands::Bench {
             workload,
@@ -246,6 +279,23 @@ fn fleet_done(result: anyhow::Result<fleet::FleetReport>, verb: &str, path: &Pat
             ExitCode::from(2)
         }
     }
+}
+
+/// `overload-table`: the Markdown on stdout, the JSON at `out`.
+fn overload_table(
+    reports: &[String],
+    baseline: Option<&str>,
+    wait_ms: f64,
+    out: Option<&Path>,
+) -> anyhow::Result<()> {
+    let builds = overload_table::read(reports)?;
+    let table = overload_table::table(&builds, baseline, wait_ms)?;
+    print!("{}", overload_table::markdown(&table));
+    if let Some(out) = out {
+        std::fs::write(out, format!("{}\n", serde_json::to_string_pretty(&table)?))
+            .with_context(|| format!("could not write {}", out.display()))?;
+    }
+    Ok(())
 }
 
 /// The hit rates of every request, for each number of sendings, as JSON.

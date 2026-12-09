@@ -37,6 +37,7 @@
 pub mod connections;
 mod layer;
 pub mod metrics;
+pub mod settings;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,14 +64,10 @@ pub struct Limits {
     pub wait: Duration,
 }
 
-/// The engine's bounds, in this one place. ADR 0020 proposes them as
-/// constants until operators get settings (its open question 5); the load
-/// test tunes them (`docs/adr/0020/as-built/164-admission-control.md`).
-pub const LIMITS: Limits = Limits {
-    in_flight: 256,
-    queue: 512,
-    wait: Duration::from_millis(10),
-};
+/// The engine's bounds when no setting changes them ([`settings`]): ADR 0020
+/// section 7's proposal, L = 256, Q = 512 and W = 10 ms
+/// (`docs/adr/0020/as-built/173-admission-tuning.md`).
+pub const LIMITS: Limits = settings::DEFAULT_LIMITS;
 
 /// Why a request was shed: the value of the reason header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +167,12 @@ impl Admission {
     /// Waits in the queue until `since` + W: the permit and how long it
     /// waited, or [`Shed::WaitTimeout`] and how long it waited. The deadline
     /// counts from the request's arrival, not from this future's first poll.
+    ///
+    /// **W holds for every admitted request.** On a busy runtime a waiter
+    /// handed a permit before its deadline can be polled after it (#164
+    /// measured waits of up to 256 ms against W = 10 ms). Such a waiter is
+    /// shed with [`Shed::WaitTimeout`] like one whose timer fired, and the
+    /// permit goes back at once to the next waiter (#173).
     pub async fn wait(
         self: &Arc<Self>,
         place: Waiting,
@@ -181,14 +184,18 @@ impl Admission {
         drop(place);
         let waited = since.elapsed();
         // The semaphore is never closed, so an acquire error cannot happen;
-        // it would count as a timeout.
-        if let Ok(Ok(permit)) = permit {
-            self.metrics.admitted();
-            self.metrics.admitted_after(waited);
-            Ok((Admitted { _permit: permit }, waited))
-        } else {
-            self.metrics.shed(Shed::WaitTimeout, Some(waited));
-            Err((Shed::WaitTimeout, waited))
+        // it would count as a timeout. A permit found late is dropped here,
+        // which hands it to the next waiter.
+        match permit {
+            Ok(Ok(permit)) if waited <= self.limits.wait => {
+                self.metrics.admitted();
+                self.metrics.admitted_after(waited);
+                Ok((Admitted { _permit: permit }, waited))
+            }
+            _ => {
+                self.metrics.shed(Shed::WaitTimeout, Some(waited));
+                Err((Shed::WaitTimeout, waited))
+            }
         }
     }
 
@@ -322,6 +329,70 @@ mod tests {
         assert!((Duration::from_millis(4)..=Duration::from_millis(5)).contains(&waited));
         let m = admission.metrics();
         assert_eq!((m.admitted, m.admitted_after_wait), (2, 1));
+    }
+
+    /// Polls `future` once, as a runtime would when it is woken.
+    pub(crate) fn poll_once<F: std::future::Future>(
+        future: std::pin::Pin<&mut F>,
+    ) -> std::task::Poll<F::Output> {
+        future.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+    }
+
+    /// A waiter handed the permit within W but polled only after W (a busy
+    /// runtime) is shed, not admitted, and the permit goes to the next one.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_woken_after_w_is_shed_and_passes_the_permit_on() {
+        let admission = Admission::new(limits(1, 4, 10));
+        let held = admission.try_admit().expect("admitted");
+        let since = Instant::now();
+        let late = admission.wait(admission.enqueue().expect("a place"), since);
+        let mut late = std::pin::pin!(late);
+        // Polled once, it is first in the semaphore's queue. The permit is
+        // handed to it at 4 ms, but it is not polled again until 25 ms.
+        assert!(poll_once(late.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_millis(4)).await;
+        drop(held);
+        tokio::time::advance(Duration::from_millis(16)).await;
+        // Another request comes at 20 ms and queues behind it.
+        let next = {
+            let admission = Arc::clone(&admission);
+            tokio::spawn(async move { admission.admit().await })
+        };
+        tokio::task::yield_now().await;
+        assert_eq!(admission.waiting(), 2);
+        tokio::time::advance(Duration::from_millis(5)).await;
+        let (shed, waited) = late.await.unwrap_err();
+        assert_eq!(shed, Shed::WaitTimeout);
+        assert_eq!(waited, Duration::from_millis(25));
+        // The next waiter, whose own W has not run out, gets the permit.
+        let (_admitted, next_waited) = next
+            .await
+            .expect("joined")
+            .expect("the next waiter is admitted");
+        assert_eq!(next_waited, Some(Duration::from_millis(5)));
+        assert_eq!(admission.in_flight(), 1);
+        let m = admission.metrics();
+        assert_eq!(
+            (m.admitted, m.admitted_after_wait, m.shed_wait_timeout),
+            (2, 1, 1)
+        );
+    }
+
+    /// A waiter handed the permit within W and polled at W exactly is
+    /// admitted: the bound is inclusive.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiter_woken_at_w_is_admitted() {
+        let admission = Admission::new(limits(1, 4, 10));
+        let held = admission.try_admit().expect("admitted");
+        let since = Instant::now();
+        let waiter = admission.wait(admission.enqueue().expect("a place"), since);
+        let mut waiter = std::pin::pin!(waiter);
+        assert!(poll_once(waiter.as_mut()).is_pending());
+        tokio::time::advance(Duration::from_millis(3)).await;
+        drop(held);
+        tokio::time::advance(Duration::from_millis(7)).await;
+        let (_admitted, waited) = waiter.await.expect("admitted");
+        assert_eq!(waited, Duration::from_millis(10));
     }
 
     #[tokio::test(start_paused = true)]

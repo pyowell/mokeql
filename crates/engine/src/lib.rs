@@ -9,7 +9,7 @@ mod routes;
 mod serve;
 mod state;
 mod types;
-pub use admission_control::admission_layer;
+pub use admission_control::{AdmissionSettings, admission_layer, admission_layer_with};
 pub use cors::build_cors_layer;
 pub use mcp_route::get_mcp_route;
 pub use middleware::{
