@@ -21,17 +21,22 @@
 //! - **Bounded by bytes**: moka, with a weigher and a cap in bytes (32 MiB by
 //!   default); eviction is O(1) per operation and reads take no global lock.
 //! - **Off switch**: with the cache off nothing is digested or stored.
+//! - **Counted** (#166): hits, misses, inserts and removals by cause, in
+//!   relaxed atomics of the cache's own, with no lock on any request; the
+//!   node's totals over every cache, with the entries and weighed bytes held,
+//!   are [`stats`] ([`crate::metrics`] writes them out).
 //!
 //! The revocation lag: with the cache on, a token whose user was disabled, or
 //! whose signing key was revoked at the issuer without a key-set change MokeQL
 //! sees, is still accepted for at most the maximum lifetime or until its
 //! `exp`, whichever is earlier.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use moka::Expiry;
+use moka::notification::RemovalCause;
 use moka::sync::Cache;
 use sha2::{Digest, Sha256};
 
@@ -97,29 +102,223 @@ impl<V> Expiry<TokenDigest, Arc<Entry<V>>> for EntryExpiry {
     }
 }
 
+/// What the caches of a node counted since they were built, and what they
+/// hold now: the totals over every cache that is on (one per JWT mode), and
+/// over caches dropped since (a config loaded again).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Lookups served from a cache.
+    pub hits: u64,
+    /// Lookups that were not: no entry, or an entry verified under keys
+    /// that changed since, past its lifetime or `exp`, or before its `nbf`.
+    pub misses: u64,
+    /// Entries stored (verified tokens with a whole-number `exp`).
+    pub inserts: u64,
+    /// Entries removed, or new entries turned away, to keep the weighed size
+    /// under the byte cap (moka's `RemovalCause::Size`: its admission policy
+    /// may refuse a new entry rather than evict an old one).
+    pub evicted_size: u64,
+    /// Entries removed at the end of their lifetime (the earlier of `exp` and
+    /// the maximum lifetime).
+    pub evicted_expiry: u64,
+    /// Entries dropped because the keys changed.
+    pub evicted_key_change: u64,
+    /// Gauges, read from moka (approximate until its pending work runs): the
+    /// entries held, their weighed size, and the byte caps.
+    pub entries: u64,
+    pub weighed_bytes: u64,
+    pub max_bytes: u64,
+    /// Caches that are on.
+    pub caches: u64,
+}
+
+impl Stats {
+    const ZERO: Self = Self {
+        hits: 0,
+        misses: 0,
+        inserts: 0,
+        evicted_size: 0,
+        evicted_expiry: 0,
+        evicted_key_change: 0,
+        entries: 0,
+        weighed_bytes: 0,
+        max_bytes: 0,
+        caches: 0,
+    };
+}
+
+/// The node's totals over every verified-token cache: what `/metrics` reports.
+pub fn stats() -> Stats {
+    REGISTRY.stats()
+}
+
+/// One cache's counts. Relaxed atomics: each is a count on its own, read
+/// only for reporting, so no ordering with anything else is needed.
+#[derive(Default)]
+struct Counters {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    inserts: AtomicU64,
+    evicted_size: AtomicU64,
+    evicted_expiry: AtomicU64,
+    evicted_key_change: AtomicU64,
+}
+
+impl Counters {
+    fn count(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// moka's eviction listener: every entry it removes, with why.
+    fn removed(&self, cause: RemovalCause) {
+        match cause {
+            RemovalCause::Size => Self::count(&self.evicted_size),
+            RemovalCause::Expired => Self::count(&self.evicted_expiry),
+            RemovalCause::Explicit => Self::count(&self.evicted_key_change),
+            // The same token inserted again (two misses of it at once): the
+            // entry stays.
+            RemovalCause::Replaced => {}
+        }
+    }
+
+    fn add_to(&self, stats: &mut Stats) {
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        stats.hits += read(&self.hits);
+        stats.misses += read(&self.misses);
+        stats.inserts += read(&self.inserts);
+        stats.evicted_size += read(&self.evicted_size);
+        stats.evicted_expiry += read(&self.evicted_expiry);
+        stats.evicted_key_change += read(&self.evicted_key_change);
+    }
+}
+
+type Entries<V> = Cache<TokenDigest, Arc<Entry<V>>, foldhash::fast::RandomState>;
+
+/// A cache's entries and cap: what its gauges are read from.
+struct Held<V> {
+    entries: Entries<V>,
+    max_bytes: u64,
+}
+
+/// [`Held`] whatever its `V`, for the registry.
+trait Gauges: Send + Sync {
+    fn add_to(&self, stats: &mut Stats);
+}
+
+impl<V: Send + Sync + 'static> Gauges for Held<V> {
+    fn add_to(&self, stats: &mut Stats) {
+        stats.entries += self.entries.entry_count();
+        stats.weighed_bytes += self.entries.weighted_size();
+        stats.max_bytes += self.max_bytes;
+        stats.caches += 1;
+    }
+}
+
+/// Every cache that is on, for the node's totals. Locked only when a cache
+/// is built and when the totals are read, never by a request.
+struct Registry {
+    inner: Mutex<RegistryInner>,
+}
+
+struct RegistryInner {
+    /// The counters of each cache, and its entries while it lives.
+    live: Vec<(Arc<Counters>, Weak<dyn Gauges>)>,
+    /// What the caches dropped since counted, so the totals never go back.
+    retired: Stats,
+}
+
+impl RegistryInner {
+    fn prune(&mut self) {
+        let Self { live, retired } = self;
+        live.retain(|(counters, held)| {
+            let alive = held.strong_count() > 0;
+            if !alive {
+                counters.add_to(retired);
+            }
+            alive
+        });
+    }
+}
+
+static REGISTRY: Registry = Registry::new();
+
+impl Registry {
+    const fn new() -> Self {
+        Self {
+            inner: Mutex::new(RegistryInner {
+                live: Vec::new(),
+                retired: Stats::ZERO,
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RegistryInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn register(&self, counters: Arc<Counters>, held: Weak<dyn Gauges>) {
+        let mut inner = self.lock();
+        inner.prune();
+        inner.live.push((counters, held));
+    }
+
+    fn stats(&self) -> Stats {
+        let mut inner = self.lock();
+        inner.prune();
+        let mut stats = inner.retired;
+        for (counters, held) in &inner.live {
+            counters.add_to(&mut stats);
+            if let Some(held) = held.upgrade() {
+                held.add_to(&mut stats);
+            }
+        }
+        stats
+    }
+}
+
+/// A cache that is on.
+struct On<V> {
+    held: Arc<Held<V>>,
+    counters: Arc<Counters>,
+}
+
 /// A node-local cache of verified tokens. `V` is what a verification
 /// produced (the claims the identity is built from).
 pub struct VerifiedTokenCache<V> {
     /// `None` when the cache is off.
-    entries: Option<Cache<TokenDigest, Arc<Entry<V>>, foldhash::fast::RandomState>>,
+    on: Option<On<V>>,
     max_lifetime_seconds: u64,
     generation: AtomicU64,
 }
 
 impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
     pub fn new(settings: Settings) -> Self {
-        let entries = (settings.enabled
-            && settings.max_lifetime_seconds > 0
-            && settings.max_bytes > 0)
+        Self::new_in(settings, &REGISTRY)
+    }
+
+    /// A cache counted in `registry`'s totals.
+    fn new_in(settings: Settings, registry: &Registry) -> Self {
+        let on = (settings.enabled && settings.max_lifetime_seconds > 0 && settings.max_bytes > 0)
             .then(|| {
-                Cache::builder()
+                let counters = Arc::new(Counters::default());
+                let listener = counters.clone();
+                let entries = Cache::builder()
                     .max_capacity(settings.max_bytes)
                     .weigher(|_key: &TokenDigest, entry: &Arc<Entry<V>>| entry.weight)
                     .expire_after(EntryExpiry)
-                    .build_with_hasher(foldhash::fast::RandomState::default())
+                    .eviction_listener(move |_key, _entry, cause| listener.removed(cause))
+                    .build_with_hasher(foldhash::fast::RandomState::default());
+                let held = Arc::new(Held {
+                    entries,
+                    max_bytes: settings.max_bytes,
+                });
+                let gauges: Weak<Held<V>> = Arc::downgrade(&held);
+                let gauges: Weak<dyn Gauges> = gauges;
+                registry.register(counters.clone(), gauges);
+                On { held, counters }
             });
         Self {
-            entries,
+            on,
             max_lifetime_seconds: settings.max_lifetime_seconds,
             generation: AtomicU64::new(0),
         }
@@ -127,14 +326,14 @@ impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
 
     #[cfg(test)]
     fn is_enabled(&self) -> bool {
-        self.entries.is_some()
+        self.on.is_some()
     }
 
     /// The key for `token`, or `None` when the cache is off. `context` is
     /// hashed in front of the token: whatever else changes what a
     /// verification of the same token accepts.
     pub fn key(&self, token: &str, context: u8) -> Option<TokenDigest> {
-        self.entries.as_ref()?;
+        self.on.as_ref()?;
         let mut hasher = Sha256::new();
         hasher.update([context]);
         hasher.update(token.as_bytes());
@@ -143,12 +342,23 @@ impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
 
     /// The verified value of a token, if it is cached, was verified under the
     /// current keys, and is still within its lifetime, `exp` and `nbf` at
-    /// `now` (seconds since the epoch).
+    /// `now` (seconds since the epoch). Counts a hit or a miss when the cache
+    /// is on.
     pub fn get(&self, key: Option<&TokenDigest>, now: u64) -> Option<V> {
-        let entry = self.entries.as_ref()?.get(key?)?;
-        let current = entry.generation == self.generation.load(Ordering::Acquire);
-        let started = entry.nbf.is_none_or(|nbf| nbf <= now);
-        (current && started && now < entry.until).then(|| entry.value.clone())
+        let on = self.on.as_ref()?;
+        let value = key
+            .and_then(|key| on.held.entries.get(key))
+            .and_then(|entry| {
+                let current = entry.generation == self.generation.load(Ordering::Acquire);
+                let started = entry.nbf.is_none_or(|nbf| nbf <= now);
+                (current && started && now < entry.until).then(|| entry.value.clone())
+            });
+        Counters::count(if value.is_some() {
+            &on.counters.hits
+        } else {
+            &on.counters.misses
+        });
+        value
     }
 
     /// The key generation now. Read it before taking the keys a verification
@@ -171,7 +381,7 @@ impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
         token_len: usize,
         value: V,
     ) -> V {
-        let (Some(entries), Some(key)) = (self.entries.as_ref(), key) else {
+        let (Some(on), Some(key)) = (self.on.as_ref(), key) else {
             return value;
         };
         if generation != self.generation() {
@@ -203,7 +413,8 @@ impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
                 .saturating_add(token_len.saturating_mul(BYTES_PER_TOKEN_BYTE)),
             time_to_live: Duration::from_secs(until - now),
         };
-        entries.insert(key, Arc::new(entry));
+        on.held.entries.insert(key, Arc::new(entry));
+        Counters::count(&on.counters.inserts);
         value
     }
 
@@ -212,8 +423,8 @@ impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
     /// Returns the new key generation.
     pub fn invalidate_all(&self) -> u64 {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Some(entries) = &self.entries {
-            entries.invalidate_all();
+        if let Some(on) = &self.on {
+            on.held.entries.invalidate_all();
         }
         generation
     }
@@ -221,10 +432,23 @@ impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
     /// The weighed size of the entries, after moka's pending work.
     #[cfg(test)]
     fn weighted_size(&self) -> u64 {
-        self.entries.as_ref().map_or(0, |entries| {
-            entries.run_pending_tasks();
-            entries.weighted_size()
+        self.on.as_ref().map_or(0, |on| {
+            on.held.entries.run_pending_tasks();
+            on.held.entries.weighted_size()
         })
+    }
+
+    /// This cache's own counts and gauges, after moka's pending work (so
+    /// removals have been counted).
+    #[cfg(test)]
+    fn stats(&self) -> Stats {
+        let mut stats = Stats::ZERO;
+        if let Some(on) = &self.on {
+            on.held.entries.run_pending_tasks();
+            on.counters.add_to(&mut stats);
+            on.held.add_to(&mut stats);
+        }
+        stats
     }
 }
 
@@ -388,6 +612,151 @@ mod tests {
             u64::try_from(kept).unwrap() <= fits,
             "{kept} entries kept, {fits} fit"
         );
+    }
+
+    #[test]
+    fn hits_misses_and_inserts_are_counted() {
+        let cache = cache();
+        assert_eq!(hit(&cache, "token-a", NOW), None);
+        put(&cache, "token-a", &json!({ "exp": NOW + 10 }));
+        assert!(hit(&cache, "token-a", NOW).is_some());
+        assert!(hit(&cache, "token-a", NOW + 9).is_some());
+        // Past `exp`, before `nbf` or under replaced keys: a miss each.
+        assert_eq!(hit(&cache, "token-a", NOW + 10), None);
+        put(&cache, "token-b", &json!({ "exp": NOW + 10, "nbf": NOW }));
+        assert_eq!(hit(&cache, "token-b", NOW - 1), None);
+        let stats = cache.stats();
+        assert_eq!(
+            (stats.hits, stats.misses, stats.inserts, stats.entries),
+            (2, 3, 2, 2),
+            "{stats:?}"
+        );
+        assert_eq!(stats.max_bytes, DEFAULT_MAX_BYTES);
+        let per_entry =
+            |token: &str| u64::from(ENTRY_OVERHEAD_BYTES) + 4 * u64::try_from(token.len()).unwrap();
+        assert_eq!(
+            stats.weighed_bytes,
+            per_entry("token-a") + per_entry("token-b")
+        );
+    }
+
+    #[test]
+    fn only_what_is_stored_counts_as_an_insert() {
+        let cache = cache();
+        put(&cache, "token-a", &json!({ "sub": "1" }));
+        put(
+            &cache,
+            "token-b",
+            &json!({ "exp": NOW + 10, "nbf": NOW + 1 }),
+        );
+        put(&cache, "token-c", &json!({ "exp": NOW }));
+        assert_eq!(cache.stats().inserts, 0);
+        // The same token stored again replaces its entry: two inserts, one
+        // entry, nothing evicted.
+        put(&cache, "token-d", &json!({ "exp": NOW + 10 }));
+        put(&cache, "token-d", &json!({ "exp": NOW + 10 }));
+        let stats = cache.stats();
+        assert_eq!((stats.inserts, stats.entries), (2, 1), "{stats:?}");
+        assert_eq!(
+            stats.evicted_size + stats.evicted_expiry + stats.evicted_key_change,
+            0
+        );
+    }
+
+    #[test]
+    fn evictions_by_size_are_counted() {
+        let cap = 64 * 1024;
+        let cache = VerifiedTokenCache::new(Settings {
+            max_bytes: cap,
+            ..Settings::default()
+        });
+        let claims = json!({ "exp": NOW + 10 });
+        let sent = 10 * cap / (u64::from(ENTRY_OVERHEAD_BYTES) + 4 * 800);
+        for i in 0..sent {
+            put(&cache, &format!("{i:0>800}"), &claims);
+        }
+        let stats = cache.stats();
+        assert_eq!(stats.inserts, sent);
+        assert!(stats.evicted_size > 0, "{stats:?}");
+        // Every entry stored is held or was evicted (or turned away) by size.
+        assert_eq!(stats.entries + stats.evicted_size, sent, "{stats:?}");
+        assert!(stats.weighed_bytes <= cap, "{stats:?}");
+        assert_eq!(stats.evicted_expiry + stats.evicted_key_change, 0);
+    }
+
+    #[test]
+    fn evictions_by_expiry_are_counted() {
+        let cache = cache();
+        // One second to live: moka removes it on the first tick of its timer
+        // after that (its timer's finest step is about a second).
+        let now = jsonwebtoken::get_current_timestamp();
+        let key = cache.key("token-a", 0);
+        cache.remember(
+            key,
+            cache.generation(),
+            &json!({ "exp": now + 1 }),
+            now,
+            7,
+            "a".to_string(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut stats = cache.stats();
+        while stats.evicted_expiry == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            stats = cache.stats();
+        }
+        assert_eq!((stats.evicted_expiry, stats.entries), (1, 0), "{stats:?}");
+        assert_eq!(stats.evicted_size + stats.evicted_key_change, 0);
+    }
+
+    #[test]
+    fn entries_dropped_by_a_key_change_are_counted() {
+        let cache = cache();
+        put(&cache, "token-a", &json!({ "exp": NOW + 10 }));
+        put(&cache, "token-b", &json!({ "exp": NOW + 10 }));
+        cache.invalidate_all();
+        let stats = cache.stats();
+        assert_eq!(
+            (stats.evicted_key_change, stats.entries),
+            (2, 0),
+            "{stats:?}"
+        );
+        assert_eq!(stats.evicted_size + stats.evicted_expiry, 0);
+    }
+
+    #[test]
+    fn the_totals_add_every_cache_and_keep_what_a_dropped_one_counted() {
+        let registry = Registry::new();
+        let a = VerifiedTokenCache::<String>::new_in(Settings::default(), &registry);
+        let b = VerifiedTokenCache::<String>::new_in(Settings::default(), &registry);
+        let off = VerifiedTokenCache::<String>::new_in(
+            Settings {
+                enabled: false,
+                ..Settings::default()
+            },
+            &registry,
+        );
+        put(&a, "token-a", &json!({ "exp": NOW + 10 }));
+        assert!(hit(&a, "token-a", NOW).is_some());
+        assert_eq!(hit(&b, "token-b", NOW), None);
+        assert_eq!(hit(&off, "token-c", NOW), None);
+        let both = registry.stats();
+        assert_eq!(
+            (both.hits, both.misses, both.inserts, both.caches),
+            (1, 1, 1, 2),
+            "{both:?}"
+        );
+        assert_eq!(both.max_bytes, 2 * DEFAULT_MAX_BYTES);
+        drop(a);
+        let after = registry.stats();
+        assert_eq!(
+            (after.hits, after.misses, after.inserts, after.caches),
+            (1, 1, 1, 1),
+            "{after:?}"
+        );
+        assert_eq!(after.max_bytes, DEFAULT_MAX_BYTES);
+        assert!(hit(&b, "token-b", NOW).is_none());
+        assert_eq!(registry.stats().misses, 2);
     }
 
     #[test]

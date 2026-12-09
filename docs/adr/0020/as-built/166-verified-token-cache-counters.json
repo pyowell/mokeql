@@ -1,0 +1,2727 @@
+{
+  "harness": "latency-harness 3.0.0",
+  "workload": {
+    "name": "fleet",
+    "file": "crates/latency-harness/workloads/fleet.json",
+    "endpoint": "/graphql",
+    "requests": [
+      {
+        "name": "album_by_id",
+        "query": "query AlbumById($albumId: Int!) { AlbumByID(AlbumId: $albumId) { AlbumId Title } }",
+        "variables": null,
+        "operation_name": "AlbumById",
+        "headers": {},
+        "draw": {
+          "albumId": {
+            "values": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10
+            ],
+            "fresh": {
+              "one_in": 10,
+              "from": 100000
+            }
+          }
+        }
+      },
+      {
+        "name": "tracks_50",
+        "query": "query Tracks50($offset: Int!) { Track(limit: 50, offset: $offset, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId GenreId } }",
+        "variables": null,
+        "operation_name": "Tracks50",
+        "headers": {},
+        "draw": {
+          "offset": {
+            "values": [
+              0,
+              50,
+              100
+            ],
+            "fresh": {
+              "one_in": 10,
+              "from": 100000
+            }
+          }
+        }
+      },
+      {
+        "name": "albums_artist_50",
+        "query": "query AlbumsArtist50($offset: Int!) { Album(limit: 50, offset: $offset, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }",
+        "variables": null,
+        "operation_name": "AlbumsArtist50",
+        "headers": {},
+        "draw": {
+          "offset": {
+            "values": [
+              0,
+              50,
+              100
+            ],
+            "fresh": {
+              "one_in": 10,
+              "from": 100000
+            }
+          }
+        }
+      },
+      {
+        "name": "artists_albums_tracks",
+        "query": "query ArtistsAlbumsTracks($offset: Int!) { Artist(limit: 10, offset: $offset, order_by: {ArtistId: Asc}) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }",
+        "variables": null,
+        "operation_name": "ArtistsAlbumsTracks",
+        "headers": {},
+        "draw": {
+          "offset": {
+            "values": [
+              0,
+              10,
+              20
+            ],
+            "fresh": {
+              "one_in": 10,
+              "from": 100000
+            }
+          }
+        }
+      },
+      {
+        "name": "tracks_by_album",
+        "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+        "variables": null,
+        "operation_name": "TracksByAlbum",
+        "headers": {},
+        "draw": {
+          "albumId": {
+            "values": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10
+            ],
+            "fresh": {
+              "one_in": 10,
+              "from": 100000
+            }
+          }
+        }
+      }
+    ],
+    "warmup": {
+      "seconds": 5
+    },
+    "measure": {
+      "seconds": 20
+    },
+    "seed": 134,
+    "users": [
+      {
+        "name": "single-user",
+        "role": "artist",
+        "session_variables": {
+          "x-mokeql-artist-id": 1
+        }
+      }
+    ]
+  },
+  "stamp": {
+    "engine_commit": "a6650db6c31b0bcaf2060644cf015b08810c63ba",
+    "engine_dirty": true,
+    "upstream_commit": "4e6f996bbe45c0f7e7497c7b13bbe022c456f1d5",
+    "upstream_origin_rev_id": "cc07047a7edb961dd9d9f2804a91cb4ba9e7b770"
+  },
+  "machine": {
+    "sandbox_type": "large",
+    "cpus": 8,
+    "os": "linux",
+    "arch": "x86_64"
+  },
+  "memory_total_bytes": 16767762432,
+  "started_at": "2026-12-09T14:39:41Z",
+  "finished_at": "2026-12-09T15:15:10Z",
+  "elapsed_s": 2129.3,
+  "layout": {
+    "nodes": [
+      "0",
+      "1"
+    ],
+    "backend": "2-5",
+    "harness": "6-7"
+  },
+  "connector": "ndc-postgres (docker-compose.yaml service postgres_connector_ndc_v01), its pool at the configuration's default of 50 connections",
+  "database": "Postgres 16 with PostGIS (service postgres), max_connections 1000, fsync off",
+  "settings": {
+    "rounds": 1,
+    "sessions": 50000,
+    "steps": [
+      10,
+      30,
+      50,
+      60
+    ],
+    "step_seconds": 20,
+    "single_sessions": 200,
+    "single_rate": 40.0,
+    "single_seconds": 45,
+    "h6_sessions": 72090,
+    "stages_one_in": 20,
+    "single_stages_one_in": 5,
+    "connection_bound": 65536,
+    "flat_pct": 105.0
+  },
+  "calibration": {
+    "concurrency": 64,
+    "throughput_rps": 3160.6,
+    "p50_us": 20126.2,
+    "p99_us": 27014.1,
+    "errors": 0,
+    "stated_rps": 3160.0
+  },
+  "runs": [
+    {
+      "kind": "one_node",
+      "round": 1,
+      "http": "http1",
+      "nodes": 1,
+      "sessions": 50000,
+      "stated_rps": 3160.0,
+      "single_user": {
+        "percent": 100,
+        "offered_rps": 40.0,
+        "goodput_rps": 38.0,
+        "requests": 1712,
+        "errors": 0,
+        "shed": 0,
+        "reconnects": 0,
+        "connections_open": 200,
+        "p50_us": 5526.7,
+        "p99_us": 10973.9,
+        "settled_p99_us": 10973.9,
+        "rss_bytes": null,
+        "connector_p50_us": 3290.9,
+        "connector_p99_us": 9553.3,
+        "engine_overhead_p99_us": 3909.3,
+        "auth_p50_us": 44.1,
+        "auth_p99_us": 135.2,
+        "jwt_claims_p50_us": 15.5,
+        "jwt_claims_p99_us": 92.9,
+        "jwt_claims_must_miss_p50_us": 74.4,
+        "jwt_claims_may_hit_p50_us": 15.1,
+        "tier1_hit_pct": 79.6,
+        "ideal_tier1_hit_pct": 82.0,
+        "ideal_verified_token_hit_pct": 89.3,
+        "traces": 343,
+        "token_cache": {
+          "hits": 1517,
+          "misses": 195,
+          "hit_pct": 88.6,
+          "inserts": 195,
+          "evicted_size": 0,
+          "evicted_expiry": 191,
+          "evicted_key_change": 0,
+          "entries": 185,
+          "weighed_bytes": 268068,
+          "max_bytes": 33554432
+        }
+      },
+      "single_user_retried": false,
+      "connected": 50000,
+      "connect_errors": 0,
+      "connect_shed": 0,
+      "connect_s": 76.5,
+      "memory": {
+        "pid": 38133,
+        "http": "http1",
+        "sessions": 50000,
+        "idle_seconds": 5,
+        "zero_connections": {
+          "at_s": 6.201,
+          "rss_bytes": 81727488,
+          "tcp": {
+            "inuse": 83,
+            "orphan": 0,
+            "tw": 449,
+            "alloc": 397,
+            "mem_bytes": 0
+          }
+        },
+        "idle_sessions": {
+          "at_s": 87.656,
+          "rss_bytes": 1588826112,
+          "tcp": {
+            "inuse": 50086,
+            "orphan": 0,
+            "tw": 0,
+            "alloc": 100400,
+            "mem_bytes": 2826240
+          }
+        },
+        "per_session_bytes": 30142.0,
+        "budget_bytes": 16384,
+        "within_budget": false,
+        "idle_after_steps": {
+          "at_s": 173.354,
+          "rss_bytes": 1613418496,
+          "tcp": {
+            "inuse": 50098,
+            "orphan": 0,
+            "tw": 58,
+            "alloc": 100456,
+            "mem_bytes": 0
+          }
+        },
+        "per_session_after_bytes": 30633.8,
+        "growth_pct": 1.6
+      },
+      "role_check_failures": 0,
+      "steps": [
+        {
+          "percent": 10,
+          "offered_rps": 316.0,
+          "goodput_rps": 310.9,
+          "requests": 6218,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 50000,
+          "p50_us": 4483.1,
+          "p99_us": 7711.0,
+          "settled_p99_us": 7808.7,
+          "rss_bytes": 1589596160,
+          "connector_p50_us": 2494.7,
+          "connector_p99_us": 5589.7,
+          "engine_overhead_p99_us": 3442.1,
+          "auth_p50_us": 62.7,
+          "auth_p99_us": 119.1,
+          "jwt_claims_p50_us": 44.8,
+          "jwt_claims_p99_us": 101.1,
+          "jwt_claims_must_miss_p50_us": 46.3,
+          "jwt_claims_may_hit_p50_us": 10.7,
+          "tier1_hit_pct": 91.1,
+          "ideal_tier1_hit_pct": 90.8,
+          "ideal_verified_token_hit_pct": 13.5,
+          "traces": 292,
+          "token_cache": {
+            "hits": 822,
+            "misses": 5410,
+            "hit_pct": 13.2,
+            "inserts": 5410,
+            "evicted_size": 0,
+            "evicted_expiry": 6562,
+            "evicted_key_change": 0,
+            "entries": 7068,
+            "weighed_bytes": 10327580,
+            "max_bytes": 33554432
+          }
+        },
+        {
+          "percent": 30,
+          "offered_rps": 948.0,
+          "goodput_rps": 942.6,
+          "requests": 18852,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 50000,
+          "p50_us": 4085.9,
+          "p99_us": 8481.0,
+          "settled_p99_us": 8704.6,
+          "rss_bytes": 1595224064,
+          "connector_p50_us": 2409.8,
+          "connector_p99_us": 6612.0,
+          "engine_overhead_p99_us": 3635.2,
+          "auth_p50_us": 39.2,
+          "auth_p99_us": 88.6,
+          "jwt_claims_p50_us": 27.5,
+          "jwt_claims_p99_us": 76.5,
+          "jwt_claims_must_miss_p50_us": 29.7,
+          "jwt_claims_may_hit_p50_us": 7.2,
+          "tier1_hit_pct": 89.5,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 24.6,
+          "traces": 979,
+          "token_cache": {
+            "hits": 4601,
+            "misses": 14246,
+            "hit_pct": 24.4,
+            "inserts": 14246,
+            "evicted_size": 0,
+            "evicted_expiry": 4178,
+            "evicted_key_change": 0,
+            "entries": 17049,
+            "weighed_bytes": 24903024,
+            "max_bytes": 33554432
+          }
+        },
+        {
+          "percent": 50,
+          "offered_rps": 1580.0,
+          "goodput_rps": 1571.9,
+          "requests": 31438,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 50000,
+          "p50_us": 3638.1,
+          "p99_us": 8827.0,
+          "settled_p99_us": 9543.0,
+          "rss_bytes": 1609621504,
+          "connector_p50_us": 1962.5,
+          "connector_p99_us": 5516.7,
+          "engine_overhead_p99_us": 4485.1,
+          "auth_p50_us": 31.2,
+          "auth_p99_us": 88.1,
+          "jwt_claims_p50_us": 21.9,
+          "jwt_claims_p99_us": 76.9,
+          "jwt_claims_must_miss_p50_us": 25.5,
+          "jwt_claims_may_hit_p50_us": 6.4,
+          "tier1_hit_pct": 90.3,
+          "ideal_tier1_hit_pct": 89.8,
+          "ideal_verified_token_hit_pct": 44.5,
+          "traces": 1511,
+          "token_cache": {
+            "hits": 13330,
+            "misses": 18106,
+            "hit_pct": 42.4,
+            "inserts": 18106,
+            "evicted_size": 2638,
+            "evicted_expiry": 9735,
+            "evicted_key_change": 0,
+            "entries": 22472,
+            "weighed_bytes": 32810528,
+            "max_bytes": 33554432
+          }
+        },
+        {
+          "percent": 60,
+          "offered_rps": 1896.0,
+          "goodput_rps": 1885.6,
+          "requests": 37712,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 50000,
+          "p50_us": 3906.7,
+          "p99_us": 19254.1,
+          "settled_p99_us": 21989.3,
+          "rss_bytes": 1611382784,
+          "connector_p50_us": 2216.8,
+          "connector_p99_us": 10714.5,
+          "engine_overhead_p99_us": 9726.1,
+          "auth_p50_us": 30.4,
+          "auth_p99_us": 131.0,
+          "jwt_claims_p50_us": 21.4,
+          "jwt_claims_p99_us": 121.3,
+          "jwt_claims_must_miss_p50_us": 24.6,
+          "jwt_claims_may_hit_p50_us": 6.4,
+          "tier1_hit_pct": 90.0,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 51.6,
+          "traces": 1929,
+          "token_cache": {
+            "hits": 16642,
+            "misses": 21034,
+            "hit_pct": 44.2,
+            "inserts": 21034,
+            "evicted_size": 7509,
+            "evicted_expiry": 12435,
+            "evicted_key_change": 0,
+            "entries": 22975,
+            "weighed_bytes": 33553160,
+            "max_bytes": 33554432
+          }
+        }
+      ],
+      "files": [
+        "one_node-r1-single.json",
+        "one_node-r1-loaded.json"
+      ]
+    },
+    {
+      "kind": "one_node_http2",
+      "round": 1,
+      "http": "http2",
+      "nodes": 1,
+      "sessions": 50000,
+      "stated_rps": 3160.0,
+      "single_user": {
+        "percent": 100,
+        "offered_rps": 40.0,
+        "goodput_rps": 38.0,
+        "requests": 1712,
+        "errors": 0,
+        "shed": 0,
+        "reconnects": 0,
+        "connections_open": 200,
+        "p50_us": 5337.6,
+        "p99_us": 8097.1,
+        "settled_p99_us": 8097.1,
+        "rss_bytes": null,
+        "connector_p50_us": 2956.9,
+        "connector_p99_us": 5147.5,
+        "engine_overhead_p99_us": 3956.0,
+        "auth_p50_us": 42.4,
+        "auth_p99_us": 132.0,
+        "jwt_claims_p50_us": 15.7,
+        "jwt_claims_p99_us": 97.6,
+        "jwt_claims_must_miss_p50_us": 74.1,
+        "jwt_claims_may_hit_p50_us": 15.3,
+        "tier1_hit_pct": 79.6,
+        "ideal_tier1_hit_pct": 81.8,
+        "ideal_verified_token_hit_pct": 89.2,
+        "traces": 343,
+        "token_cache": {
+          "hits": 1509,
+          "misses": 203,
+          "hit_pct": 88.1,
+          "inserts": 203,
+          "evicted_size": 0,
+          "evicted_expiry": 188,
+          "evicted_key_change": 0,
+          "entries": 185,
+          "weighed_bytes": 268068,
+          "max_bytes": 33554432
+        }
+      },
+      "single_user_retried": false,
+      "connected": 50000,
+      "connect_errors": 0,
+      "connect_shed": 0,
+      "connect_s": 79.9,
+      "memory": {
+        "pid": 41510,
+        "http": "http2",
+        "sessions": 50000,
+        "idle_seconds": 5,
+        "zero_connections": {
+          "at_s": 6.213,
+          "rss_bytes": 80887808,
+          "tcp": {
+            "inuse": 83,
+            "orphan": 0,
+            "tw": 50318,
+            "alloc": 397,
+            "mem_bytes": 593920
+          }
+        },
+        "idle_sessions": {
+          "at_s": 91.072,
+          "rss_bytes": 2077954048,
+          "tcp": {
+            "inuse": 50083,
+            "orphan": 0,
+            "tw": 0,
+            "alloc": 100397,
+            "mem_bytes": 1597440
+          }
+        },
+        "per_session_bytes": 39941.3,
+        "budget_bytes": 32768,
+        "within_budget": false,
+        "idle_after_steps": {
+          "at_s": 237.648,
+          "rss_bytes": 2504077312,
+          "tcp": {
+            "inuse": 29941,
+            "orphan": 0,
+            "tw": 25309,
+            "alloc": 60000,
+            "mem_bytes": 0
+          }
+        },
+        "per_session_after_bytes": 48463.8,
+        "growth_pct": 21.3
+      },
+      "role_check_failures": 0,
+      "steps": [
+        {
+          "percent": 50,
+          "offered_rps": 1580.0,
+          "goodput_rps": 1570.7,
+          "requests": 31413,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 50000,
+          "p50_us": 3971.4,
+          "p99_us": 14386.3,
+          "settled_p99_us": 14948.6,
+          "rss_bytes": 2170015744,
+          "connector_p50_us": 2109.0,
+          "connector_p99_us": 7992.8,
+          "engine_overhead_p99_us": 5368.4,
+          "auth_p50_us": 33.9,
+          "auth_p99_us": 96.1,
+          "jwt_claims_p50_us": 24.0,
+          "jwt_claims_p99_us": 80.5,
+          "jwt_claims_must_miss_p50_us": 26.0,
+          "jwt_claims_may_hit_p50_us": 6.8,
+          "tier1_hit_pct": 91.4,
+          "ideal_tier1_hit_pct": 90.1,
+          "ideal_verified_token_hit_pct": 31.1,
+          "traces": 1587,
+          "token_cache": {
+            "hits": 9677,
+            "misses": 21771,
+            "hit_pct": 30.8,
+            "inserts": 21771,
+            "evicted_size": 73,
+            "evicted_expiry": 8562,
+            "evicted_key_change": 0,
+            "entries": 22896,
+            "weighed_bytes": 33444268,
+            "max_bytes": 33554432
+          }
+        },
+        {
+          "percent": 100,
+          "offered_rps": 3160.0,
+          "goodput_rps": 99.1,
+          "requests": 1982,
+          "errors": 61020,
+          "error_samples": [
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Artist\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"AlbumByID\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 6956,
+          "connections_open": 50000,
+          "p50_us": 17084388.0,
+          "p99_us": 110458264.3,
+          "settled_p99_us": 113836456.4,
+          "rss_bytes": 2534649856,
+          "connector_p50_us": 4952058.6,
+          "connector_p99_us": 76628698.0,
+          "engine_overhead_p99_us": 110796733.0,
+          "auth_p50_us": 28.3,
+          "auth_p99_us": 390.1,
+          "jwt_claims_p50_us": 10.4,
+          "jwt_claims_p99_us": 378.7,
+          "jwt_claims_must_miss_p50_us": 29.5,
+          "jwt_claims_may_hit_p50_us": 7.4,
+          "tier1_hit_pct": 93.5,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 40.6,
+          "traces": 92,
+          "token_cache": {
+            "hits": 4335,
+            "misses": 6677,
+            "hit_pct": 39.4,
+            "inserts": 6677,
+            "evicted_size": 2475,
+            "evicted_expiry": 13167,
+            "evicted_key_change": 0,
+            "entries": 13787,
+            "weighed_bytes": 20135176,
+            "max_bytes": 33554432
+          }
+        }
+      ],
+      "files": [
+        "one_node_http2-r1-single.json",
+        "one_node_http2-r1-loaded.json"
+      ]
+    },
+    {
+      "kind": "two_nodes",
+      "round": 1,
+      "http": "http1",
+      "nodes": 2,
+      "sessions": 50000,
+      "stated_rps": 6320.0,
+      "single_user": {
+        "percent": 100,
+        "offered_rps": 40.0,
+        "goodput_rps": 41.2,
+        "requests": 1856,
+        "errors": 0,
+        "shed": 0,
+        "reconnects": 0,
+        "connections_open": 400,
+        "p50_us": 5185.0,
+        "p99_us": 7842.5,
+        "settled_p99_us": 7861.7,
+        "rss_bytes": null,
+        "connector_p50_us": 3031.4,
+        "connector_p99_us": 5346.3,
+        "engine_overhead_p99_us": 3172.9,
+        "auth_p50_us": 44.0,
+        "auth_p99_us": 133.3,
+        "jwt_claims_p50_us": 16.3,
+        "jwt_claims_p99_us": 101.9,
+        "jwt_claims_must_miss_p50_us": 71.2,
+        "jwt_claims_may_hit_p50_us": 15.8,
+        "tier1_hit_pct": 74.7,
+        "ideal_tier1_hit_pct": 77.9,
+        "ideal_verified_token_hit_pct": 83.6,
+        "traces": 372,
+        "token_cache": {
+          "hits": 1528,
+          "misses": 328,
+          "hit_pct": 82.3,
+          "inserts": 328,
+          "evicted_size": 0,
+          "evicted_expiry": 398,
+          "evicted_key_change": 0,
+          "entries": 304,
+          "weighed_bytes": 440648,
+          "max_bytes": 67108864
+        }
+      },
+      "single_user_retried": false,
+      "connected": 50000,
+      "connect_errors": 0,
+      "connect_shed": 0,
+      "connect_s": 212.5,
+      "memory": {
+        "pid": 45827,
+        "http": "http1",
+        "sessions": 50000,
+        "idle_seconds": 5,
+        "zero_connections": {
+          "at_s": 6.205,
+          "rss_bytes": 78831616,
+          "tcp": {
+            "inuse": 144,
+            "orphan": 0,
+            "tw": 23106,
+            "alloc": 547,
+            "mem_bytes": 0
+          }
+        },
+        "idle_sessions": {
+          "at_s": 223.693,
+          "rss_bytes": 1571790848,
+          "tcp": {
+            "inuse": 100073,
+            "orphan": 0,
+            "tw": 8,
+            "alloc": 200346,
+            "mem_bytes": 2404352
+          }
+        },
+        "per_session_bytes": 29859.2,
+        "budget_bytes": 16384,
+        "within_budget": false,
+        "idle_after_steps": {
+          "at_s": 420.642,
+          "rss_bytes": 1724100608,
+          "tcp": {
+            "inuse": 64297,
+            "orphan": 0,
+            "tw": 37343,
+            "alloc": 128685,
+            "mem_bytes": 0
+          }
+        },
+        "per_session_after_bytes": 32905.4,
+        "growth_pct": 10.2
+      },
+      "role_check_failures": 0,
+      "steps": [
+        {
+          "percent": 10,
+          "offered_rps": 632.0,
+          "goodput_rps": 627.5,
+          "requests": 12550,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 100000,
+          "p50_us": 4757.8,
+          "p99_us": 9122.6,
+          "settled_p99_us": 9070.8,
+          "rss_bytes": 1574035456,
+          "connector_p50_us": 2945.3,
+          "connector_p99_us": 7592.6,
+          "engine_overhead_p99_us": 3710.9,
+          "auth_p50_us": 65.2,
+          "auth_p99_us": 137.9,
+          "jwt_claims_p50_us": 46.3,
+          "jwt_claims_p99_us": 107.1,
+          "jwt_claims_must_miss_p50_us": 47.3,
+          "jwt_claims_may_hit_p50_us": 10.5,
+          "tier1_hit_pct": 85.6,
+          "ideal_tier1_hit_pct": 90.4,
+          "ideal_verified_token_hit_pct": 9.0,
+          "traces": 590,
+          "token_cache": {
+            "hits": 1111,
+            "misses": 11451,
+            "hit_pct": 8.8,
+            "inserts": 11451,
+            "evicted_size": 0,
+            "evicted_expiry": 4993,
+            "evicted_key_change": 0,
+            "entries": 12578,
+            "weighed_bytes": 18379900,
+            "max_bytes": 67108864
+          }
+        },
+        {
+          "percent": 30,
+          "offered_rps": 1896.0,
+          "goodput_rps": 1884.9,
+          "requests": 37697,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 100000,
+          "p50_us": 3500.8,
+          "p99_us": 9612.1,
+          "settled_p99_us": 10466.2,
+          "rss_bytes": 1593499648,
+          "connector_p50_us": 1972.9,
+          "connector_p99_us": 7823.7,
+          "engine_overhead_p99_us": 3300.5,
+          "auth_p50_us": 33.1,
+          "auth_p99_us": 85.0,
+          "jwt_claims_p50_us": 23.3,
+          "jwt_claims_p99_us": 74.7,
+          "jwt_claims_must_miss_p50_us": 24.7,
+          "jwt_claims_may_hit_p50_us": 6.6,
+          "tier1_hit_pct": 90.3,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 24.9,
+          "traces": 1925,
+          "token_cache": {
+            "hits": 9332,
+            "misses": 28368,
+            "hit_pct": 24.8,
+            "inserts": 28368,
+            "evicted_size": 0,
+            "evicted_expiry": 6781,
+            "evicted_key_change": 0,
+            "entries": 34043,
+            "weighed_bytes": 49730960,
+            "max_bytes": 67108864
+          }
+        },
+        {
+          "percent": 50,
+          "offered_rps": 3160.0,
+          "goodput_rps": 146.9,
+          "requests": 2938,
+          "errors": 60087,
+          "error_samples": [
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Album\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Artist\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 6780,
+          "connections_open": 100000,
+          "p50_us": 86850.1,
+          "p99_us": 26222538.5,
+          "settled_p99_us": 135407055.3,
+          "rss_bytes": 1698238464,
+          "connector_p50_us": 83854.7,
+          "connector_p99_us": 24063442.9,
+          "engine_overhead_p99_us": 3633040.5,
+          "auth_p50_us": 34.1,
+          "auth_p99_us": 90.2,
+          "jwt_claims_p50_us": 24.0,
+          "jwt_claims_p99_us": 73.7,
+          "jwt_claims_must_miss_p50_us": 26.0,
+          "jwt_claims_may_hit_p50_us": 6.8,
+          "tier1_hit_pct": 93.0,
+          "ideal_tier1_hit_pct": 90.1,
+          "ideal_verified_token_hit_pct": 30.5,
+          "traces": 142
+        },
+        {
+          "percent": 60,
+          "offered_rps": 3792.0,
+          "goodput_rps": 7.3,
+          "requests": 145,
+          "errors": 75483,
+          "error_samples": [
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Artist\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Album\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 25201,
+          "connections_open": 94511,
+          "p50_us": 114468828.6,
+          "p99_us": 129144815.2,
+          "settled_p99_us": 125039542.4,
+          "rss_bytes": 1782185984,
+          "connector_p50_us": null,
+          "connector_p99_us": null,
+          "engine_overhead_p99_us": null,
+          "auth_p50_us": null,
+          "auth_p99_us": null,
+          "jwt_claims_p50_us": null,
+          "jwt_claims_p99_us": null,
+          "jwt_claims_must_miss_p50_us": null,
+          "jwt_claims_may_hit_p50_us": null,
+          "tier1_hit_pct": null,
+          "ideal_tier1_hit_pct": 89.9,
+          "ideal_verified_token_hit_pct": 22.9,
+          "traces": 0
+        }
+      ],
+      "files": [
+        "two_nodes-r1-single.json",
+        "two_nodes-r1-loaded.json"
+      ]
+    },
+    {
+      "kind": "overload",
+      "round": 1,
+      "http": "http1",
+      "nodes": 1,
+      "sessions": 50000,
+      "stated_rps": 1580.0,
+      "single_user": {
+        "percent": 100,
+        "offered_rps": 40.0,
+        "goodput_rps": 38.0,
+        "requests": 1712,
+        "errors": 0,
+        "shed": 0,
+        "reconnects": 0,
+        "connections_open": 200,
+        "p50_us": 5094.6,
+        "p99_us": 8384.6,
+        "settled_p99_us": 8384.6,
+        "rss_bytes": null,
+        "connector_p50_us": 2899.3,
+        "connector_p99_us": 5155.4,
+        "engine_overhead_p99_us": 3865.2,
+        "auth_p50_us": 40.2,
+        "auth_p99_us": 131.1,
+        "jwt_claims_p50_us": 14.6,
+        "jwt_claims_p99_us": 109.1,
+        "jwt_claims_must_miss_p50_us": 69.7,
+        "jwt_claims_may_hit_p50_us": 13.6,
+        "tier1_hit_pct": 78.4,
+        "ideal_tier1_hit_pct": 81.9,
+        "ideal_verified_token_hit_pct": 89.2,
+        "traces": 343,
+        "token_cache": {
+          "hits": 1511,
+          "misses": 201,
+          "hit_pct": 88.3,
+          "inserts": 201,
+          "evicted_size": 0,
+          "evicted_expiry": 197,
+          "evicted_key_change": 0,
+          "entries": 185,
+          "weighed_bytes": 268068,
+          "max_bytes": 33554432
+        }
+      },
+      "single_user_retried": false,
+      "connected": 50000,
+      "connect_errors": 0,
+      "connect_shed": 0,
+      "connect_s": 82.9,
+      "memory": {
+        "pid": 52987,
+        "http": "http1",
+        "sessions": 50000,
+        "idle_seconds": 5,
+        "zero_connections": {
+          "at_s": 6.215,
+          "rss_bytes": 88276992,
+          "tcp": {
+            "inuse": 86,
+            "orphan": 0,
+            "tw": 28413,
+            "alloc": 403,
+            "mem_bytes": 0
+          }
+        },
+        "idle_sessions": {
+          "at_s": 94.118,
+          "rss_bytes": 1596514304,
+          "tcp": {
+            "inuse": 50085,
+            "orphan": 0,
+            "tw": 1,
+            "alloc": 100402,
+            "mem_bytes": 2654208
+          }
+        },
+        "per_session_bytes": 30164.7,
+        "budget_bytes": 16384,
+        "within_budget": false,
+        "idle_after_steps": {
+          "at_s": 482.465,
+          "rss_bytes": 1677737984,
+          "tcp": {
+            "inuse": 18727,
+            "orphan": 0,
+            "tw": 30473,
+            "alloc": 38878,
+            "mem_bytes": 2277376
+          }
+        },
+        "per_session_after_bytes": 31789.2,
+        "growth_pct": 5.4
+      },
+      "role_check_failures": 0,
+      "steps": [
+        {
+          "percent": 100,
+          "offered_rps": 1580.0,
+          "goodput_rps": 67.8,
+          "requests": 1356,
+          "errors": 30057,
+          "error_samples": [
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Album\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"AlbumByID\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 4841,
+          "connections_open": 50000,
+          "p50_us": 1493039.3,
+          "p99_us": 28384485.6,
+          "settled_p99_us": 341557573.8,
+          "rss_bytes": 1864728576,
+          "connector_p50_us": 4746.7,
+          "connector_p99_us": 27759603.4,
+          "engine_overhead_p99_us": 271507582.5,
+          "auth_p50_us": 42.7,
+          "auth_p99_us": 80.9,
+          "jwt_claims_p50_us": 29.1,
+          "jwt_claims_p99_us": 64.9,
+          "jwt_claims_must_miss_p50_us": 29.1,
+          "jwt_claims_may_hit_p50_us": null,
+          "tier1_hit_pct": 87.0,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 11.9,
+          "traces": 23
+        },
+        {
+          "percent": 150,
+          "offered_rps": 2370.0,
+          "goodput_rps": 11.4,
+          "requests": 227,
+          "errors": 47095,
+          "error_samples": [
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"AlbumByID\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Album\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 18892,
+          "connections_open": 45460,
+          "p50_us": 337203869.3,
+          "p99_us": 353431909.6,
+          "settled_p99_us": 352978378.6,
+          "rss_bytes": 1969405952,
+          "connector_p50_us": 652851.4,
+          "connector_p99_us": 686296.5,
+          "engine_overhead_p99_us": 344975678.5,
+          "auth_p50_us": 21.9,
+          "auth_p99_us": 58.9,
+          "jwt_claims_p50_us": 9.2,
+          "jwt_claims_p99_us": 30.2,
+          "jwt_claims_must_miss_p50_us": 30.2,
+          "jwt_claims_may_hit_p50_us": 9.0,
+          "tier1_hit_pct": 100.0,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 7.8,
+          "traces": 3
+        },
+        {
+          "percent": 200,
+          "offered_rps": 3160.0,
+          "goodput_rps": 93.2,
+          "requests": 1863,
+          "errors": 61305,
+          "error_samples": [
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Album\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"AlbumByID\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 30245,
+          "connections_open": 41753,
+          "p50_us": 325212666.3,
+          "p99_us": 340181523.8,
+          "settled_p99_us": 336264488.3,
+          "rss_bytes": 1876385792,
+          "connector_p50_us": 448476.5,
+          "connector_p99_us": 5119083.3,
+          "engine_overhead_p99_us": 339723257.3,
+          "auth_p50_us": 22.1,
+          "auth_p99_us": 100.5,
+          "jwt_claims_p50_us": 8.5,
+          "jwt_claims_p99_us": 86.0,
+          "jwt_claims_must_miss_p50_us": 29.2,
+          "jwt_claims_may_hit_p50_us": 8.1,
+          "tier1_hit_pct": 89.7,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 16.7,
+          "traces": 58
+        },
+        {
+          "percent": 50,
+          "offered_rps": 790.0,
+          "goodput_rps": 52.0,
+          "requests": 1039,
+          "errors": 14926,
+          "error_samples": [
+            "could not bind 127.0.0.1: Address already in use (os error 98)",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Album\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 7289,
+          "connections_open": 39350,
+          "p50_us": 308250947.1,
+          "p99_us": 321864517.1,
+          "settled_p99_us": 316720110.1,
+          "rss_bytes": 1849450496,
+          "connector_p50_us": 517244.0,
+          "connector_p99_us": 11986456.6,
+          "engine_overhead_p99_us": 321304830.7,
+          "auth_p50_us": 19.7,
+          "auth_p99_us": 53.0,
+          "jwt_claims_p50_us": 7.6,
+          "jwt_claims_p99_us": 36.1,
+          "jwt_claims_must_miss_p50_us": 24.3,
+          "jwt_claims_may_hit_p50_us": 7.6,
+          "tier1_hit_pct": 92.9,
+          "ideal_tier1_hit_pct": 90.1,
+          "ideal_verified_token_hit_pct": 27.7,
+          "traces": 28
+        }
+      ],
+      "files": [
+        "overload-r1-single.json",
+        "overload-r1-loaded.json"
+      ]
+    },
+    {
+      "kind": "over_bound",
+      "round": 0,
+      "http": "http1",
+      "nodes": 1,
+      "sessions": 72090,
+      "stated_rps": 1580.0,
+      "single_user": {
+        "percent": 100,
+        "offered_rps": 40.0,
+        "goodput_rps": 38.0,
+        "requests": 1712,
+        "errors": 0,
+        "shed": 0,
+        "reconnects": 0,
+        "connections_open": 200,
+        "p50_us": 5352.5,
+        "p99_us": 8505.1,
+        "settled_p99_us": 8396.6,
+        "rss_bytes": null,
+        "connector_p50_us": 3040.4,
+        "connector_p99_us": 5529.8,
+        "engine_overhead_p99_us": 3475.2,
+        "auth_p50_us": 44.3,
+        "auth_p99_us": 119.3,
+        "jwt_claims_p50_us": 16.1,
+        "jwt_claims_p99_us": 89.2,
+        "jwt_claims_must_miss_p50_us": 74.9,
+        "jwt_claims_may_hit_p50_us": 15.8,
+        "tier1_hit_pct": 75.8,
+        "ideal_tier1_hit_pct": 81.8,
+        "ideal_verified_token_hit_pct": 89.2,
+        "traces": 343,
+        "token_cache": {
+          "hits": 1517,
+          "misses": 195,
+          "hit_pct": 88.6,
+          "inserts": 195,
+          "evicted_size": 0,
+          "evicted_expiry": 191,
+          "evicted_key_change": 0,
+          "entries": 185,
+          "weighed_bytes": 268068,
+          "max_bytes": 33554432
+        }
+      },
+      "single_user_retried": false,
+      "connected": 72090,
+      "connect_errors": 0,
+      "connect_shed": 0,
+      "connect_s": 143.2,
+      "memory": {
+        "pid": 60646,
+        "http": "http1",
+        "sessions": 72090,
+        "idle_seconds": 5,
+        "zero_connections": {
+          "at_s": 6.201,
+          "rss_bytes": 80412672,
+          "tcp": {
+            "inuse": 80,
+            "orphan": 0,
+            "tw": 19584,
+            "alloc": 385,
+            "mem_bytes": 344064
+          }
+        },
+        "idle_sessions": {
+          "at_s": 154.404,
+          "rss_bytes": 2240671744,
+          "tcp": {
+            "inuse": 72154,
+            "orphan": 0,
+            "tw": 34,
+            "alloc": 144498,
+            "mem_bytes": 1355776
+          }
+        },
+        "per_session_bytes": 29966.1,
+        "budget_bytes": 16384,
+        "within_budget": false,
+        "idle_after_steps": {
+          "at_s": 213.302,
+          "rss_bytes": 2458714112,
+          "tcp": {
+            "inuse": 58041,
+            "orphan": 0,
+            "tw": 19376,
+            "alloc": 116154,
+            "mem_bytes": 2125824
+          }
+        },
+        "per_session_after_bytes": 32990.7,
+        "growth_pct": 10.1
+      },
+      "role_check_failures": 0,
+      "steps": [
+        {
+          "percent": 100,
+          "offered_rps": 1580.0,
+          "goodput_rps": 227.7,
+          "requests": 4554,
+          "errors": 26608,
+          "error_samples": [
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Artist\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"Track\"]}",
+            "GraphQL errors: {\"message\":\"internal error\",\"path\":[\"AlbumByID\"]}"
+          ],
+          "shed": 0,
+          "reconnects": 2511,
+          "connections_open": 72090,
+          "p50_us": 324580.2,
+          "p99_us": 29932509.5,
+          "settled_p99_us": 42727500.2,
+          "rss_bytes": 2536022016,
+          "connector_p50_us": 5324.8,
+          "connector_p99_us": 28613964.1,
+          "engine_overhead_p99_us": 4365941.3,
+          "auth_p50_us": 42.3,
+          "auth_p99_us": 222.2,
+          "jwt_claims_p50_us": 29.3,
+          "jwt_claims_p99_us": 84.4,
+          "jwt_claims_must_miss_p50_us": 29.4,
+          "jwt_claims_may_hit_p50_us": 8.1,
+          "tier1_hit_pct": 89.9,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 14.1,
+          "traces": 227,
+          "token_cache": {
+            "hits": 540,
+            "misses": 8969,
+            "hit_pct": 5.7,
+            "inserts": 8969,
+            "evicted_size": 0,
+            "evicted_expiry": 5903,
+            "evicted_key_change": 0,
+            "entries": 9659,
+            "weighed_bytes": 14115184,
+            "max_bytes": 33554432
+          }
+        }
+      ],
+      "files": [
+        "over_bound-r0-single.json",
+        "over_bound-r0-loaded.json"
+      ]
+    },
+    {
+      "kind": "token_cache_full",
+      "round": 0,
+      "http": "http1",
+      "nodes": 1,
+      "sessions": 50000,
+      "stated_rps": 3160.0,
+      "single_user": null,
+      "single_user_retried": false,
+      "connected": 50000,
+      "connect_errors": 0,
+      "connect_shed": 0,
+      "connect_s": 83.0,
+      "memory": {
+        "pid": 64532,
+        "http": "http1",
+        "sessions": 50000,
+        "idle_seconds": 5,
+        "zero_connections": {
+          "at_s": 15.362,
+          "rss_bytes": 116502528,
+          "tcp": {
+            "inuse": 52,
+            "orphan": 0,
+            "tw": 65536,
+            "alloc": 264,
+            "mem_bytes": 8192
+          }
+        },
+        "idle_sessions": {
+          "at_s": 103.33,
+          "rss_bytes": 1595953152,
+          "tcp": {
+            "inuse": 50080,
+            "orphan": 0,
+            "tw": 0,
+            "alloc": 100385,
+            "mem_bytes": 3297280
+          }
+        },
+        "per_session_bytes": 29589.0,
+        "budget_bytes": 16384,
+        "within_budget": false,
+        "idle_after_steps": {
+          "at_s": 128.964,
+          "rss_bytes": 1595727872,
+          "tcp": {
+            "inuse": 50082,
+            "orphan": 0,
+            "tw": 0,
+            "alloc": 100359,
+            "mem_bytes": 0
+          }
+        },
+        "per_session_after_bytes": 29584.5,
+        "growth_pct": -0.0
+      },
+      "token_cache_fill": {
+        "bound_bytes": 33554432,
+        "tokens": 22944,
+        "weighed_bytes": 33553428,
+        "first_session": 50000,
+        "ok": 22944,
+        "errors": 0,
+        "error_samples": [],
+        "elapsed_s": 8.1
+      },
+      "role_check_failures": 0,
+      "steps": [
+        {
+          "percent": 10,
+          "offered_rps": 316.0,
+          "goodput_rps": 310.9,
+          "requests": 6218,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 0,
+          "connections_open": 50000,
+          "p50_us": 4754.3,
+          "p99_us": 8921.3,
+          "settled_p99_us": 8934.7,
+          "rss_bytes": 1595613184,
+          "connector_p50_us": 2654.9,
+          "connector_p99_us": 6189.0,
+          "engine_overhead_p99_us": 4703.8,
+          "auth_p50_us": 65.1,
+          "auth_p99_us": 178.7,
+          "jwt_claims_p50_us": 45.2,
+          "jwt_claims_p99_us": 132.8,
+          "jwt_claims_must_miss_p50_us": 48.6,
+          "jwt_claims_may_hit_p50_us": 10.8,
+          "tier1_hit_pct": 86.5,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 16.5,
+          "traces": 311,
+          "token_cache": {
+            "hits": 985,
+            "misses": 5233,
+            "hit_pct": 15.8,
+            "inserts": 5233,
+            "evicted_size": 0,
+            "evicted_expiry": 11031,
+            "evicted_key_change": 0,
+            "entries": 6911,
+            "weighed_bytes": 10099984,
+            "max_bytes": 33554432
+          }
+        }
+      ],
+      "files": [
+        "token_cache_full-r0-loaded.json"
+      ]
+    },
+    {
+      "kind": "token_cache_full",
+      "round": 0,
+      "http": "http2",
+      "nodes": 1,
+      "sessions": 50000,
+      "stated_rps": 3160.0,
+      "single_user": null,
+      "single_user_retried": false,
+      "connected": 44387,
+      "connect_errors": 5613,
+      "connect_error_samples": [
+        "could not bind 127.0.0.1: Address already in use (os error 98)",
+        "could not bind 127.0.0.2: Address already in use (os error 98)"
+      ],
+      "connect_shed": 0,
+      "connect_s": 93.8,
+      "memory": {
+        "pid": 66447,
+        "http": "http2",
+        "sessions": 44387,
+        "idle_seconds": 5,
+        "zero_connections": {
+          "at_s": 16.838,
+          "rss_bytes": 118988800,
+          "tcp": {
+            "inuse": 49,
+            "orphan": 0,
+            "tw": 50169,
+            "alloc": 242,
+            "mem_bytes": 0
+          }
+        },
+        "idle_sessions": {
+          "at_s": 115.675,
+          "rss_bytes": 1902067712,
+          "tcp": {
+            "inuse": 44466,
+            "orphan": 0,
+            "tw": 0,
+            "alloc": 89147,
+            "mem_bytes": 1138688
+          }
+        },
+        "per_session_bytes": 40171.2,
+        "budget_bytes": 32768,
+        "within_budget": false,
+        "idle_after_steps": {
+          "at_s": 141.348,
+          "rss_bytes": 1941823488,
+          "tcp": {
+            "inuse": 45161,
+            "orphan": 0,
+            "tw": 0,
+            "alloc": 90497,
+            "mem_bytes": 0
+          }
+        },
+        "per_session_after_bytes": 41066.9,
+        "growth_pct": 2.2
+      },
+      "token_cache_fill": {
+        "bound_bytes": 33554432,
+        "tokens": 22944,
+        "weighed_bytes": 33553428,
+        "first_session": 50000,
+        "ok": 22944,
+        "errors": 0,
+        "error_samples": [],
+        "elapsed_s": 9.4
+      },
+      "role_check_failures": 0,
+      "steps": [
+        {
+          "percent": 10,
+          "offered_rps": 316.0,
+          "goodput_rps": 310.9,
+          "requests": 6218,
+          "errors": 0,
+          "shed": 0,
+          "reconnects": 691,
+          "connections_open": 45078,
+          "p50_us": 5564.6,
+          "p99_us": 54072.3,
+          "settled_p99_us": 54049.6,
+          "rss_bytes": 1941164032,
+          "connector_p50_us": 2838.4,
+          "connector_p99_us": 7731.7,
+          "engine_overhead_p99_us": 52406.6,
+          "auth_p50_us": 73.3,
+          "auth_p99_us": 161.8,
+          "jwt_claims_p50_us": 51.8,
+          "jwt_claims_p99_us": 137.2,
+          "jwt_claims_must_miss_p50_us": 54.2,
+          "jwt_claims_may_hit_p50_us": 12.2,
+          "tier1_hit_pct": 83.9,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 15.7,
+          "traces": 311,
+          "token_cache": {
+            "hits": 916,
+            "misses": 5302,
+            "hit_pct": 14.7,
+            "inserts": 5302,
+            "evicted_size": 0,
+            "evicted_expiry": 5236,
+            "evicted_key_change": 0,
+            "entries": 6804,
+            "weighed_bytes": 9942076,
+            "max_bytes": 33554432
+          }
+        }
+      ],
+      "files": [
+        "token_cache_full-r0-loaded.json"
+      ]
+    }
+  ],
+  "levels": {
+    "one_node": [
+      {
+        "percent": 10,
+        "offered_rps": 316.0,
+        "connections": 50000,
+        "goodput_rps": 310.9,
+        "p50_us": 4483.1,
+        "p99_us": 7711.0,
+        "p50_pct": {
+          "per_round": [
+            81.1
+          ],
+          "median": 81.1,
+          "min": 81.1,
+          "max": 81.1,
+          "within": 1
+        },
+        "p99_pct": {
+          "per_round": [
+            70.3
+          ],
+          "median": 70.3,
+          "min": 70.3,
+          "max": 70.3,
+          "within": 1
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            58.5
+          ],
+          "median": 58.5,
+          "min": 58.5,
+          "max": 58.5,
+          "within": 1
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "errors": 0,
+        "shed": 0,
+        "rss_per_session_bytes": 30157.4,
+        "auth_p50_us": 62.7,
+        "auth_p99_us": 119.1,
+        "jwt_claims_must_miss_p50_us": 46.3,
+        "jwt_claims_may_hit_p50_us": 10.7,
+        "tier1_hit_pct": 91.1,
+        "ideal_tier1_hit_pct": 90.8,
+        "ideal_verified_token_hit_pct": 13.5,
+        "token_cache": {
+          "hits": 822,
+          "misses": 5410,
+          "hit_pct": 13.2,
+          "inserts": 5410,
+          "evicted_size": 0,
+          "evicted_expiry": 6562,
+          "evicted_key_change": 0,
+          "entries": 7068,
+          "weighed_bytes": 10327580,
+          "max_bytes": 33554432
+        },
+        "rounds": 1,
+        "status": "pass"
+      },
+      {
+        "percent": 30,
+        "offered_rps": 948.0,
+        "connections": 50000,
+        "goodput_rps": 942.6,
+        "p50_us": 4085.9,
+        "p99_us": 8481.0,
+        "p50_pct": {
+          "per_round": [
+            73.9
+          ],
+          "median": 73.9,
+          "min": 73.9,
+          "max": 73.9,
+          "within": 1
+        },
+        "p99_pct": {
+          "per_round": [
+            77.3
+          ],
+          "median": 77.3,
+          "min": 77.3,
+          "max": 77.3,
+          "within": 1
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            69.2
+          ],
+          "median": 69.2,
+          "min": 69.2,
+          "max": 69.2,
+          "within": 1
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            91.1
+          ],
+          "median": 91.1,
+          "min": 91.1,
+          "max": 91.1,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            110.0
+          ],
+          "median": 110.0,
+          "min": 110.0,
+          "max": 110.0,
+          "within": 0
+        },
+        "errors": 0,
+        "shed": 0,
+        "rss_per_session_bytes": 30269.9,
+        "auth_p50_us": 39.2,
+        "auth_p99_us": 88.6,
+        "jwt_claims_must_miss_p50_us": 29.7,
+        "jwt_claims_may_hit_p50_us": 7.2,
+        "tier1_hit_pct": 89.5,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 24.6,
+        "token_cache": {
+          "hits": 4601,
+          "misses": 14246,
+          "hit_pct": 24.4,
+          "inserts": 14246,
+          "evicted_size": 0,
+          "evicted_expiry": 4178,
+          "evicted_key_change": 0,
+          "entries": 17049,
+          "weighed_bytes": 24903024,
+          "max_bytes": 33554432
+        },
+        "rounds": 1,
+        "status": "pass"
+      },
+      {
+        "percent": 50,
+        "offered_rps": 1580.0,
+        "connections": 50000,
+        "goodput_rps": 1571.9,
+        "p50_us": 3638.1,
+        "p99_us": 8827.0,
+        "p50_pct": {
+          "per_round": [
+            65.8
+          ],
+          "median": 65.8,
+          "min": 65.8,
+          "max": 65.8,
+          "within": 1
+        },
+        "p99_pct": {
+          "per_round": [
+            80.4
+          ],
+          "median": 80.4,
+          "min": 80.4,
+          "max": 80.4,
+          "within": 1
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            57.7
+          ],
+          "median": 57.7,
+          "min": 57.7,
+          "max": 57.7,
+          "within": 1
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            81.2
+          ],
+          "median": 81.2,
+          "min": 81.2,
+          "max": 81.2,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            114.5
+          ],
+          "median": 114.5,
+          "min": 114.5,
+          "max": 114.5,
+          "within": 0
+        },
+        "errors": 0,
+        "shed": 0,
+        "rss_per_session_bytes": 30557.9,
+        "auth_p50_us": 31.2,
+        "auth_p99_us": 88.1,
+        "jwt_claims_must_miss_p50_us": 25.5,
+        "jwt_claims_may_hit_p50_us": 6.4,
+        "tier1_hit_pct": 90.3,
+        "ideal_tier1_hit_pct": 89.8,
+        "ideal_verified_token_hit_pct": 44.5,
+        "token_cache": {
+          "hits": 13330,
+          "misses": 18106,
+          "hit_pct": 42.4,
+          "inserts": 18106,
+          "evicted_size": 2638,
+          "evicted_expiry": 9735,
+          "evicted_key_change": 0,
+          "entries": 22472,
+          "weighed_bytes": 32810528,
+          "max_bytes": 33554432
+        },
+        "rounds": 1,
+        "status": "pass"
+      },
+      {
+        "percent": 60,
+        "offered_rps": 1896.0,
+        "connections": 50000,
+        "goodput_rps": 1885.6,
+        "p50_us": 3906.7,
+        "p99_us": 19254.1,
+        "p50_pct": {
+          "per_round": [
+            70.7
+          ],
+          "median": 70.7,
+          "min": 70.7,
+          "max": 70.7,
+          "within": 1
+        },
+        "p99_pct": {
+          "per_round": [
+            175.5
+          ],
+          "median": 175.5,
+          "min": 175.5,
+          "max": 175.5,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            112.2
+          ],
+          "median": 112.2,
+          "min": 112.2,
+          "max": 112.2,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            87.1
+          ],
+          "median": 87.1,
+          "min": 87.1,
+          "max": 87.1,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            249.7
+          ],
+          "median": 249.7,
+          "min": 249.7,
+          "max": 249.7,
+          "within": 0
+        },
+        "errors": 0,
+        "shed": 0,
+        "rss_per_session_bytes": 30593.1,
+        "auth_p50_us": 30.4,
+        "auth_p99_us": 131.0,
+        "jwt_claims_must_miss_p50_us": 24.6,
+        "jwt_claims_may_hit_p50_us": 6.4,
+        "tier1_hit_pct": 90.0,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 51.6,
+        "token_cache": {
+          "hits": 16642,
+          "misses": 21034,
+          "hit_pct": 44.2,
+          "inserts": 21034,
+          "evicted_size": 7509,
+          "evicted_expiry": 12435,
+          "evicted_key_change": 0,
+          "entries": 22975,
+          "weighed_bytes": 33553160,
+          "max_bytes": 33554432
+        },
+        "rounds": 1,
+        "status": "backend-bound"
+      }
+    ],
+    "one_node_http2": [
+      {
+        "percent": 50,
+        "offered_rps": 1580.0,
+        "connections": 50000,
+        "goodput_rps": 1570.7,
+        "p50_us": 3971.4,
+        "p99_us": 14386.3,
+        "p50_pct": {
+          "per_round": [
+            74.4
+          ],
+          "median": 74.4,
+          "min": 74.4,
+          "max": 74.4,
+          "within": 1
+        },
+        "p99_pct": {
+          "per_round": [
+            177.7
+          ],
+          "median": 177.7,
+          "min": 177.7,
+          "max": 177.7,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            155.3
+          ],
+          "median": 155.3,
+          "min": 155.3,
+          "max": 155.3,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "errors": 0,
+        "shed": 0,
+        "rss_per_session_bytes": 41782.6,
+        "auth_p50_us": 33.9,
+        "auth_p99_us": 96.1,
+        "jwt_claims_must_miss_p50_us": 26.0,
+        "jwt_claims_may_hit_p50_us": 6.8,
+        "tier1_hit_pct": 91.4,
+        "ideal_tier1_hit_pct": 90.1,
+        "ideal_verified_token_hit_pct": 31.1,
+        "token_cache": {
+          "hits": 9677,
+          "misses": 21771,
+          "hit_pct": 30.8,
+          "inserts": 21771,
+          "evicted_size": 73,
+          "evicted_expiry": 8562,
+          "evicted_key_change": 0,
+          "entries": 22896,
+          "weighed_bytes": 33444268,
+          "max_bytes": 33554432
+        },
+        "rounds": 1,
+        "status": "backend-bound"
+      },
+      {
+        "percent": 100,
+        "offered_rps": 3160.0,
+        "connections": 50000,
+        "goodput_rps": 99.1,
+        "p50_us": 17084388.0,
+        "p99_us": 110458264.3,
+        "p50_pct": {
+          "per_round": [
+            320076.2
+          ],
+          "median": 320076.2,
+          "min": 320076.2,
+          "max": 320076.2,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            1364170.7
+          ],
+          "median": 1364170.7,
+          "min": 1364170.7,
+          "max": 1364170.7,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            1488658.5
+          ],
+          "median": 1488658.5,
+          "min": 1488658.5,
+          "max": 1488658.5,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            430185.5
+          ],
+          "median": 430185.5,
+          "min": 430185.5,
+          "max": 430185.5,
+          "within": 0
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            767801.8
+          ],
+          "median": 767801.8,
+          "min": 767801.8,
+          "max": 767801.8,
+          "within": 0
+        },
+        "errors": 61020,
+        "shed": 0,
+        "rss_per_session_bytes": 49075.2,
+        "auth_p50_us": 28.3,
+        "auth_p99_us": 390.1,
+        "jwt_claims_must_miss_p50_us": 29.5,
+        "jwt_claims_may_hit_p50_us": 7.4,
+        "tier1_hit_pct": 93.5,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 40.6,
+        "token_cache": {
+          "hits": 4335,
+          "misses": 6677,
+          "hit_pct": 39.4,
+          "inserts": 6677,
+          "evicted_size": 2475,
+          "evicted_expiry": 13167,
+          "evicted_key_change": 0,
+          "entries": 13787,
+          "weighed_bytes": 20135176,
+          "max_bytes": 33554432
+        },
+        "rounds": 1,
+        "status": "backend-bound"
+      }
+    ],
+    "two_nodes": [
+      {
+        "percent": 10,
+        "offered_rps": 632.0,
+        "connections": 100000,
+        "goodput_rps": 627.5,
+        "p50_us": 4757.8,
+        "p99_us": 9122.6,
+        "p50_pct": {
+          "per_round": [
+            91.8
+          ],
+          "median": 91.8,
+          "min": 91.8,
+          "max": 91.8,
+          "within": 1
+        },
+        "p99_pct": {
+          "per_round": [
+            116.3
+          ],
+          "median": 116.3,
+          "min": 116.3,
+          "max": 116.3,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            142.0
+          ],
+          "median": 142.0,
+          "min": 142.0,
+          "max": 142.0,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "errors": 0,
+        "shed": 0,
+        "rss_per_session_bytes": 29904.1,
+        "auth_p50_us": 65.2,
+        "auth_p99_us": 137.9,
+        "jwt_claims_must_miss_p50_us": 47.3,
+        "jwt_claims_may_hit_p50_us": 10.5,
+        "tier1_hit_pct": 85.6,
+        "ideal_tier1_hit_pct": 90.4,
+        "ideal_verified_token_hit_pct": 9.0,
+        "token_cache": {
+          "hits": 1111,
+          "misses": 11451,
+          "hit_pct": 8.8,
+          "inserts": 11451,
+          "evicted_size": 0,
+          "evicted_expiry": 4993,
+          "evicted_key_change": 0,
+          "entries": 12578,
+          "weighed_bytes": 18379900,
+          "max_bytes": 67108864
+        },
+        "rounds": 1,
+        "status": "backend-bound"
+      },
+      {
+        "percent": 30,
+        "offered_rps": 1896.0,
+        "connections": 100000,
+        "goodput_rps": 1884.9,
+        "p50_us": 3500.8,
+        "p99_us": 9612.1,
+        "p50_pct": {
+          "per_round": [
+            67.5
+          ],
+          "median": 67.5,
+          "min": 67.5,
+          "max": 67.5,
+          "within": 1
+        },
+        "p99_pct": {
+          "per_round": [
+            122.6
+          ],
+          "median": 122.6,
+          "min": 122.6,
+          "max": 122.6,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            146.3
+          ],
+          "median": 146.3,
+          "min": 146.3,
+          "max": 146.3,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            73.6
+          ],
+          "median": 73.6,
+          "min": 73.6,
+          "max": 73.6,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            105.4
+          ],
+          "median": 105.4,
+          "min": 105.4,
+          "max": 105.4,
+          "within": 0
+        },
+        "errors": 0,
+        "shed": 0,
+        "rss_per_session_bytes": 30293.4,
+        "auth_p50_us": 33.1,
+        "auth_p99_us": 85.0,
+        "jwt_claims_must_miss_p50_us": 24.7,
+        "jwt_claims_may_hit_p50_us": 6.6,
+        "tier1_hit_pct": 90.3,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 24.9,
+        "token_cache": {
+          "hits": 9332,
+          "misses": 28368,
+          "hit_pct": 24.8,
+          "inserts": 28368,
+          "evicted_size": 0,
+          "evicted_expiry": 6781,
+          "evicted_key_change": 0,
+          "entries": 34043,
+          "weighed_bytes": 49730960,
+          "max_bytes": 67108864
+        },
+        "rounds": 1,
+        "status": "backend-bound"
+      },
+      {
+        "percent": 50,
+        "offered_rps": 3160.0,
+        "connections": 100000,
+        "goodput_rps": 146.9,
+        "p50_us": 86850.1,
+        "p99_us": 26222538.5,
+        "p50_pct": {
+          "per_round": [
+            1675.0
+          ],
+          "median": 1675.0,
+          "min": 1675.0,
+          "max": 1675.0,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            334364.5
+          ],
+          "median": 334364.5,
+          "min": 334364.5,
+          "max": 334364.5,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            450095.3
+          ],
+          "median": 450095.3,
+          "min": 450095.3,
+          "max": 450095.3,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            1825.4
+          ],
+          "median": 1825.4,
+          "min": 1825.4,
+          "max": 1825.4,
+          "within": 0
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            287445.9
+          ],
+          "median": 287445.9,
+          "min": 287445.9,
+          "max": 287445.9,
+          "within": 0
+        },
+        "errors": 60087,
+        "shed": 0,
+        "rss_per_session_bytes": 32388.1,
+        "auth_p50_us": 34.1,
+        "auth_p99_us": 90.2,
+        "jwt_claims_must_miss_p50_us": 26.0,
+        "jwt_claims_may_hit_p50_us": 6.8,
+        "tier1_hit_pct": 93.0,
+        "ideal_tier1_hit_pct": 90.1,
+        "ideal_verified_token_hit_pct": 30.5,
+        "rounds": 1,
+        "status": "backend-bound"
+      },
+      {
+        "percent": 60,
+        "offered_rps": 3792.0,
+        "connections": 100000,
+        "goodput_rps": 7.3,
+        "p50_us": 114468828.6,
+        "p99_us": 129144815.2,
+        "p50_pct": {
+          "per_round": [
+            2207692.0
+          ],
+          "median": 2207692.0,
+          "min": 2207692.0,
+          "max": 2207692.0,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            1646730.2
+          ],
+          "median": 1646730.2,
+          "min": 1646730.2,
+          "max": 1646730.2,
+          "within": 0
+        },
+        "connector_p99_pct": null,
+        "p50_vs_first_pct": {
+          "per_round": [
+            2405919.3
+          ],
+          "median": 2405919.3,
+          "min": 2405919.3,
+          "max": 2405919.3,
+          "within": 0
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            1415658.0
+          ],
+          "median": 1415658.0,
+          "min": 1415658.0,
+          "max": 1415658.0,
+          "within": 0
+        },
+        "errors": 75483,
+        "shed": 0,
+        "rss_per_session_bytes": 34067.1,
+        "auth_p50_us": null,
+        "auth_p99_us": null,
+        "jwt_claims_must_miss_p50_us": null,
+        "jwt_claims_may_hit_p50_us": null,
+        "tier1_hit_pct": null,
+        "ideal_tier1_hit_pct": 89.9,
+        "ideal_verified_token_hit_pct": 22.9,
+        "rounds": 1,
+        "status": "fail"
+      }
+    ],
+    "overload": [
+      {
+        "percent": 100,
+        "offered_rps": 1580.0,
+        "connections": 50000,
+        "goodput_rps": 67.8,
+        "p50_us": 1493039.3,
+        "p99_us": 28384485.6,
+        "p50_pct": {
+          "per_round": [
+            29306.3
+          ],
+          "median": 29306.3,
+          "min": 29306.3,
+          "max": 29306.3,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            338531.2
+          ],
+          "median": 338531.2,
+          "min": 338531.2,
+          "max": 338531.2,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            538456.8
+          ],
+          "median": 538456.8,
+          "min": 538456.8,
+          "max": 538456.8,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "errors": 30057,
+        "shed": 0,
+        "rss_per_session_bytes": 35529.0,
+        "auth_p50_us": 42.7,
+        "auth_p99_us": 80.9,
+        "jwt_claims_must_miss_p50_us": 29.1,
+        "jwt_claims_may_hit_p50_us": null,
+        "tier1_hit_pct": 87.0,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 11.9,
+        "rounds": 1,
+        "status": "backend-bound"
+      },
+      {
+        "percent": 150,
+        "offered_rps": 2370.0,
+        "connections": 50000,
+        "goodput_rps": 11.4,
+        "p50_us": 337203869.3,
+        "p99_us": 353431909.6,
+        "p50_pct": {
+          "per_round": [
+            6618848.8
+          ],
+          "median": 6618848.8,
+          "min": 6618848.8,
+          "max": 6618848.8,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            4215250.7
+          ],
+          "median": 4215250.7,
+          "min": 4215250.7,
+          "max": 4215250.7,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            13312.2
+          ],
+          "median": 13312.2,
+          "min": 13312.2,
+          "max": 13312.2,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            22585.1
+          ],
+          "median": 22585.1,
+          "min": 22585.1,
+          "max": 22585.1,
+          "within": 0
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            1245.2
+          ],
+          "median": 1245.2,
+          "min": 1245.2,
+          "max": 1245.2,
+          "within": 0
+        },
+        "errors": 47095,
+        "shed": 0,
+        "rss_per_session_bytes": 37622.6,
+        "auth_p50_us": 21.9,
+        "auth_p99_us": 58.9,
+        "jwt_claims_must_miss_p50_us": 30.2,
+        "jwt_claims_may_hit_p50_us": 9.0,
+        "tier1_hit_pct": 100.0,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 7.8,
+        "rounds": 1,
+        "status": "backend-bound"
+      },
+      {
+        "percent": 200,
+        "offered_rps": 3160.0,
+        "connections": 50000,
+        "goodput_rps": 93.2,
+        "p50_us": 325212666.3,
+        "p99_us": 340181523.8,
+        "p50_pct": {
+          "per_round": [
+            6383477.9
+          ],
+          "median": 6383477.9,
+          "min": 6383477.9,
+          "max": 6383477.9,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            4057218.3
+          ],
+          "median": 4057218.3,
+          "min": 4057218.3,
+          "max": 4057218.3,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            99295.6
+          ],
+          "median": 99295.6,
+          "min": 99295.6,
+          "max": 99295.6,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            21781.9
+          ],
+          "median": 21781.9,
+          "min": 21781.9,
+          "max": 21781.9,
+          "within": 0
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            1198.5
+          ],
+          "median": 1198.5,
+          "min": 1198.5,
+          "max": 1198.5,
+          "within": 0
+        },
+        "errors": 61305,
+        "shed": 0,
+        "rss_per_session_bytes": 35762.2,
+        "auth_p50_us": 22.1,
+        "auth_p99_us": 100.5,
+        "jwt_claims_must_miss_p50_us": 29.2,
+        "jwt_claims_may_hit_p50_us": 8.1,
+        "tier1_hit_pct": 89.7,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 16.7,
+        "rounds": 1,
+        "status": "backend-bound"
+      },
+      {
+        "percent": 50,
+        "offered_rps": 790.0,
+        "connections": 50000,
+        "goodput_rps": 52.0,
+        "p50_us": 308250947.1,
+        "p99_us": 321864517.1,
+        "p50_pct": {
+          "per_round": [
+            6050542.7
+          ],
+          "median": 6050542.7,
+          "min": 6050542.7,
+          "max": 6050542.7,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            3838758.2
+          ],
+          "median": 3838758.2,
+          "min": 3838758.2,
+          "max": 3838758.2,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            232502.9
+          ],
+          "median": 232502.9,
+          "min": 232502.9,
+          "max": 232502.9,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            20645.9
+          ],
+          "median": 20645.9,
+          "min": 20645.9,
+          "max": 20645.9,
+          "within": 0
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            1133.9
+          ],
+          "median": 1133.9,
+          "min": 1133.9,
+          "max": 1133.9,
+          "within": 0
+        },
+        "errors": 14926,
+        "shed": 0,
+        "rss_per_session_bytes": 35223.5,
+        "auth_p50_us": 19.7,
+        "auth_p99_us": 53.0,
+        "jwt_claims_must_miss_p50_us": 24.3,
+        "jwt_claims_may_hit_p50_us": 7.6,
+        "tier1_hit_pct": 92.9,
+        "ideal_tier1_hit_pct": 90.1,
+        "ideal_verified_token_hit_pct": 27.7,
+        "rounds": 1,
+        "status": "backend-bound"
+      }
+    ],
+    "over_bound": [
+      {
+        "percent": 100,
+        "offered_rps": 1580.0,
+        "connections": 72090,
+        "goodput_rps": 227.7,
+        "p50_us": 324580.2,
+        "p99_us": 29932509.5,
+        "p50_pct": {
+          "per_round": [
+            6064.1
+          ],
+          "median": 6064.1,
+          "min": 6064.1,
+          "max": 6064.1,
+          "within": 0
+        },
+        "p99_pct": {
+          "per_round": [
+            351936.0
+          ],
+          "median": 351936.0,
+          "min": 351936.0,
+          "max": 351936.0,
+          "within": 0
+        },
+        "connector_p99_pct": {
+          "per_round": [
+            517450.3
+          ],
+          "median": 517450.3,
+          "min": 517450.3,
+          "max": 517450.3,
+          "within": 0
+        },
+        "p50_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "p99_vs_first_pct": {
+          "per_round": [
+            100.0
+          ],
+          "median": 100.0,
+          "min": 100.0,
+          "max": 100.0,
+          "within": 1
+        },
+        "errors": 26608,
+        "shed": 0,
+        "rss_per_session_bytes": 34063.1,
+        "auth_p50_us": 42.3,
+        "auth_p99_us": 222.2,
+        "jwt_claims_must_miss_p50_us": 29.4,
+        "jwt_claims_may_hit_p50_us": 8.1,
+        "tier1_hit_pct": 89.9,
+        "ideal_tier1_hit_pct": 90.0,
+        "ideal_verified_token_hit_pct": 14.1,
+        "token_cache": {
+          "hits": 540,
+          "misses": 8969,
+          "hit_pct": 5.7,
+          "inserts": 8969,
+          "evicted_size": 0,
+          "evicted_expiry": 5903,
+          "evicted_key_change": 0,
+          "entries": 9659,
+          "weighed_bytes": 14115184,
+          "max_bytes": 33554432
+        },
+        "rounds": 1,
+        "status": "backend-bound"
+      }
+    ]
+  },
+  "token_cache_full": [
+    {
+      "http": "http1",
+      "sessions": 50000,
+      "fill": {
+        "bound_bytes": 33554432,
+        "tokens": 22944,
+        "weighed_bytes": 33553428,
+        "first_session": 50000,
+        "ok": 22944,
+        "errors": 0,
+        "error_samples": [],
+        "elapsed_s": 8.1
+      },
+      "zero_connections_delta_bytes": 34775040.0,
+      "fixed_per_session_bytes": 695.5,
+      "per_session_bytes": 29589.0,
+      "total_per_session_bytes": 30284.5,
+      "default_per_session_bytes": 30142.0,
+      "delta_per_session_bytes": 142.5
+    },
+    {
+      "http": "http2",
+      "sessions": 44387,
+      "fill": {
+        "bound_bytes": 33554432,
+        "tokens": 22944,
+        "weighed_bytes": 33553428,
+        "first_session": 50000,
+        "ok": 22944,
+        "errors": 0,
+        "error_samples": [],
+        "elapsed_s": 9.4
+      },
+      "zero_connections_delta_bytes": 38100992.0,
+      "fixed_per_session_bytes": 858.4,
+      "per_session_bytes": 40171.2,
+      "total_per_session_bytes": 41029.6,
+      "default_per_session_bytes": 39941.3,
+      "delta_per_session_bytes": 1088.3
+    }
+  ],
+  "targets": [
+    {
+      "target": "H1",
+      "status": "backend-bound",
+      "measured": "two nodes, 50000 sessions, at the pair's C_rps n/a: p50 n/a and p99 n/a of single-user; 500,000 sessions not run on one machine (infrastructure): at 50000 sessions a node, 10 nodes, and at C_rps 32 nodes for 50,000 req/s",
+      "spread": "n/a",
+      "proposed": "p50 and p99 at most 105 % of single-user with about 500,000 sessions on N nodes"
+    },
+    {
+      "target": "H2",
+      "status": "pass",
+      "measured": "C_rps 1580 req/s on one node with 50000 sessions; broken at 60 % (1896 req/s): BackendBound, p50 70.7 % of single-user, p99 175.5 % (249.7 % of the run's first step), 0 errors, 0 shed; the overload rounds measured it again: p50 29306.3 % and p99 338531.2 % of single-user (0 of 1 rounds within on p99), BackendBound",
+      "spread": "80.4 % to 80.4 % over 1 rounds, 1 within",
+      "proposed": "flat (p50 and p99 at most 105 % of single-user, no error, none shed) to C_rps"
+    },
+    {
+      "target": "H2a",
+      "status": "fail",
+      "measured": "C_conn 50000, C_rps 1580 req/s (a node is one core); the step that ended C_rps was backend-bound, so the engine's own capacity may be higher",
+      "spread": "C_rps per round: 50 %",
+      "proposed": "C_conn at least 50,000 and C_rps at least 5,000 req/s per node"
+    },
+    {
+      "target": "H3",
+      "status": "fail",
+      "measured": "HTTP/1.1: 30142 B per session at 50000 sessions (median), growth after the steps 1.6 %; with the verified-token cache filled to its bound first: 34775040 B more RSS at zero connections (695.5 B per session at 50000 sessions), 29589 B per session above it, 30284.5 B per session in all against the default's 30142 B",
+      "spread": "30142 to 30142 B over 1 rounds",
+      "proposed": "at most 16 KiB per idle session on HTTP/1.1, growth at most 10 %"
+    },
+    {
+      "target": "H3",
+      "status": "fail",
+      "measured": "HTTP/2: 39941.3 B per session at 50000 sessions (median), growth after the steps 21.3 %; with the verified-token cache filled to its bound first: 38100992 B more RSS at zero connections (858.4 B per session at 44387 sessions), 40171.2 B per session above it, 41029.6 B per session in all against the default's 39941.3 B",
+      "spread": "39941.3 to 39941.3 B over 1 rounds",
+      "proposed": "at most 32 KiB per idle session on HTTP/2, growth at most 10 %"
+    },
+    {
+      "target": "H4 (a)",
+      "status": "fail",
+      "measured": "no admission queue on this build (ADR 0020's admission control is not built): the requests waiting are not bounded by Q",
+      "spread": "",
+      "proposed": "requests waiting at most Q = 512, none waiting longer than W = 10 ms"
+    },
+    {
+      "target": "H4 (b)",
+      "status": "fail",
+      "measured": "at 150 % and 200 % of C_rps: 0 answered 503, 108400 failed otherwise (timeouts, resets or other statuses)",
+      "spread": "",
+      "proposed": "every request not admitted gets 503 with Retry-After, never a timeout or reset"
+    },
+    {
+      "target": "H4 (c)",
+      "status": "not-measured",
+      "measured": "0 503s; the server-side time of a 503 needs the admission layer's own span, not built",
+      "spread": "",
+      "proposed": "a 503 answered in at most 1 ms at p99, server side"
+    },
+    {
+      "target": "H4 (d)",
+      "status": "backend-bound",
+      "measured": "admitted p99 at 150 % and 200 % of C_rps exceeds single-user p99 by 353423525 µs (median of the rounds' worse step)",
+      "spread": "353423525 to 353423525 µs over 1 rounds, 0 within",
+      "proposed": "admitted p99 at most single-user p99 + W (10 ms)"
+    },
+    {
+      "target": "H4 (e)",
+      "status": "fail",
+      "measured": "goodput past C_rps 0.7 % of C_rps (median of the rounds' lower step)",
+      "spread": "0.7 to 0.7 % over 1 rounds, 0 within",
+      "proposed": "goodput at least 95 % of C_rps"
+    },
+    {
+      "target": "H4 (f)",
+      "status": "pass",
+      "measured": "RSS past C_rps 105.6 % of RSS at C_rps (median of the rounds)",
+      "spread": "105.6 to 105.6 % over 1 rounds, 1 within",
+      "proposed": "RSS within 110 % of RSS at C_rps"
+    },
+    {
+      "target": "H4 (g)",
+      "status": "backend-bound",
+      "measured": "back at 50 % of C_rps, p99 of the requests 5 s or more into the step 3777402.7 % of single-user",
+      "spread": "3777402.7 % to 3777402.7 % over 1 rounds, 0 within",
+      "proposed": "within 5 s of the load dropping to 50 % of C_rps, p99 back within 105 %"
+    },
+    {
+      "target": "H5",
+      "status": "backend-bound",
+      "measured": "two nodes' C_rps n/a against one node's 1580 req/s: n/a times; broken at 10 % (632 req/s): BackendBound, p50 91.8 % of single-user, p99 116.3 % (100 % of the run's first step), 0 errors, 0 shed",
+      "spread": "one node: C_rps per round: 50 %; two nodes: C_rps per round: none",
+      "proposed": "two nodes' C_rps at least 1.9 times one node's, H1 holding at that load"
+    },
+    {
+      "target": "H6",
+      "status": "fail",
+      "measured": "72090 sessions against a bound of 65536: 72090 connected, 0 refused with 503, 0 failed; the connected sessions' p99 351936 % of single-user (no bound on this build)",
+      "spread": "run once; its p99 against single-user: 351936 % to 351936 % over 1 rounds, 0 within",
+      "proposed": "past the bound, a new connection's first request gets 503 and is closed; connected sessions keep H2's latency"
+    }
+  ],
+  "infrastructure_failures": [],
+  "run_notes": [
+    "TokenCacheFull round 0 (Http2): 5613 of 50000 sessions could not connect (first: could not bind 127.0.0.1: Address already in use (os error 98)); its figures are over the 44387 that did"
+  ]
+}
+

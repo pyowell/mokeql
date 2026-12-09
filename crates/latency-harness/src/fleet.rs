@@ -237,6 +237,9 @@ pub struct Point {
     pub ideal_tier1_hit_pct: Option<f64>,
     pub ideal_verified_token_hit_pct: Option<f64>,
     pub traces: u64,
+    /// The verified-token cache's own counts (`cache_stats`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_cache: Option<crate::cache_stats::StepTokenCache>,
 }
 
 impl Point {
@@ -272,6 +275,7 @@ impl Point {
             ideal_tier1_hit_pct: step.ideal_hits.as_ref().map(|h| h.tier1_pct),
             ideal_verified_token_hit_pct: step.ideal_hits.as_ref().map(|h| h.verified_token_pct),
             traces: stages.map_or(0, |s| s.complete),
+            token_cache: step.token_cache.clone(),
         }
     }
 }
@@ -398,10 +402,13 @@ pub struct Level {
     pub jwt_claims_must_miss_p50_us: Option<f64>,
     pub jwt_claims_may_hit_p50_us: Option<f64>,
     pub tier1_hit_pct: Option<f64>,
-    /// What caches with no byte bound would have hit: the verified-token
-    /// cache's actual ratio is not counted by the engine.
+    /// What caches with no byte bound would have hit; the verified-token
+    /// cache's actual ratio is in `token_cache`.
     pub ideal_tier1_hit_pct: Option<f64>,
     pub ideal_verified_token_hit_pct: Option<f64>,
+    /// The verified-token cache's own counts, the median over the rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_cache: Option<crate::cache_stats::StepTokenCache>,
     pub rounds: usize,
     pub status: Status,
 }
@@ -522,6 +529,9 @@ fn level(runs: &[&RunRecord], lights: &[Option<(Point, LightFrom)>], k: usize) -
         jwt_claims_may_hit_p50_us: mid(|p| p.jwt_claims_may_hit_p50_us),
         ideal_tier1_hit_pct: mid(|p| p.ideal_tier1_hit_pct),
         ideal_verified_token_hit_pct: mid(|p| p.ideal_verified_token_hit_pct),
+        token_cache: crate::cache_stats::StepTokenCache::median_of(
+            runs.iter().filter_map(|r| r.steps[k].token_cache.as_ref()),
+        ),
         rounds: runs.len(),
         status: Status::NotMeasured,
     };
