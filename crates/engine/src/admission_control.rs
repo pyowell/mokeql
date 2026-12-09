@@ -1,10 +1,16 @@
 //! Admission control on the engine's routes (ADR 0020, section 7): the
 //! `admission` crate's layer, with which paths are exempt and how each
-//! route's `503` looks.
+//! route's `503` looks, and its bounds as engine settings.
 
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, OnceLock};
 
-use admission::{Admission, AdmissionLayer, LIMITS, OVERLOADED_MESSAGE, Shed, ShedResponse};
+use admission::settings::{
+    DEFAULT_IN_FLIGHT, DEFAULT_QUEUE, DEFAULT_WAIT_MS, parse_in_flight, parse_queue, parse_wait_ms,
+};
+use admission::{
+    Admission, AdmissionLayer, LIMITS, Limits, OVERLOADED_MESSAGE, Shed, ShedResponse,
+};
 use axum::http::{StatusCode, Uri};
 use axum::response::Response;
 use engine_types::MiddlewareError;
@@ -14,17 +20,79 @@ use engine_types::MiddlewareError;
 /// them.
 const EXEMPT: [&str; 4] = ["/health", "/metrics", "/metadata", "/metadata-hash"];
 
+/// Admission control's bounds, L, Q and W (ADR 0020, section 7), as flags
+/// and environment variables of the engine. Their names are provisional
+/// until operator settings are named (ADR 0020, open question 5). A value of
+/// 0 is rejected at start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Args, serde::Serialize)]
+pub struct AdmissionSettings {
+    /// The most requests the node serves at once (L). Past it, a request
+    /// waits for admission in a queue; 0 is rejected.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        env = "MOKEQL_MAX_IN_FLIGHT",
+        default_value_t = DEFAULT_IN_FLIGHT,
+        value_parser = parse_in_flight
+    )]
+    pub max_in_flight: NonZeroUsize,
+    /// The most requests that may wait for admission at once (Q). Past it, a
+    /// request is answered 503 with Retry-After at once; 0 is rejected (it
+    /// does not mean unlimited).
+    #[arg(
+        long,
+        value_name = "COUNT",
+        env = "MOKEQL_MAX_QUEUED",
+        default_value_t = DEFAULT_QUEUE,
+        value_parser = parse_queue
+    )]
+    pub max_queued: NonZeroUsize,
+    /// The longest a request waits for admission, in milliseconds (W). A
+    /// request not admitted by then is answered 503 with Retry-After; 0 is
+    /// rejected.
+    #[arg(
+        long,
+        value_name = "MILLISECONDS",
+        env = "MOKEQL_MAX_QUEUE_WAIT_MS",
+        default_value_t = DEFAULT_WAIT_MS,
+        value_parser = parse_wait_ms
+    )]
+    pub max_queue_wait_ms: NonZeroU64,
+}
+
+impl AdmissionSettings {
+    /// The bounds these settings give.
+    pub const fn limits(&self) -> Limits {
+        Limits::of(self.max_in_flight, self.max_queued, self.max_queue_wait_ms)
+    }
+}
+
 /// The node's admission control: the layer's, which `/metrics` reads.
 static ADMISSION: OnceLock<Arc<Admission>> = OnceLock::new();
 
+/// The node's admission control, made with `limits` the first time.
+fn node_admission(limits: Limits) -> &'static Arc<Admission> {
+    ADMISSION.get_or_init(|| Admission::new(limits))
+}
+
 fn admission() -> &'static Arc<Admission> {
-    ADMISSION.get_or_init(|| Admission::new(LIMITS))
+    node_admission(LIMITS)
 }
 
 /// The layer, outermost on the request routes (`bin/engine/main.rs`), with
-/// the engine's bounds ([`admission::LIMITS`]).
+/// the node's bounds: `limits` if this is the first call, else those it
+/// was made with. The node has one admission control, which `/metrics`
+/// reports.
+pub fn admission_layer_with(limits: Limits) -> AdmissionLayer {
+    let admission = node_admission(limits);
+    // The settings must not be lost to an earlier call with other limits.
+    debug_assert_eq!(admission.limits(), limits, "admission control made twice");
+    AdmissionLayer::new(Arc::clone(admission), classify)
+}
+
+/// [`admission_layer_with`] the defaults ([`admission::LIMITS`]).
 pub fn admission_layer() -> AdmissionLayer {
-    AdmissionLayer::new(Arc::clone(admission()), classify)
+    admission_layer_with(LIMITS)
 }
 
 /// Appends the node's admission metrics to `/metrics`' text.
@@ -223,6 +291,87 @@ mod tests {
     #[test]
     fn the_engine_uses_the_proposed_limits() {
         assert_eq!(admission().limits(), LIMITS);
+    }
+
+    /// The settings as the engine binary flattens them into its options.
+    #[derive(Debug, clap::Parser)]
+    struct Options {
+        #[command(flatten)]
+        admission: AdmissionSettings,
+    }
+
+    fn parse(args: &[&str]) -> Result<Limits, clap::Error> {
+        use clap::Parser as _;
+        Options::try_parse_from(std::iter::once("mokeql").chain(args.iter().copied()))
+            .map(|options| options.admission.limits())
+    }
+
+    #[test]
+    fn without_settings_the_limits_are_the_defaults() {
+        assert_eq!(parse(&[]).unwrap(), LIMITS);
+    }
+
+    #[test]
+    fn each_setting_sets_its_bound() {
+        assert_eq!(
+            parse(&[
+                "--max-in-flight",
+                "96",
+                "--max-queued",
+                "128",
+                "--max-queue-wait-ms",
+                "5"
+            ])
+            .unwrap(),
+            Limits {
+                in_flight: 96,
+                queue: 128,
+                wait: std::time::Duration::from_millis(5),
+            }
+        );
+        let only_l = parse(&["--max-in-flight=64"]).unwrap();
+        assert_eq!((only_l.in_flight, only_l.queue), (64, LIMITS.queue));
+    }
+
+    #[test]
+    fn zero_and_what_is_not_a_number_are_rejected_at_start() {
+        for flag in ["--max-in-flight", "--max-queued", "--max-queue-wait-ms"] {
+            for value in ["0", "-1", "ten"] {
+                let error = parse(&[&format!("{flag}={value}")]).unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::ValueValidation,
+                    "{flag} {value}: {error}"
+                );
+            }
+        }
+        let zero = parse(&["--max-queue-wait-ms", "0"])
+            .unwrap_err()
+            .to_string();
+        assert!(zero.contains("0 is not allowed"), "{zero}");
+    }
+
+    #[test]
+    fn each_setting_has_its_environment_variable() {
+        use clap::CommandFactory as _;
+        let command = Options::command();
+        let env: Vec<(&str, Option<&str>)> = command
+            .get_arguments()
+            .map(|arg| {
+                (
+                    arg.get_id().as_str(),
+                    arg.get_env().and_then(|env| env.to_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env,
+            [
+                ("max_in_flight", Some("MOKEQL_MAX_IN_FLIGHT")),
+                ("max_queued", Some("MOKEQL_MAX_QUEUED")),
+                ("max_queue_wait_ms", Some("MOKEQL_MAX_QUEUE_WAIT_MS")),
+            ]
+        );
     }
 
     #[test]

@@ -52,6 +52,7 @@ pub mod memory;
 pub mod metadata;
 pub mod open_loop;
 pub mod otlp;
+pub mod overload_table;
 pub mod report;
 pub mod sessions;
 pub mod stack;

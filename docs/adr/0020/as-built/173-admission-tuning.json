@@ -1,0 +1,766 @@
+{
+  "wait_ms": 10.0,
+  "baseline": "main",
+  "rows": [
+    {
+      "build": "main",
+      "percent": 100,
+      "offered_rps": 3370.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 2232.9,
+        "median": 2473.7,
+        "max": 2733.0
+      },
+      "admitted_p99_us": {
+        "min": 368055.5,
+        "median": 376056.7,
+        "max": 403737.6
+      },
+      "p99_bound_us": {
+        "min": 18318.8,
+        "median": 20412.9,
+        "max": 36351.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 119082,
+      "admission_wait_max_us": 219052.0,
+      "shed": {
+        "wait_timeout": 51351
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 158013.1,
+        "median": 158647.6,
+        "max": 161568.6
+      }
+    },
+    {
+      "build": "L256",
+      "percent": 100,
+      "offered_rps": 3370.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 2748.1,
+        "median": 2999.8,
+        "max": 3213.3
+      },
+      "admitted_p99_us": {
+        "min": 246716.3,
+        "median": 301968.6,
+        "max": 316135.0
+      },
+      "p99_bound_us": {
+        "min": 17061.8,
+        "median": 18960.5,
+        "max": 20794.7
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 44515,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 20920
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 178197.5,
+        "median": 206382.5,
+        "max": 215336.4
+      }
+    },
+    {
+      "build": "L128",
+      "percent": 100,
+      "offered_rps": 3370.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1085.4,
+        "median": 1583.3,
+        "max": 2439.0
+      },
+      "admitted_p99_us": {
+        "min": 141585.6,
+        "median": 219786.7,
+        "max": 343402.8
+      },
+      "p99_bound_us": {
+        "min": 16100.6,
+        "median": 21678.2,
+        "max": 26092.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 70857,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 97990
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 86311.6,
+        "median": 139274.6,
+        "max": 248429.4
+      }
+    },
+    {
+      "build": "L96",
+      "percent": 100,
+      "offered_rps": 3370.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 651.8,
+        "median": 2509.4,
+        "max": 2622.2
+      },
+      "admitted_p99_us": {
+        "min": 98727.3,
+        "median": 107597.9,
+        "max": 307984.7
+      },
+      "p99_bound_us": {
+        "min": 17843.3,
+        "median": 21040.4,
+        "max": 41302.5
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 72558,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 84476
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 62109.6,
+        "median": 66591.3,
+        "max": 210041.9
+      }
+    },
+    {
+      "build": "L64",
+      "percent": 100,
+      "offered_rps": 3370.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 843.5,
+        "median": 1817.1,
+        "max": 1891.8
+      },
+      "admitted_p99_us": {
+        "min": 94032.7,
+        "median": 97073.0,
+        "max": 185101.1
+      },
+      "p99_bound_us": {
+        "min": 19279.3,
+        "median": 34008.3,
+        "max": 60978.3
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 81830,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 109097
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 58119.5,
+        "median": 65219.5,
+        "max": 128867.2
+      }
+    },
+    {
+      "build": "main",
+      "percent": 150,
+      "offered_rps": 5055.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1772.4,
+        "median": 2480.4,
+        "max": 2619.3
+      },
+      "admitted_p99_us": {
+        "min": 444817.0,
+        "median": 503615.3,
+        "max": 752360.4
+      },
+      "p99_bound_us": {
+        "min": 18318.8,
+        "median": 20412.9,
+        "max": 36351.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 137440,
+      "admission_wait_max_us": 368719.0,
+      "shed": {
+        "queue_full": 9223,
+        "wait_timeout": 157300
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 177489.8,
+        "median": 178083.4,
+        "max": 260685.1
+      }
+    },
+    {
+      "build": "L256",
+      "percent": 150,
+      "offered_rps": 5055.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 2115.8,
+        "median": 2440.6,
+        "max": 2454.9
+      },
+      "admitted_p99_us": {
+        "min": 340265.2,
+        "median": 349543.0,
+        "max": 380856.4
+      },
+      "p99_bound_us": {
+        "min": 17061.8,
+        "median": 18960.5,
+        "max": 20794.7
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 137594,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 163740
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 230804.8,
+        "median": 247976.5,
+        "max": 280833.1
+      }
+    },
+    {
+      "build": "L128",
+      "percent": 150,
+      "offered_rps": 5055.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 859.2,
+        "median": 1354.3,
+        "max": 1891.9
+      },
+      "admitted_p99_us": {
+        "min": 188022.6,
+        "median": 231009.9,
+        "max": 298628.5
+      },
+      "p99_bound_us": {
+        "min": 16100.6,
+        "median": 21678.2,
+        "max": 26092.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 73825,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "queue_full": 114,
+        "wait_timeout": 221743
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 126748.4,
+        "median": 152780.3,
+        "max": 201993.0
+      }
+    },
+    {
+      "build": "L96",
+      "percent": 150,
+      "offered_rps": 5055.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 419.6,
+        "median": 1600.6,
+        "max": 1689.2
+      },
+      "admitted_p99_us": {
+        "min": 143947.6,
+        "median": 171881.5,
+        "max": 373341.6
+      },
+      "p99_bound_us": {
+        "min": 17843.3,
+        "median": 21040.4,
+        "max": 41302.5
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 64904,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "queue_full": 3454,
+        "wait_timeout": 226323
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 97169.1,
+        "median": 113835.0,
+        "max": 243838.5
+      }
+    },
+    {
+      "build": "L64",
+      "percent": 150,
+      "offered_rps": 5055.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 736.3,
+        "median": 1352.3,
+        "max": 1636.1
+      },
+      "admitted_p99_us": {
+        "min": 93484.5,
+        "median": 103813.5,
+        "max": 172106.2
+      },
+      "p99_bound_us": {
+        "min": 19279.3,
+        "median": 34008.3,
+        "max": 60978.3
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 68094,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 229470
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 56968.3,
+        "median": 61234.7,
+        "max": 125435.6
+      }
+    },
+    {
+      "build": "main",
+      "percent": 200,
+      "offered_rps": 6740.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1506.9,
+        "median": 1905.5,
+        "max": 2785.9
+      },
+      "admitted_p99_us": {
+        "min": 388685.9,
+        "median": 765083.9,
+        "max": 998171.5
+      },
+      "p99_bound_us": {
+        "min": 18318.8,
+        "median": 20412.9,
+        "max": 36351.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 123960,
+      "admission_wait_max_us": 461736.0,
+      "shed": {
+        "queue_full": 64491,
+        "wait_timeout": 215231
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 149847.8,
+        "median": 288384.3,
+        "max": 372206.4
+      }
+    },
+    {
+      "build": "L256",
+      "percent": 200,
+      "offered_rps": 6740.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1364.4,
+        "median": 2403.9,
+        "max": 2758.5
+      },
+      "admitted_p99_us": {
+        "min": 345146.1,
+        "median": 368296.6,
+        "max": 488735.1
+      },
+      "p99_bound_us": {
+        "min": 17061.8,
+        "median": 18960.5,
+        "max": 20794.7
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 127947,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "queue_full": 54,
+        "wait_timeout": 273096
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 245597.0,
+        "median": 261975.2,
+        "max": 329623.6
+      }
+    },
+    {
+      "build": "L128",
+      "percent": 200,
+      "offered_rps": 6740.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 993.1,
+        "median": 1770.7,
+        "max": 1841.4
+      },
+      "admitted_p99_us": {
+        "min": 196489.8,
+        "median": 199560.0,
+        "max": 268397.8
+      },
+      "p99_bound_us": {
+        "min": 16100.6,
+        "median": 21678.2,
+        "max": 26092.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 87255,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "queue_full": 78,
+        "wait_timeout": 311504
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 128077.4,
+        "median": 134176.1,
+        "max": 184286.1
+      }
+    },
+    {
+      "build": "L96",
+      "percent": 200,
+      "offered_rps": 6740.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 471.1,
+        "median": 876.8,
+        "max": 1092.8
+      },
+      "admitted_p99_us": {
+        "min": 187043.3,
+        "median": 224076.8,
+        "max": 399632.5
+      },
+      "p99_bound_us": {
+        "min": 17843.3,
+        "median": 21040.4,
+        "max": 41302.5
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 38628,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "queue_full": 2591,
+        "wait_timeout": 352283
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 128602.3,
+        "median": 176752.9,
+        "max": 269325.9
+      }
+    },
+    {
+      "build": "L64",
+      "percent": 200,
+      "offered_rps": 6740.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 584.5,
+        "median": 1318.9,
+        "max": 1472.5
+      },
+      "admitted_p99_us": {
+        "min": 106304.8,
+        "median": 108229.3,
+        "max": 180679.4
+      },
+      "p99_bound_us": {
+        "min": 19279.3,
+        "median": 34008.3,
+        "max": 60978.3
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 62526,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "queue_full": 84,
+        "wait_timeout": 336086
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 61240.7,
+        "median": 62653.0,
+        "max": 122249.8
+      }
+    },
+    {
+      "build": "main",
+      "percent": 50,
+      "offered_rps": 1685.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1660.3,
+        "median": 1662.0,
+        "max": 1674.4
+      },
+      "admitted_p99_us": {
+        "min": 29074.6,
+        "median": 227842.2,
+        "max": 370089.6
+      },
+      "p99_bound_us": {
+        "min": 18318.8,
+        "median": 20412.9,
+        "max": 36351.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 1645,
+      "admission_wait_max_us": 275380.0,
+      "shed": {
+        "wait_timeout": 676
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 17809.4,
+        "median": 103693.0,
+        "max": 161317.0
+      }
+    },
+    {
+      "build": "L256",
+      "percent": 50,
+      "offered_rps": 1685.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1671.6,
+        "median": 1676.4,
+        "max": 1676.7
+      },
+      "admitted_p99_us": {
+        "min": 30093.5,
+        "median": 49133.3,
+        "max": 277802.7
+      },
+      "p99_bound_us": {
+        "min": 17061.8,
+        "median": 18960.5,
+        "max": 20794.7
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 337,
+      "admission_wait_max_us": 9975.0,
+      "shed": {
+        "wait_timeout": 115
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 6119.2,
+        "median": 30151.5,
+        "max": 174926.5
+      }
+    },
+    {
+      "build": "L128",
+      "percent": 50,
+      "offered_rps": 1685.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1648.0,
+        "median": 1675.7,
+        "max": 1675.8
+      },
+      "admitted_p99_us": {
+        "min": 77775.8,
+        "median": 84778.9,
+        "max": 177664.1
+      },
+      "p99_bound_us": {
+        "min": 16100.6,
+        "median": 21678.2,
+        "max": 26092.6
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 1580,
+      "admission_wait_max_us": 9994.0,
+      "shed": {
+        "wait_timeout": 619
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 44740.4,
+        "median": 50518.4,
+        "max": 121223.7
+      }
+    },
+    {
+      "build": "L96",
+      "percent": 50,
+      "offered_rps": 1685.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 652.8,
+        "median": 1422.5,
+        "max": 1675.7
+      },
+      "admitted_p99_us": {
+        "min": 66321.0,
+        "median": 192638.3,
+        "max": 422450.0
+      },
+      "p99_bound_us": {
+        "min": 17843.3,
+        "median": 21040.4,
+        "max": 41302.5
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 13368,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 25590
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 35664.2,
+        "median": 134537.3,
+        "max": 315307.5
+      }
+    },
+    {
+      "build": "L64",
+      "percent": 50,
+      "offered_rps": 1685.0,
+      "runs": 3,
+      "goodput_rps": {
+        "min": 1251.1,
+        "median": 1656.6,
+        "max": 1674.8
+      },
+      "admitted_p99_us": {
+        "min": 44522.7,
+        "median": 91280.3,
+        "max": 155930.1
+      },
+      "p99_bound_us": {
+        "min": 19279.3,
+        "median": 34008.3,
+        "max": 60978.3
+      },
+      "p99_within": 0,
+      "admitted_after_wait": 12058,
+      "admission_wait_max_us": 9999.0,
+      "shed": {
+        "wait_timeout": 8959
+      },
+      "failed": 0,
+      "connector_p99_us": {
+        "min": 25341.0,
+        "median": 51083.5,
+        "max": 108863.6
+      }
+    }
+  ],
+  "verdicts": [
+    {
+      "build": "main",
+      "wait_held": false,
+      "p99_held": false,
+      "goodput_vs_baseline": [
+        {
+          "percent": 150,
+          "pct_of_baseline": 100.0,
+          "compared": "at-least"
+        },
+        {
+          "percent": 200,
+          "pct_of_baseline": 100.0,
+          "compared": "at-least"
+        }
+      ],
+      "all_met": false
+    },
+    {
+      "build": "L256",
+      "wait_held": true,
+      "p99_held": false,
+      "goodput_vs_baseline": [
+        {
+          "percent": 150,
+          "pct_of_baseline": 98.4,
+          "compared": "within-noise"
+        },
+        {
+          "percent": 200,
+          "pct_of_baseline": 126.2,
+          "compared": "at-least"
+        }
+      ],
+      "all_met": false
+    },
+    {
+      "build": "L128",
+      "wait_held": true,
+      "p99_held": false,
+      "goodput_vs_baseline": [
+        {
+          "percent": 150,
+          "pct_of_baseline": 54.6,
+          "compared": "lower"
+        },
+        {
+          "percent": 200,
+          "pct_of_baseline": 92.9,
+          "compared": "within-noise"
+        }
+      ],
+      "all_met": false
+    },
+    {
+      "build": "L96",
+      "wait_held": true,
+      "p99_held": false,
+      "goodput_vs_baseline": [
+        {
+          "percent": 150,
+          "pct_of_baseline": 64.5,
+          "compared": "lower"
+        },
+        {
+          "percent": 200,
+          "pct_of_baseline": 46.0,
+          "compared": "lower"
+        }
+      ],
+      "all_met": false
+    },
+    {
+      "build": "L64",
+      "wait_held": true,
+      "p99_held": false,
+      "goodput_vs_baseline": [
+        {
+          "percent": 150,
+          "pct_of_baseline": 54.5,
+          "compared": "lower"
+        },
+        {
+          "percent": 200,
+          "pct_of_baseline": 69.2,
+          "compared": "lower"
+        }
+      ],
+      "all_met": false
+    }
+  ]
+}

@@ -484,6 +484,36 @@ mod tests {
         assert_eq!(header(&response, "retry-after"), None);
     }
 
+    /// A request handed the permit within W but polled only after W gets the
+    /// `wait_timeout` `503` with its whole wait, and never reaches the
+    /// routes (#173).
+    #[tokio::test(start_paused = true)]
+    async fn a_request_woken_after_w_gets_the_wait_timeout_503() {
+        let stub = Stub::new();
+        let (admission, routes) = routes(&stub, 1, 4, 10);
+        let held = send(&routes, "/graphql", "0").await;
+        let late = routes.clone().oneshot(request("/graphql", "quick-1"));
+        let mut late = std::pin::pin!(late);
+        assert!(crate::tests::poll_once(late.as_mut()).is_pending());
+        assert_eq!(admission.waiting(), 1);
+        tokio::time::advance(Duration::from_millis(4)).await;
+        stub.release.notify_one();
+        assert_eq!(body(held.await.unwrap()).await, "0");
+        tokio::time::advance(Duration::from_millis(20)).await;
+        let shed = late.await.unwrap();
+        assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(header(&shed, "retry-after"), Some("1"));
+        assert_eq!(
+            header(&shed, mokeql_brand::OVERLOAD_REASON_HEADER),
+            Some("wait_timeout")
+        );
+        let timing = timing(&shed);
+        assert_eq!(names(&timing), ["admission_wait", "total"]);
+        assert!(timing[0].1 > Duration::from_millis(10), "{timing:?}");
+        assert_eq!(stub.arrived(), ["0"]);
+        assert_eq!((admission.in_flight(), admission.waiting()), (0, 0));
+    }
+
     /// The response's `Server-Timing` as (name, duration).
     fn timing(response: &Response) -> Vec<(String, Duration)> {
         header(response, "server-timing")

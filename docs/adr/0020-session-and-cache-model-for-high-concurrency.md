@@ -264,3 +264,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: verified-token cache counters at /metrics, and the load test's measured hit ratio (#166)](0020/as-built/166-verified-token-cache-counters.md)
 - [As built: admission control, a 503 with Retry-After and a reason header (#164)](0020/as-built/164-admission-control.md)
 - [As built: a connection bound per node, 65,536 by default, and the same 503 past it (#165)](0020/as-built/165-connection-bound.md)
+- [As built: L, Q and W as settings, the wait bound held, and a run over L = 64 to 256 (#173)](0020/as-built/173-admission-tuning.md)
