@@ -256,7 +256,7 @@
           ]
         },
         "allowedSkew": {
-          "description": "Allowed leeway (in seconds) to the `exp` validation to account for clock skew.",
+          "description": "Allowed leeway (in seconds) to the `exp` and `nbf` validation to account for clock skew. Unset: 60.",
           "type": [
             "integer",
             "null"
