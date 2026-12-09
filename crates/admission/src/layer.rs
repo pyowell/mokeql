@@ -93,6 +93,16 @@ where
                 inner: self.inner.call(request),
             };
         };
+        if request.extensions().get::<ConnectionRefused>().is_some() {
+            return ResponseFuture::Ready {
+                response: Some(shed_with_headers(
+                    shed_response,
+                    Shed::ConnectionBound,
+                    None,
+                    Instant::now(),
+                )),
+            };
+        }
         if let Some(admitted) = self.admission.try_admit() {
             return ResponseFuture::Admitted {
                 inner: self.inner.call(request),
@@ -163,6 +173,14 @@ where
         }
     }
 }
+
+/// A request extension that marks the first request of a connection past
+/// the node's connection bound ([`crate::connections`]): the layer answers
+/// it with the `503` of [`Shed::ConnectionBound`] in the route's shape, so
+/// it passes the same outer layers as the others (CORS, compression). An
+/// exempt path is served as usual.
+#[derive(Debug, Clone, Copy)]
+pub struct ConnectionRefused;
 
 /// The route's `503` with `Retry-After: 1`, the reason header and
 /// `Server-Timing`: the wait, if any, and the time since the request came

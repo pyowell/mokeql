@@ -382,6 +382,11 @@ pub struct AdmissionSeen {
 /// The `admission_wait` stage of `Server-Timing`, always first when there.
 const ADMISSION_WAIT: &str = "admission_wait";
 
+/// The reason of a `503` refused at the connection bound (ADR 0020 section
+/// 4, #165): the engine closes that connection after it, and the record
+/// counts it as **refused**, apart from admission control's sheds.
+pub const CONNECTION_BOUND: &str = "connection_bound";
+
 impl AdmissionSeen {
     pub fn of(status: StatusCode, headers: &HeaderMap) -> Self {
         let timing = headers
@@ -747,6 +752,10 @@ impl Ctx {
         match &result {
             Err(_) => session.senders[node] = None,
             Ok((status, _, _)) if *status == StatusCode::OK => session.verified(node),
+            // Refused at the bound: the engine has closed the connection.
+            Ok((_, _, seen)) if seen.reason.as_deref() == Some(CONNECTION_BOUND) => {
+                session.senders[node] = None;
+            }
             Ok(_) => {}
         }
         (result, opened)
@@ -838,6 +847,8 @@ struct Record {
     error_samples: Vec<String>,
     /// Connections opened again after one failed.
     reconnects: u64,
+    /// `503`s of [`CONNECTION_BOUND`]: connections refused at the bound.
+    refused: u64,
     /// The successful requests that were traced.
     traced: Vec<TracedRequest>,
     /// Those whose token the verified-token cache cannot have held
@@ -868,6 +879,10 @@ impl Record {
                 return true;
             }
             Outcome::Shed => {
+                if seen.reason.as_deref() == Some(CONNECTION_BOUND) {
+                    self.refused += 1;
+                    return false;
+                }
                 self.shed.push(ns);
                 self.shed_without_retry_after += u64::from(!seen.retry_after);
                 *self
@@ -1012,6 +1027,10 @@ pub struct ConnectReport {
     /// Sessions whose connection or first request failed.
     pub errors: u64,
     pub shed: u64,
+    /// Sessions whose first request was refused at the connection bound,
+    /// and their connection closed.
+    #[serde(default)]
+    pub refused: u64,
     pub error_samples: Vec<String>,
     pub elapsed_s: f64,
     /// Each first request, from connecting to its last byte.
@@ -1031,8 +1050,12 @@ pub struct StepReport {
     pub requests: u64,
     pub errors: u64,
     pub error_samples: Vec<String>,
-    /// `503`s.
+    /// `503`s of admission control.
     pub shed: u64,
+    /// `503`s of the connection bound ([`CONNECTION_BOUND`]): requests of
+    /// sessions refused a connection, each on a connection of its own.
+    #[serde(default)]
+    pub refused: u64,
     /// The successful requests, from their scheduled start.
     pub latency_us: Option<Latency>,
     /// The shed requests, from their scheduled start.
@@ -1204,6 +1227,7 @@ pub async fn run(
         connected: all.iter().filter(|s| s.connected()).count() as u64,
         errors: connect_record.errors,
         shed: connect_record.shed.len() as u64,
+        refused: connect_record.refused,
         error_samples: connect_record.error_samples,
         elapsed_s: round1(connect_elapsed.as_secs_f64()),
         latency_us: latency(connect_record.ok),
@@ -1325,6 +1349,7 @@ pub async fn run(
                 requests: record.ok.len() as u64,
                 errors: record.errors,
                 error_samples: record.error_samples,
+                refused: record.refused,
                 shed: record.shed.len() as u64,
                 goodput_rps: round1(record.ok.len() as f64 / seconds as f64),
                 latency_us: latency(record.ok),

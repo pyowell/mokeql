@@ -20,6 +20,11 @@
 //! returned its response head; the body, already buffered on every route,
 //! is written after. A WebSocket upgrade holds one only until its `101`.
 //!
+//! **The connection bound** ([`connections`], ADR 0020 section 4) is the
+//! server's, not the layer's: a connection past it gets the same `503`
+//! ([`ConnectionRefused`], [`Shed::ConnectionBound`]) on its first request,
+//! answered by the layer.
+//!
 //! **Request coalescing** ([ADR 0018], #120, not on main). A request that
 //! joins a connector flight is still a request in flight: it is admitted here
 //! like any other and holds its permit, which is what bounds the flight map
@@ -29,6 +34,7 @@
 //! [ADR 0020]: ../../docs/adr/0020-session-and-cache-model-for-high-concurrency.md
 //! [ADR 0018]: ../../docs/adr/0018-request-coalescing-at-the-connector-client.md
 
+pub mod connections;
 mod layer;
 pub mod metrics;
 
@@ -41,8 +47,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 pub use layer::{
-    ADMISSION_WAIT, AdmissionLayer, AdmissionService, Classify, OVERLOADED_MESSAGE, ResponseFuture,
-    ShedResponse, prepend_admission_wait,
+    ADMISSION_WAIT, AdmissionLayer, AdmissionService, Classify, ConnectionRefused,
+    OVERLOADED_MESSAGE, ResponseFuture, ShedResponse, prepend_admission_wait,
 };
 use metrics::Metrics;
 
@@ -73,6 +79,11 @@ pub enum Shed {
     QueueFull,
     /// The request waited W without getting a permit.
     WaitTimeout,
+    /// The request came on a new connection past the node's connection
+    /// bound ([`connections`], ADR 0020 section 4); the connection is closed
+    /// after the answer. Counted by [`connections::ConnectionBound`], not by
+    /// admission's shed counter.
+    ConnectionBound,
 }
 
 impl Shed {
@@ -81,6 +92,7 @@ impl Shed {
         match self {
             Self::QueueFull => "queue_full",
             Self::WaitTimeout => "wait_timeout",
+            Self::ConnectionBound => "connection_bound",
         }
     }
 }
@@ -231,6 +243,7 @@ mod tests {
     fn the_reasons_are_the_header_values() {
         assert_eq!(Shed::QueueFull.reason(), "queue_full");
         assert_eq!(Shed::WaitTimeout.reason(), "wait_timeout");
+        assert_eq!(Shed::ConnectionBound.reason(), "connection_bound");
     }
 
     #[tokio::test(start_paused = true)]

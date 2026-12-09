@@ -160,8 +160,14 @@ pub struct FleetArgs {
     /// Run only the overload rounds (H4), at this C_rps in requests per
     /// second, with no calibration, no steps to find C_rps, no H6 and no
     /// full-cache runs: to compare builds past capacity (#164).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "over_bound_at")]
     pub overload_at: Option<f64>,
+    /// Run only H6, over the bound, at this rate in requests per second:
+    /// each round one node with `--h6-sessions` sessions and the steps 10 %
+    /// and 100 % of the rate, with no calibration and no single-user pass;
+    /// to compare builds at the connection bound (#165).
+    #[arg(long)]
+    pub over_bound_at: Option<f64>,
 }
 
 /// Which cores each part of the run is pinned to (`taskset` lists).
@@ -219,6 +225,9 @@ pub struct Point {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub error_samples: Vec<String>,
     pub shed: u64,
+    /// Requests refused at the connection bound (H6), apart from `shed`.
+    #[serde(default)]
+    pub refused: u64,
     pub reconnects: u64,
     pub connections_open: u64,
     pub p50_us: Option<f64>,
@@ -279,6 +288,7 @@ impl Point {
             errors: step.errors,
             error_samples: step.error_samples.iter().take(3).cloned().collect(),
             shed: step.shed,
+            refused: step.refused,
             reconnects: step.reconnects,
             connections_open: step.connections_open,
             p50_us: lat(step.latency_us.as_ref(), |l| l.p50),
@@ -331,6 +341,9 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connect_error_samples: Vec<String>,
     pub connect_shed: u64,
+    /// Sessions refused at the connection bound (H6) on their first request.
+    #[serde(default)]
+    pub connect_refused: u64,
     pub connect_s: f64,
     pub memory: Option<MemoryReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -671,6 +684,9 @@ pub struct FleetSettings {
     /// `--overload-at`: only the overload rounds were run, at this C_rps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overload_at: Option<f64>,
+    /// `--over-bound-at`: only H6 was run, at this rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_bound_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1014,6 +1030,7 @@ impl Fleet<'_> {
             connect_errors: open.connect.errors,
             connect_error_samples: open.connect.error_samples.iter().take(3).cloned().collect(),
             connect_shed: open.connect.shed,
+            connect_refused: open.connect.refused,
             connect_s: open.connect.elapsed_s,
             role_check_failures: open
                 .role_check
@@ -1081,6 +1098,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         flat_pct: FLAT_PCT,
         light_pct: LIGHT_PCT,
         overload_at: args.overload_at,
+        over_bound_at: args.over_bound_at,
     };
 
     let stem = out
@@ -1138,8 +1156,9 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
     let mut runs: Vec<RunRecord> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     let mut engine_failures: Vec<String> = Vec::new();
-    // `--overload-at` runs the overload rounds alone, with no calibration.
-    let calibrated = if args.overload_at.is_some() {
+    // `--overload-at` and `--over-bound-at` run their rounds alone, with no
+    // calibration.
+    let calibrated = if args.overload_at.is_some() || args.over_bound_at.is_some() {
         None
     } else {
         crate::say("calibrating one node");
@@ -1188,6 +1207,26 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
                 at(RunKind::Overload, round, Http::Http1, 1, base, overload),
                 &mut runs,
             );
+        }
+    }
+    if let Some(rate) = args.over_bound_at {
+        crate::say(&format!(
+            "over the bound only, {h6_sessions} sessions at {rate} req/s"
+        ));
+        for round in 1..=args.rounds {
+            let over_bound = Pass {
+                sessions: h6_sessions,
+                single: false,
+                ..at(
+                    RunKind::OverBound,
+                    round,
+                    Http::Http1,
+                    1,
+                    rate,
+                    &[LIGHT_PCT, 100],
+                )
+            };
+            run(&mut fleet, over_bound, &mut runs);
         }
     }
     if let Some(calibration) = &calibration {
@@ -1725,11 +1764,16 @@ pub fn targets(
 
     // H2a: C_conn is the run's sessions, or H6's when its step at C_rps
     // passed too.
-    let over = levels.over_bound.first();
+    let over = levels.over_bound.last();
     let c_conn = if c_rps.is_none() {
         None
     } else if over.is_some_and(|l| l.status == Status::Pass) {
-        Some(h6_sessions)
+        // The sessions that held a connection: H6's, up to the bound.
+        of_kind(runs, RunKind::OverBound)
+            .iter()
+            .map(|r| r.connected)
+            .min()
+            .or(Some(h6_sessions))
     } else {
         Some(sessions)
     };
@@ -1846,44 +1890,72 @@ pub fn targets(
     ));
 
     // H6.
-    let bound_run = runs.iter().find(|r| r.kind == RunKind::OverBound);
-    let h6 = match bound_run {
-        Some(r) if r.connected > CONNECTION_BOUND && r.connect_shed == 0 => Status::Fail,
-        Some(r) if r.connect_shed > 0 && over.is_some_and(|l| l.status == Status::Pass) => {
-            Status::Pass
-        }
-        Some(_) => Status::Fail,
-        None => Status::NotMeasured,
+    let bound_runs = of_kind(runs, RunKind::OverBound);
+    let h6 = h6_status(&bound_runs, over);
+    // Each run's figure, in round order.
+    let each = |f: fn(&RunRecord) -> u64| {
+        bound_runs
+            .iter()
+            .map(|&r| f(r).to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     out.push(verdict(
         "H6",
         h6,
-        bound_run.map_or_else(
-            || "not run".into(),
-            |r| {
-                format!(
-                    "{} sessions against a bound of {}: {} connected, {} refused with 503, {} \
-                     failed; the connected sessions' p99 {} of the {LIGHT_PCT} % step, the \
-                     median of the one-node rounds' (single-user, for reference: {}; no bound \
-                     on this build)",
-                    r.sessions,
-                    CONNECTION_BOUND,
-                    r.connected,
-                    r.connect_shed,
-                    r.connect_errors,
-                    pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
-                    pct(over.and_then(|l| l.p99_vs_single_pct.as_ref())),
-                )
-            },
-        ),
+        if bound_runs.is_empty() {
+            "not run".into()
+        } else {
+            format!(
+                "{} sessions against a bound of {}, per run ({} run(s)): {} connected; {} refused \
+                 with 503 (connection_bound); {} shed; {} failed; in the steps {} requests \
+                 refused; the connected sessions' p99 at the last step {} of the {LIGHT_PCT} % \
+                 step (single-user, for reference: {})",
+                bound_runs[0].sessions,
+                CONNECTION_BOUND,
+                bound_runs.len(),
+                each(|r| r.connected),
+                each(|r| r.connect_refused),
+                each(|r| r.connect_shed),
+                each(|r| r.connect_errors),
+                each(|r| r.steps.iter().map(|p| p.refused).sum()),
+                pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
+                pct(over.and_then(|l| l.p99_vs_single_pct.as_ref())),
+            )
+        },
         format!(
-            "run once; its p99 against the {LIGHT_PCT} % step: {}",
+            "p99 at the last step against the {LIGHT_PCT} % step: {}",
             spread_of(over.and_then(|l| l.p99_vs_light_pct.as_ref()))
         ),
         "past the bound, a new connection's first request gets 503 and is closed; connected \
          sessions keep H2's latency",
     ));
     out
+}
+
+/// spec 02 H6 over the runs over the bound and their last level (at
+/// C_rps): **pass** when, in every run, no session connected past the
+/// bound, every session that did not connect was refused with the `503`
+/// of the bound, none failed or timed out, and the connected sessions'
+/// last step passed (flat against the light step). **Fail** when a run
+/// connected past the bound, or a session failed; the last step's
+/// backend-bound or failing status otherwise.
+pub fn h6_status(bound_runs: &[&RunRecord], last: Option<&Level>) -> Status {
+    if bound_runs.is_empty() {
+        return Status::NotMeasured;
+    }
+    let bounded = bound_runs.iter().all(|r| {
+        r.connected <= CONNECTION_BOUND
+            && r.connect_errors == 0
+            && r.connect_refused > 0
+            && r.connected + r.connect_refused == r.sessions
+    });
+    match last.map(|l| l.status) {
+        _ if !bounded => Status::Fail,
+        Some(Status::Pass) => Status::Pass,
+        Some(Status::BackendBound) => Status::BackendBound,
+        _ => Status::Fail,
+    }
 }
 
 /// What spec 02 H4 (a) asks.
@@ -2316,6 +2388,7 @@ mod tests {
             connect_errors: 0,
             connect_error_samples: Vec::new(),
             connect_shed: 0,
+            connect_refused: 0,
             connect_s: 1.0,
             memory: None,
             token_cache_fill: None,
@@ -2496,6 +2569,38 @@ mod tests {
         let mut l = levels(&[&run], &[]).remove(0);
         (l.percent, l.offered_rps, l.status) = (percent, rps, status);
         l
+    }
+
+    /// H6 passes only when no run connected past the bound, every other
+    /// session was refused with the bound's `503`, none failed, and the
+    /// connected sessions' last step passed.
+    #[test]
+    fn h6_needs_every_extra_session_refused_and_the_connected_ones_flat() {
+        let bound = CONNECTION_BOUND;
+        let over = |connected: u64, refused: u64, errors: u64| RunRecord {
+            kind: RunKind::OverBound,
+            sessions: bound + 100,
+            connected,
+            connect_refused: refused,
+            connect_errors: errors,
+            ..record(point(1.0, 1.0, 1.0), vec![point(1.0, 1.0, 1.0)])
+        };
+        let pass = level_at(100, 1000.0, Status::Pass);
+        let backend = level_at(100, 1000.0, Status::BackendBound);
+        let held = over(bound, 100, 0);
+        assert_eq!(h6_status(&[&held, &held], Some(&pass)), Status::Pass);
+        assert_eq!(h6_status(&[&held], Some(&backend)), Status::BackendBound);
+        assert_eq!(
+            h6_status(&[&held], Some(&level_at(100, 1000.0, Status::Fail))),
+            Status::Fail
+        );
+        // No bound (main before #165): every session connected.
+        let unbounded = over(bound + 100, 0, 0);
+        assert_eq!(h6_status(&[&unbounded], Some(&pass)), Status::Fail);
+        // One extra session timed out instead of being refused.
+        let timed_out = over(bound, 99, 1);
+        assert_eq!(h6_status(&[&held, &timed_out], Some(&pass)), Status::Fail);
+        assert_eq!(h6_status(&[], Some(&pass)), Status::NotMeasured);
     }
 
     /// Both capacities ended on backend-bound steps, the pair's at 1.5

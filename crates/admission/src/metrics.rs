@@ -119,7 +119,7 @@ pub fn render(s: &Snapshot, out: &mut String) {
     );
 }
 
-fn head(out: &mut String, name: &str, kind: &str, help: &str) {
+pub(crate) fn head(out: &mut String, name: &str, kind: &str, help: &str) {
     for part in [
         "# HELP ",
         name,
@@ -135,7 +135,7 @@ fn head(out: &mut String, name: &str, kind: &str, help: &str) {
     }
 }
 
-fn sample(out: &mut String, name: &str, labels: &str, value: &str) {
+pub(crate) fn sample(out: &mut String, name: &str, labels: &str, value: &str) {
     for part in [name, labels, " ", value, "\n"] {
         out.push_str(part);
     }
@@ -170,6 +170,8 @@ impl Metrics {
         match shed {
             Shed::QueueFull => &self.shed_queue_full,
             Shed::WaitTimeout => &self.shed_wait_timeout,
+            // Not admission's: `mokeql_connections_refused_total` counts it.
+            Shed::ConnectionBound => return,
         }
         .fetch_add(1, Relaxed);
         if let Some(waited) = waited {

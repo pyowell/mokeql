@@ -1,0 +1,1796 @@
+{
+  "ticket": 165,
+  "command": "latency-harness fleet --workload crates/latency-harness/workloads/fleet.json --over-bound-at 1011 --rounds 3",
+  "note": "before: main (b4c06368) engine; after: this branch; the same branch harness for both, built and measured on one boat large sandbox",
+  "before": {
+    "harness": "latency-harness 3.0.0",
+    "workload": {
+      "name": "fleet",
+      "file": "crates/latency-harness/workloads/fleet.json",
+      "endpoint": "/graphql",
+      "requests": [
+        {
+          "name": "album_by_id",
+          "query": "query AlbumById($albumId: Int!) { AlbumByID(AlbumId: $albumId) { AlbumId Title } }",
+          "variables": null,
+          "operation_name": "AlbumById",
+          "headers": {},
+          "draw": {
+            "albumId": {
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "tracks_50",
+          "query": "query Tracks50($offset: Int!) { Track(limit: 50, offset: $offset, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId GenreId } }",
+          "variables": null,
+          "operation_name": "Tracks50",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                50,
+                100
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "albums_artist_50",
+          "query": "query AlbumsArtist50($offset: Int!) { Album(limit: 50, offset: $offset, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }",
+          "variables": null,
+          "operation_name": "AlbumsArtist50",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                50,
+                100
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "artists_albums_tracks",
+          "query": "query ArtistsAlbumsTracks($offset: Int!) { Artist(limit: 10, offset: $offset, order_by: {ArtistId: Asc}) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }",
+          "variables": null,
+          "operation_name": "ArtistsAlbumsTracks",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                10,
+                20
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "tracks_by_album",
+          "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+          "variables": null,
+          "operation_name": "TracksByAlbum",
+          "headers": {},
+          "draw": {
+            "albumId": {
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        }
+      ],
+      "warmup": {
+        "seconds": 5
+      },
+      "measure": {
+        "seconds": 20
+      },
+      "seed": 134,
+      "users": [
+        {
+          "name": "single-user",
+          "role": "artist",
+          "session_variables": {
+            "x-mokeql-artist-id": 1
+          }
+        }
+      ]
+    },
+    "stamp": {
+      "engine_commit": "b4c06368cf7200f14caa9b1e22becb03ce28881f",
+      "engine_dirty": true,
+      "upstream_commit": "4e6f996bbe45c0f7e7497c7b13bbe022c456f1d5",
+      "upstream_origin_rev_id": "cc07047a7edb961dd9d9f2804a91cb4ba9e7b770"
+    },
+    "machine": {
+      "sandbox_type": "large",
+      "cpus": 8,
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "memory_total_bytes": 16768798720,
+    "started_at": "2026-12-09T19:12:55Z",
+    "finished_at": "2026-12-09T19:22:24Z",
+    "elapsed_s": 569.1,
+    "layout": {
+      "nodes": [
+        "0",
+        "1"
+      ],
+      "backend": "2-5",
+      "harness": "6-7"
+    },
+    "connector": "ndc-postgres (docker-compose.yaml service postgres_connector_ndc_v01), its pool at the configuration's default of 50 connections",
+    "database": "Postgres 16 with PostGIS (service postgres), max_connections 1000, fsync off",
+    "settings": {
+      "rounds": 3,
+      "sessions": 50000,
+      "steps": [
+        10,
+        20,
+        30,
+        40,
+        50,
+        60,
+        70,
+        80,
+        90,
+        100
+      ],
+      "step_seconds": 20,
+      "single_sessions": 200,
+      "single_rate": 40.0,
+      "single_seconds": 45,
+      "h6_sessions": 72090,
+      "stages_one_in": 20,
+      "single_stages_one_in": 5,
+      "connection_bound": 65536,
+      "flat_pct": 105.0,
+      "light_pct": 10,
+      "over_bound_at": 1011.0
+    },
+    "calibration": null,
+    "runs": [
+      {
+        "kind": "over_bound",
+        "round": 1,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 72090,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 0,
+        "connect_s": 95.4,
+        "memory": {
+          "pid": 36846,
+          "http": "http1",
+          "sessions": 72090,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.086,
+            "rss_bytes": 69881856,
+            "tcp": {
+              "inuse": 20,
+              "orphan": 0,
+              "tw": 21,
+              "alloc": 47,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 106.454,
+            "rss_bytes": 2190970880,
+            "tcp": {
+              "inuse": 72172,
+              "orphan": 0,
+              "tw": 0,
+              "alloc": 144573,
+              "mem_bytes": 2256896
+            }
+          },
+          "per_session_bytes": 29422.8,
+          "budget_bytes": 16384,
+          "within_budget": false,
+          "idle_after_steps": {
+            "at_s": 152.373,
+            "rss_bytes": 2211422208,
+            "tcp": {
+              "inuse": 72190,
+              "orphan": 0,
+              "tw": 26,
+              "alloc": 144644,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 29706.5,
+          "growth_pct": 1.0
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 97.0,
+            "requests": 1940,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 72090,
+            "p50_us": 3571.4,
+            "p99_us": 9324.6,
+            "settled_p99_us": 8325.2,
+            "rss_bytes": 2193489920,
+            "connector_p50_us": 1846.2,
+            "connector_p99_us": 4399.3,
+            "engine_overhead_p99_us": 271554.6,
+            "auth_p50_us": 51.9,
+            "auth_p99_us": 152.9,
+            "jwt_claims_p50_us": 37.2,
+            "jwt_claims_p99_us": 117.3,
+            "jwt_claims_must_miss_p50_us": 39.3,
+            "jwt_claims_may_hit_p50_us": 10.9,
+            "tier1_hit_pct": 85.6,
+            "ideal_tier1_hit_pct": 89.6,
+            "ideal_verified_token_hit_pct": 7.0,
+            "traces": 90,
+            "token_cache": {
+              "hits": 134,
+              "misses": 1827,
+              "hit_pct": 6.8,
+              "inserts": 1827,
+              "evicted_size": 0,
+              "evicted_expiry": 8901,
+              "evicted_key_change": 0,
+              "entries": 3070,
+              "weighed_bytes": 4482844,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 1015.1,
+            "requests": 20301,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 72090,
+            "p50_us": 7204.1,
+            "p99_us": 49533.7,
+            "settled_p99_us": 53360.5,
+            "rss_bytes": 2211422208,
+            "connector_p50_us": 4361.5,
+            "connector_p99_us": 36248.8,
+            "engine_overhead_p99_us": 20610.0,
+            "auth_p50_us": 33.8,
+            "auth_p99_us": 298.4,
+            "jwt_claims_p50_us": 22.3,
+            "jwt_claims_p99_us": 165.3,
+            "jwt_claims_must_miss_p50_us": 24.0,
+            "jwt_claims_may_hit_p50_us": 7.2,
+            "tier1_hit_pct": 87.3,
+            "ideal_tier1_hit_pct": 90.0,
+            "ideal_verified_token_hit_pct": 14.7,
+            "traces": 1023,
+            "token_cache": {
+              "hits": 2966,
+              "misses": 17314,
+              "hit_pct": 14.6,
+              "inserts": 17314,
+              "evicted_size": 0,
+              "evicted_expiry": 2067,
+              "evicted_key_change": 0,
+              "entries": 18293,
+              "weighed_bytes": 26727836,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r1-loaded.json"
+        ]
+      },
+      {
+        "kind": "over_bound",
+        "round": 2,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 72090,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 0,
+        "connect_s": 139.1,
+        "memory": {
+          "pid": 39217,
+          "http": "http1",
+          "sessions": 72090,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.314,
+            "rss_bytes": 64774144,
+            "tcp": {
+              "inuse": 16,
+              "orphan": 0,
+              "tw": 65536,
+              "alloc": 132,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 150.382,
+            "rss_bytes": 2229776384,
+            "tcp": {
+              "inuse": 72170,
+              "orphan": 0,
+              "tw": 0,
+              "alloc": 144565,
+              "mem_bytes": 2338816
+            }
+          },
+          "per_session_bytes": 30031.9,
+          "budget_bytes": 16384,
+          "within_budget": false,
+          "idle_after_steps": {
+            "at_s": 196.252,
+            "rss_bytes": 2250334208,
+            "tcp": {
+              "inuse": 72162,
+              "orphan": 0,
+              "tw": 16,
+              "alloc": 144535,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 30317.1,
+          "growth_pct": 0.9
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 97.0,
+            "requests": 1940,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 72090,
+            "p50_us": 3264.1,
+            "p99_us": 6796.5,
+            "settled_p99_us": 6619.8,
+            "rss_bytes": 2231861248,
+            "connector_p50_us": 1488.5,
+            "connector_p99_us": 3068.2,
+            "engine_overhead_p99_us": 5576.9,
+            "auth_p50_us": 42.8,
+            "auth_p99_us": 1360.8,
+            "jwt_claims_p50_us": 34.6,
+            "jwt_claims_p99_us": 1336.5,
+            "jwt_claims_must_miss_p50_us": 36.5,
+            "jwt_claims_may_hit_p50_us": 8.8,
+            "tier1_hit_pct": 87.5,
+            "ideal_tier1_hit_pct": 89.9,
+            "ideal_verified_token_hit_pct": 10.2,
+            "traces": 88,
+            "token_cache": {
+              "hits": 188,
+              "misses": 1761,
+              "hit_pct": 9.6,
+              "inserts": 1761,
+              "evicted_size": 0,
+              "evicted_expiry": 10269,
+              "evicted_key_change": 0,
+              "entries": 3827,
+              "weighed_bytes": 5590020,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 1015.1,
+            "requests": 20301,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 72090,
+            "p50_us": 3073.9,
+            "p99_us": 7444.9,
+            "settled_p99_us": 7557.5,
+            "rss_bytes": 2250334208,
+            "connector_p50_us": 1489.8,
+            "connector_p99_us": 5019.8,
+            "engine_overhead_p99_us": 3602.4,
+            "auth_p50_us": 26.9,
+            "auth_p99_us": 94.5,
+            "jwt_claims_p50_us": 18.4,
+            "jwt_claims_p99_us": 80.3,
+            "jwt_claims_must_miss_p50_us": 19.4,
+            "jwt_claims_may_hit_p50_us": 6.2,
+            "tier1_hit_pct": 88.4,
+            "ideal_tier1_hit_pct": 90.0,
+            "ideal_verified_token_hit_pct": 14.7,
+            "traces": 1025,
+            "token_cache": {
+              "hits": 2958,
+              "misses": 17334,
+              "hit_pct": 14.6,
+              "inserts": 17334,
+              "evicted_size": 0,
+              "evicted_expiry": 2857,
+              "evicted_key_change": 0,
+              "entries": 18247,
+              "weighed_bytes": 26660252,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r2-loaded.json"
+        ]
+      },
+      {
+        "kind": "over_bound",
+        "round": 3,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 72090,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 0,
+        "connect_s": 132.6,
+        "memory": {
+          "pid": 42184,
+          "http": "http1",
+          "sessions": 72090,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.151,
+            "rss_bytes": 66543616,
+            "tcp": {
+              "inuse": 17,
+              "orphan": 0,
+              "tw": 65536,
+              "alloc": 133,
+              "mem_bytes": 196608
+            }
+          },
+          "idle_sessions": {
+            "at_s": 143.708,
+            "rss_bytes": 2234159104,
+            "tcp": {
+              "inuse": 72179,
+              "orphan": 0,
+              "tw": 0,
+              "alloc": 144598,
+              "mem_bytes": 1372160
+            }
+          },
+          "per_session_bytes": 30068.2,
+          "budget_bytes": 16384,
+          "within_budget": false,
+          "idle_after_steps": {
+            "at_s": 189.639,
+            "rss_bytes": 2254348288,
+            "tcp": {
+              "inuse": 72179,
+              "orphan": 0,
+              "tw": 18,
+              "alloc": 144597,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 30348.2,
+          "growth_pct": 0.9
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 97.0,
+            "requests": 1940,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 72090,
+            "p50_us": 5581.6,
+            "p99_us": 21568.6,
+            "settled_p99_us": 14919.3,
+            "rss_bytes": 2238230528,
+            "connector_p50_us": 3091.0,
+            "connector_p99_us": 8629.0,
+            "engine_overhead_p99_us": 5322.0,
+            "auth_p50_us": 77.2,
+            "auth_p99_us": 178.8,
+            "jwt_claims_p50_us": 55.9,
+            "jwt_claims_p99_us": 123.5,
+            "jwt_claims_must_miss_p50_us": 59.4,
+            "jwt_claims_may_hit_p50_us": 11.9,
+            "tier1_hit_pct": 85.4,
+            "ideal_tier1_hit_pct": 90.5,
+            "ideal_verified_token_hit_pct": 6.1,
+            "traces": 103,
+            "token_cache": {
+              "hits": 114,
+              "misses": 1839,
+              "hit_pct": 5.8,
+              "inserts": 1839,
+              "evicted_size": 0,
+              "evicted_expiry": 6585,
+              "evicted_key_change": 0,
+              "entries": 3197,
+              "weighed_bytes": 4668384,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 1015.1,
+            "requests": 20301,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 72090,
+            "p50_us": 6018.5,
+            "p99_us": 38299.3,
+            "settled_p99_us": 43643.1,
+            "rss_bytes": 2254598144,
+            "connector_p50_us": 3605.5,
+            "connector_p99_us": 27184.7,
+            "engine_overhead_p99_us": 18439.8,
+            "auth_p50_us": 33.3,
+            "auth_p99_us": 192.1,
+            "jwt_claims_p50_us": 22.0,
+            "jwt_claims_p99_us": 127.1,
+            "jwt_claims_must_miss_p50_us": 24.1,
+            "jwt_claims_may_hit_p50_us": 7.7,
+            "tier1_hit_pct": 88.6,
+            "ideal_tier1_hit_pct": 90.0,
+            "ideal_verified_token_hit_pct": 14.7,
+            "traces": 1010,
+            "token_cache": {
+              "hits": 2970,
+              "misses": 17318,
+              "hit_pct": 14.6,
+              "inserts": 17318,
+              "evicted_size": 0,
+              "evicted_expiry": 2214,
+              "evicted_key_change": 0,
+              "entries": 18260,
+              "weighed_bytes": 26679512,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r3-loaded.json"
+        ]
+      }
+    ],
+    "levels": {
+      "one_node": [],
+      "one_node_http2": [],
+      "two_nodes": [],
+      "overload": [],
+      "over_bound": [
+        {
+          "percent": 10,
+          "offered_rps": 101.1,
+          "connections": 72090,
+          "goodput_rps": 97.0,
+          "p50_us": 3571.4,
+          "p99_us": 9324.6,
+          "p50_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "errors": 0,
+          "shed": 0,
+          "rss_per_session_bytes": 30060.9,
+          "auth_p50_us": 51.9,
+          "auth_p99_us": 178.8,
+          "jwt_claims_must_miss_p50_us": 39.3,
+          "jwt_claims_may_hit_p50_us": 10.9,
+          "tier1_hit_pct": 85.6,
+          "ideal_tier1_hit_pct": 89.9,
+          "ideal_verified_token_hit_pct": 7.0,
+          "token_cache": {
+            "hits": 134,
+            "misses": 1827,
+            "hit_pct": 6.8,
+            "inserts": 1827,
+            "evicted_size": 0,
+            "evicted_expiry": 8901,
+            "evicted_key_change": 0,
+            "entries": 3197,
+            "weighed_bytes": 4668384,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "pass"
+        },
+        {
+          "percent": 100,
+          "offered_rps": 1011.0,
+          "connections": 72090,
+          "goodput_rps": 1015.1,
+          "p50_us": 6018.5,
+          "p99_us": 38299.3,
+          "p50_vs_light_pct": {
+            "per_round": [
+              201.7,
+              94.2,
+              107.8
+            ],
+            "median": 107.8,
+            "min": 94.2,
+            "max": 201.7,
+            "within": 1
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              531.2,
+              109.5,
+              177.6
+            ],
+            "median": 177.6,
+            "min": 109.5,
+            "max": 531.2,
+            "within": 0
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              824.0,
+              163.6,
+              315.0
+            ],
+            "median": 315.0,
+            "min": 163.6,
+            "max": 824.0,
+            "within": 0
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "errors": 0,
+          "shed": 0,
+          "rss_per_session_bytes": 30317.1,
+          "auth_p50_us": 33.3,
+          "auth_p99_us": 192.1,
+          "jwt_claims_must_miss_p50_us": 24.0,
+          "jwt_claims_may_hit_p50_us": 7.2,
+          "tier1_hit_pct": 88.4,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 14.7,
+          "token_cache": {
+            "hits": 2966,
+            "misses": 17318,
+            "hit_pct": 14.6,
+            "inserts": 17318,
+            "evicted_size": 0,
+            "evicted_expiry": 2214,
+            "evicted_key_change": 0,
+            "entries": 18260,
+            "weighed_bytes": 26679512,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "backend-bound"
+        }
+      ]
+    },
+    "token_cache_full": [],
+    "targets": [
+      {
+        "target": "H1",
+        "status": "not-measured",
+        "measured": "two nodes, 50000 sessions, at the pair's C_rps n/a: p50 n/a and p99 n/a of the 10 % step (single-user, for reference: n/a and n/a); 500,000 sessions not run on one machine (infrastructure): at 50000 sessions a node, n/a nodes, and at C_rps n/a nodes for 50,000 req/s",
+        "spread": "n/a",
+        "proposed": "p50 and p99 at most 105 % of the run's 10 % step (spec 02: of single-user) with about 500,000 sessions on N nodes"
+      },
+      {
+        "target": "H2",
+        "status": "not-measured",
+        "measured": "C_rps n/a on one node with 50000 sessions",
+        "spread": "n/a",
+        "proposed": "flat (p50 and p99 at most 105 % of the run's 10 % step, spec 02: of single-user; no error, none shed) to C_rps"
+      },
+      {
+        "target": "H2a",
+        "status": "not-measured",
+        "measured": "C_conn n/a, C_rps n/a (a node is one core)",
+        "spread": "n/a",
+        "proposed": "C_conn at least 50,000 and C_rps at least 5,000 req/s per node"
+      },
+      {
+        "target": "H3",
+        "status": "not-measured",
+        "measured": "HTTP/1.1: n/a per session at 0 sessions (median), growth after the steps n/a; with the verified-token cache full: not measured",
+        "spread": "n/a to n/a B over 0 rounds",
+        "proposed": "at most 16 KiB per idle session on HTTP/1.1, growth at most 10 %"
+      },
+      {
+        "target": "H3",
+        "status": "not-measured",
+        "measured": "HTTP/2: n/a per session at 0 sessions (median), growth after the steps n/a; with the verified-token cache full: not measured",
+        "spread": "n/a to n/a B over 0 rounds",
+        "proposed": "at most 32 KiB per idle session on HTTP/2, growth at most 10 %"
+      },
+      {
+        "target": "H4 (a)",
+        "status": "not-measured",
+        "measured": "",
+        "spread": "",
+        "proposed": "requests waiting at most Q = 512, none waiting longer than W = 10 ms"
+      },
+      {
+        "target": "H4 (b)",
+        "status": "not-measured",
+        "measured": "at 150 % and 200 % of C_rps: 0 answered 503 (0 without Retry-After; reasons: none), 0 failed otherwise (timeouts, resets or other statuses)",
+        "spread": "",
+        "proposed": "every request not admitted gets 503 with Retry-After, never a timeout or reset"
+      },
+      {
+        "target": "H4 (c)",
+        "status": "not-measured",
+        "measured": "0 503s; the time to answer one once shed, p99: n/a (median of the rounds' worse step); with its wait, p99: n/a",
+        "spread": "n/a to n/a µs over 0 rounds, 0 within",
+        "proposed": "a 503 answered in at most 1 ms at p99, server side"
+      },
+      {
+        "target": "H4 (d)",
+        "status": "not-measured",
+        "measured": "admitted p99 at 150 % and 200 % of C_rps exceeds single-user p99 by n/a (median of the rounds' worse step)",
+        "spread": "n/a to n/a µs over 0 rounds, 0 within",
+        "proposed": "admitted p99 at most single-user p99 + W (10 ms)"
+      },
+      {
+        "target": "H4 (e)",
+        "status": "not-measured",
+        "measured": "goodput past C_rps n/a of C_rps (median of the rounds' lower step)",
+        "spread": "n/a to n/a % over 0 rounds, 0 within",
+        "proposed": "goodput at least 95 % of C_rps"
+      },
+      {
+        "target": "H4 (f)",
+        "status": "not-measured",
+        "measured": "RSS past C_rps n/a of RSS at C_rps (median of the rounds)",
+        "spread": "n/a to n/a % over 0 rounds, 0 within",
+        "proposed": "RSS within 110 % of RSS at C_rps"
+      },
+      {
+        "target": "H4 (g)",
+        "status": "not-measured",
+        "measured": "back at 50 % of C_rps, p99 of the requests 5 s or more into the step n/a of the 10 % step (single-user, for reference: n/a)",
+        "spread": "n/a",
+        "proposed": "within 5 s of the load dropping to 50 % of C_rps, p99 back within 105 % of the run's 10 % step (spec 02: H2's 105 %, of single-user)"
+      },
+      {
+        "target": "H5",
+        "status": "not-measured",
+        "measured": "two nodes' C_rps n/a against one node's n/a: n/a times",
+        "spread": "one node: n/a; two nodes: n/a",
+        "proposed": "two nodes' C_rps at least 1.9 times one node's, H1 holding at that load"
+      },
+      {
+        "target": "H6",
+        "status": "fail",
+        "measured": "72090 sessions against a bound of 65536, 3 run(s): 216270 connected, 0 refused with 503 (connection_bound), 0 shed, 0 failed; in the steps 0 requests refused; the connected sessions' p99 at the last step 177.6 % of the 10 % step (single-user, for reference: n/a)",
+        "spread": "p99 at the last step against the 10 % step: 109.5 % to 531.2 % over 3 rounds, 0 within",
+        "proposed": "past the bound, a new connection's first request gets 503 and is closed; connected sessions keep H2's latency"
+      }
+    ],
+    "infrastructure_failures": [],
+    "run_notes": []
+  },
+  "after": {
+    "harness": "latency-harness 3.0.0",
+    "workload": {
+      "name": "fleet",
+      "file": "crates/latency-harness/workloads/fleet.json",
+      "endpoint": "/graphql",
+      "requests": [
+        {
+          "name": "album_by_id",
+          "query": "query AlbumById($albumId: Int!) { AlbumByID(AlbumId: $albumId) { AlbumId Title } }",
+          "variables": null,
+          "operation_name": "AlbumById",
+          "headers": {},
+          "draw": {
+            "albumId": {
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "tracks_50",
+          "query": "query Tracks50($offset: Int!) { Track(limit: 50, offset: $offset, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId GenreId } }",
+          "variables": null,
+          "operation_name": "Tracks50",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                50,
+                100
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "albums_artist_50",
+          "query": "query AlbumsArtist50($offset: Int!) { Album(limit: 50, offset: $offset, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }",
+          "variables": null,
+          "operation_name": "AlbumsArtist50",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                50,
+                100
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "artists_albums_tracks",
+          "query": "query ArtistsAlbumsTracks($offset: Int!) { Artist(limit: 10, offset: $offset, order_by: {ArtistId: Asc}) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }",
+          "variables": null,
+          "operation_name": "ArtistsAlbumsTracks",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                10,
+                20
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "tracks_by_album",
+          "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+          "variables": null,
+          "operation_name": "TracksByAlbum",
+          "headers": {},
+          "draw": {
+            "albumId": {
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        }
+      ],
+      "warmup": {
+        "seconds": 5
+      },
+      "measure": {
+        "seconds": 20
+      },
+      "seed": 134,
+      "users": [
+        {
+          "name": "single-user",
+          "role": "artist",
+          "session_variables": {
+            "x-mokeql-artist-id": 1
+          }
+        }
+      ]
+    },
+    "stamp": {
+      "engine_commit": "b4c06368cf7200f14caa9b1e22becb03ce28881f",
+      "engine_dirty": true,
+      "upstream_commit": "4e6f996bbe45c0f7e7497c7b13bbe022c456f1d5",
+      "upstream_origin_rev_id": "cc07047a7edb961dd9d9f2804a91cb4ba9e7b770"
+    },
+    "machine": {
+      "sandbox_type": "large",
+      "cpus": 8,
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "memory_total_bytes": 16768798720,
+    "started_at": "2026-12-09T19:22:24Z",
+    "finished_at": "2026-12-09T19:35:07Z",
+    "elapsed_s": 763.4,
+    "layout": {
+      "nodes": [
+        "0",
+        "1"
+      ],
+      "backend": "2-5",
+      "harness": "6-7"
+    },
+    "connector": "ndc-postgres (docker-compose.yaml service postgres_connector_ndc_v01), its pool at the configuration's default of 50 connections",
+    "database": "Postgres 16 with PostGIS (service postgres), max_connections 1000, fsync off",
+    "settings": {
+      "rounds": 3,
+      "sessions": 50000,
+      "steps": [
+        10,
+        20,
+        30,
+        40,
+        50,
+        60,
+        70,
+        80,
+        90,
+        100
+      ],
+      "step_seconds": 20,
+      "single_sessions": 200,
+      "single_rate": 40.0,
+      "single_seconds": 45,
+      "h6_sessions": 72090,
+      "stages_one_in": 20,
+      "single_stages_one_in": 5,
+      "connection_bound": 65536,
+      "flat_pct": 105.0,
+      "light_pct": 10,
+      "over_bound_at": 1011.0
+    },
+    "calibration": null,
+    "runs": [
+      {
+        "kind": "over_bound",
+        "round": 1,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 6554,
+        "connect_s": 221.6,
+        "memory": {
+          "pid": 45778,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.358,
+            "rss_bytes": 64671744,
+            "tcp": {
+              "inuse": 18,
+              "orphan": 0,
+              "tw": 65536,
+              "alloc": 38,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 232.917,
+            "rss_bytes": 2030751744,
+            "tcp": {
+              "inuse": 65617,
+              "orphan": 0,
+              "tw": 5480,
+              "alloc": 131458,
+              "mem_bytes": 2519040
+            }
+          },
+          "per_session_bytes": 30000.0,
+          "budget_bytes": 16384,
+          "within_budget": false,
+          "idle_after_steps": {
+            "at_s": 279.889,
+            "rss_bytes": 2085818368,
+            "tcp": {
+              "inuse": 65876,
+              "orphan": 0,
+              "tw": 3424,
+              "alloc": 132491,
+              "mem_bytes": 3469312
+            }
+          },
+          "per_session_after_bytes": 30840.3,
+          "growth_pct": 2.8
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 88.3,
+            "requests": 1765,
+            "errors": 0,
+            "shed": 0,
+            "refused": 175,
+            "reconnects": 175,
+            "connections_open": 65536,
+            "p50_us": 9472.4,
+            "p99_us": 49768.8,
+            "settled_p99_us": 49845.9,
+            "rss_bytes": 2027245568,
+            "connector_p50_us": 5822.1,
+            "connector_p99_us": 18513.4,
+            "engine_overhead_p99_us": 43895.9,
+            "auth_p50_us": 102.6,
+            "auth_p99_us": 571.4,
+            "jwt_claims_p50_us": 76.8,
+            "jwt_claims_p99_us": 543.1,
+            "jwt_claims_must_miss_p50_us": 77.2,
+            "jwt_claims_may_hit_p50_us": 11.0,
+            "tier1_hit_pct": 74.7,
+            "ideal_tier1_hit_pct": 89.0,
+            "ideal_verified_token_hit_pct": 1.3,
+            "traces": 91,
+            "token_cache": {
+              "hits": 25,
+              "misses": 1756,
+              "hit_pct": 1.4,
+              "inserts": 1756,
+              "evicted_size": 0,
+              "evicted_expiry": 7754,
+              "evicted_key_change": 0,
+              "entries": 1733,
+              "weighed_bytes": 2527356,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 851.6,
+            "requests": 17031,
+            "errors": 0,
+            "shed": 1406,
+            "refused": 1864,
+            "reconnects": 1864,
+            "connections_open": 65575,
+            "p50_us": 950757.1,
+            "p99_us": 3507011.7,
+            "settled_p99_us": 3556211.5,
+            "rss_bytes": 2081218560,
+            "connector_p50_us": 51017.6,
+            "connector_p99_us": 431735.8,
+            "engine_overhead_p99_us": 3385501.5,
+            "auth_p50_us": 35.4,
+            "auth_p99_us": 577.1,
+            "jwt_claims_p50_us": 23.1,
+            "jwt_claims_p99_us": 320.9,
+            "jwt_claims_must_miss_p50_us": 24.4,
+            "jwt_claims_may_hit_p50_us": 8.6,
+            "tier1_hit_pct": 87.9,
+            "ideal_tier1_hit_pct": 90.1,
+            "ideal_verified_token_hit_pct": 12.4,
+            "traces": 860,
+            "token_cache": {
+              "hits": 2287,
+              "misses": 14724,
+              "hit_pct": 13.4,
+              "inserts": 14724,
+              "evicted_size": 0,
+              "evicted_expiry": 929,
+              "evicted_key_change": 0,
+              "entries": 15536,
+              "weighed_bytes": 22693376,
+              "max_bytes": 33554432
+            },
+            "shed_reasons": {
+              "wait_timeout": 1406
+            },
+            "shed_without_retry_after": 0,
+            "shed_server_p99_us": 302819.0,
+            "shed_answer_p99_us": 21.0,
+            "admitted_after_wait": 1478,
+            "admission_wait_p99_us": 382772.0,
+            "admission_wait_max_us": 388060.0
+          }
+        ],
+        "files": [
+          "over_bound-r1-loaded.json"
+        ]
+      },
+      {
+        "kind": "over_bound",
+        "round": 2,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 6554,
+        "connect_s": 191.7,
+        "memory": {
+          "pid": 49852,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.386,
+            "rss_bytes": 65105920,
+            "tcp": {
+              "inuse": 18,
+              "orphan": 0,
+              "tw": 64586,
+              "alloc": 134,
+              "mem_bytes": 323584
+            }
+          },
+          "idle_sessions": {
+            "at_s": 203.105,
+            "rss_bytes": 2020950016,
+            "tcp": {
+              "inuse": 65617,
+              "orphan": 0,
+              "tw": 2113,
+              "alloc": 131458,
+              "mem_bytes": 2465792
+            }
+          },
+          "per_session_bytes": 29843.8,
+          "budget_bytes": 16384,
+          "within_budget": false,
+          "idle_after_steps": {
+            "at_s": 248.991,
+            "rss_bytes": 2036441088,
+            "tcp": {
+              "inuse": 65619,
+              "orphan": 0,
+              "tw": 2084,
+              "alloc": 131460,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 30080.2,
+          "growth_pct": 0.8
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 88.2,
+            "requests": 1763,
+            "errors": 0,
+            "shed": 0,
+            "refused": 177,
+            "reconnects": 177,
+            "connections_open": 65536,
+            "p50_us": 3681.4,
+            "p99_us": 13756.3,
+            "settled_p99_us": 14297.9,
+            "rss_bytes": 2015322112,
+            "connector_p50_us": 1864.6,
+            "connector_p99_us": 3711.4,
+            "engine_overhead_p99_us": 12494.8,
+            "auth_p50_us": 67.7,
+            "auth_p99_us": 991.3,
+            "jwt_claims_p50_us": 51.9,
+            "jwt_claims_p99_us": 973.2,
+            "jwt_claims_must_miss_p50_us": 53.1,
+            "jwt_claims_may_hit_p50_us": 18.4,
+            "tier1_hit_pct": 85.5,
+            "ideal_tier1_hit_pct": 88.9,
+            "ideal_verified_token_hit_pct": 2.0,
+            "traces": 117,
+            "token_cache": {
+              "hits": 36,
+              "misses": 1739,
+              "hit_pct": 2.0,
+              "inserts": 1739,
+              "evicted_size": 0,
+              "evicted_expiry": 9425,
+              "evicted_key_change": 0,
+              "entries": 1716,
+              "weighed_bytes": 2502412,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 921.2,
+            "requests": 18424,
+            "errors": 0,
+            "shed": 0,
+            "refused": 1877,
+            "reconnects": 1877,
+            "connections_open": 65536,
+            "p50_us": 6691.0,
+            "p99_us": 54265.1,
+            "settled_p99_us": 53155.3,
+            "rss_bytes": 2036441088,
+            "connector_p50_us": 2601.2,
+            "connector_p99_us": 13939.4,
+            "engine_overhead_p99_us": 52490.9,
+            "auth_p50_us": 33.6,
+            "auth_p99_us": 149.5,
+            "jwt_claims_p50_us": 22.3,
+            "jwt_claims_p99_us": 124.1,
+            "jwt_claims_must_miss_p50_us": 24.7,
+            "jwt_claims_may_hit_p50_us": 7.7,
+            "tier1_hit_pct": 88.9,
+            "ideal_tier1_hit_pct": 90.1,
+            "ideal_verified_token_hit_pct": 13.2,
+            "traces": 893,
+            "token_cache": {
+              "hits": 2669,
+              "misses": 15743,
+              "hit_pct": 14.5,
+              "inserts": 15743,
+              "evicted_size": 0,
+              "evicted_expiry": 786,
+              "evicted_key_change": 0,
+              "entries": 16682,
+              "weighed_bytes": 24369700,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r2-loaded.json"
+        ]
+      },
+      {
+        "kind": "over_bound",
+        "round": 3,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 6554,
+        "connect_s": 147.1,
+        "memory": {
+          "pid": 53524,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.138,
+            "rss_bytes": 66691072,
+            "tcp": {
+              "inuse": 17,
+              "orphan": 0,
+              "tw": 65086,
+              "alloc": 133,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 158.21,
+            "rss_bytes": 2043543552,
+            "tcp": {
+              "inuse": 65618,
+              "orphan": 0,
+              "tw": 1331,
+              "alloc": 131465,
+              "mem_bytes": 2555904
+            }
+          },
+          "per_session_bytes": 30164.4,
+          "budget_bytes": 16384,
+          "within_budget": false,
+          "idle_after_steps": {
+            "at_s": 204.076,
+            "rss_bytes": 2058616832,
+            "tcp": {
+              "inuse": 65617,
+              "orphan": 0,
+              "tw": 1297,
+              "alloc": 131455,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 30394.4,
+          "growth_pct": 0.8
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 88.3,
+            "requests": 1765,
+            "errors": 0,
+            "shed": 0,
+            "refused": 175,
+            "reconnects": 175,
+            "connections_open": 65536,
+            "p50_us": 3983.5,
+            "p99_us": 14451.9,
+            "settled_p99_us": 14652.1,
+            "rss_bytes": 2037899264,
+            "connector_p50_us": 1971.8,
+            "connector_p99_us": 3901.0,
+            "engine_overhead_p99_us": 11017.1,
+            "auth_p50_us": 72.5,
+            "auth_p99_us": 209.0,
+            "jwt_claims_p50_us": 53.3,
+            "jwt_claims_p99_us": 156.2,
+            "jwt_claims_must_miss_p50_us": 53.6,
+            "jwt_claims_may_hit_p50_us": 40.4,
+            "tier1_hit_pct": 83.3,
+            "ideal_tier1_hit_pct": 89.7,
+            "ideal_verified_token_hit_pct": 2.2,
+            "traces": 108,
+            "token_cache": {
+              "hits": 41,
+              "misses": 1735,
+              "hit_pct": 2.3,
+              "inserts": 1735,
+              "evicted_size": 0,
+              "evicted_expiry": 11310,
+              "evicted_key_change": 0,
+              "entries": 1713,
+              "weighed_bytes": 2497800,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 921.9,
+            "requests": 18437,
+            "errors": 0,
+            "shed": 0,
+            "refused": 1864,
+            "reconnects": 1864,
+            "connections_open": 65536,
+            "p50_us": 3312.5,
+            "p99_us": 21616.2,
+            "settled_p99_us": 20979.5,
+            "rss_bytes": 2058616832,
+            "connector_p50_us": 1465.8,
+            "connector_p99_us": 6589.6,
+            "engine_overhead_p99_us": 17164.5,
+            "auth_p50_us": 26.9,
+            "auth_p99_us": 88.3,
+            "jwt_claims_p50_us": 18.2,
+            "jwt_claims_p99_us": 70.3,
+            "jwt_claims_must_miss_p50_us": 19.2,
+            "jwt_claims_may_hit_p50_us": 6.5,
+            "tier1_hit_pct": 88.4,
+            "ideal_tier1_hit_pct": 90.0,
+            "ideal_verified_token_hit_pct": 13.2,
+            "traces": 903,
+            "token_cache": {
+              "hits": 2668,
+              "misses": 15758,
+              "hit_pct": 14.5,
+              "inserts": 15758,
+              "evicted_size": 0,
+              "evicted_expiry": 768,
+              "evicted_key_change": 0,
+              "entries": 16699,
+              "weighed_bytes": 24393232,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r3-loaded.json"
+        ]
+      }
+    ],
+    "levels": {
+      "one_node": [],
+      "one_node_http2": [],
+      "two_nodes": [],
+      "overload": [],
+      "over_bound": [
+        {
+          "percent": 10,
+          "offered_rps": 101.1,
+          "connections": 72090,
+          "goodput_rps": 88.3,
+          "p50_us": 3983.5,
+          "p99_us": 14451.9,
+          "p50_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "errors": 0,
+          "shed": 0,
+          "rss_per_session_bytes": 27223.9,
+          "auth_p50_us": 72.5,
+          "auth_p99_us": 571.4,
+          "jwt_claims_must_miss_p50_us": 53.6,
+          "jwt_claims_may_hit_p50_us": 18.4,
+          "tier1_hit_pct": 83.3,
+          "ideal_tier1_hit_pct": 89.0,
+          "ideal_verified_token_hit_pct": 2.0,
+          "token_cache": {
+            "hits": 36,
+            "misses": 1739,
+            "hit_pct": 2.0,
+            "inserts": 1739,
+            "evicted_size": 0,
+            "evicted_expiry": 9425,
+            "evicted_key_change": 0,
+            "entries": 1716,
+            "weighed_bytes": 2502412,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "pass"
+        },
+        {
+          "percent": 100,
+          "offered_rps": 1011.0,
+          "connections": 72090,
+          "goodput_rps": 921.2,
+          "p50_us": 6691.0,
+          "p99_us": 54265.1,
+          "p50_vs_light_pct": {
+            "per_round": [
+              10037.1,
+              181.8,
+              83.2
+            ],
+            "median": 181.8,
+            "min": 83.2,
+            "max": 10037.1,
+            "within": 1
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              7046.6,
+              394.5,
+              149.6
+            ],
+            "median": 394.5,
+            "min": 149.6,
+            "max": 7046.6,
+            "within": 0
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              2332.0,
+              375.6,
+              168.9
+            ],
+            "median": 375.6,
+            "min": 168.9,
+            "max": 2332.0,
+            "within": 0
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "errors": 0,
+          "shed": 1406,
+          "rss_per_session_bytes": 27631.1,
+          "auth_p50_us": 33.6,
+          "auth_p99_us": 149.5,
+          "jwt_claims_must_miss_p50_us": 24.4,
+          "jwt_claims_may_hit_p50_us": 7.7,
+          "tier1_hit_pct": 88.4,
+          "ideal_tier1_hit_pct": 90.1,
+          "ideal_verified_token_hit_pct": 13.2,
+          "token_cache": {
+            "hits": 2668,
+            "misses": 15743,
+            "hit_pct": 14.5,
+            "inserts": 15743,
+            "evicted_size": 0,
+            "evicted_expiry": 786,
+            "evicted_key_change": 0,
+            "entries": 16682,
+            "weighed_bytes": 24369700,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "backend-bound"
+        }
+      ]
+    },
+    "token_cache_full": [],
+    "targets": [
+      {
+        "target": "H1",
+        "status": "not-measured",
+        "measured": "two nodes, 50000 sessions, at the pair's C_rps n/a: p50 n/a and p99 n/a of the 10 % step (single-user, for reference: n/a and n/a); 500,000 sessions not run on one machine (infrastructure): at 50000 sessions a node, n/a nodes, and at C_rps n/a nodes for 50,000 req/s",
+        "spread": "n/a",
+        "proposed": "p50 and p99 at most 105 % of the run's 10 % step (spec 02: of single-user) with about 500,000 sessions on N nodes"
+      },
+      {
+        "target": "H2",
+        "status": "not-measured",
+        "measured": "C_rps n/a on one node with 50000 sessions",
+        "spread": "n/a",
+        "proposed": "flat (p50 and p99 at most 105 % of the run's 10 % step, spec 02: of single-user; no error, none shed) to C_rps"
+      },
+      {
+        "target": "H2a",
+        "status": "not-measured",
+        "measured": "C_conn n/a, C_rps n/a (a node is one core)",
+        "spread": "n/a",
+        "proposed": "C_conn at least 50,000 and C_rps at least 5,000 req/s per node"
+      },
+      {
+        "target": "H3",
+        "status": "not-measured",
+        "measured": "HTTP/1.1: n/a per session at 0 sessions (median), growth after the steps n/a; with the verified-token cache full: not measured",
+        "spread": "n/a to n/a B over 0 rounds",
+        "proposed": "at most 16 KiB per idle session on HTTP/1.1, growth at most 10 %"
+      },
+      {
+        "target": "H3",
+        "status": "not-measured",
+        "measured": "HTTP/2: n/a per session at 0 sessions (median), growth after the steps n/a; with the verified-token cache full: not measured",
+        "spread": "n/a to n/a B over 0 rounds",
+        "proposed": "at most 32 KiB per idle session on HTTP/2, growth at most 10 %"
+      },
+      {
+        "target": "H4 (a)",
+        "status": "not-measured",
+        "measured": "",
+        "spread": "",
+        "proposed": "requests waiting at most Q = 512, none waiting longer than W = 10 ms"
+      },
+      {
+        "target": "H4 (b)",
+        "status": "not-measured",
+        "measured": "at 150 % and 200 % of C_rps: 0 answered 503 (0 without Retry-After; reasons: none), 0 failed otherwise (timeouts, resets or other statuses)",
+        "spread": "",
+        "proposed": "every request not admitted gets 503 with Retry-After, never a timeout or reset"
+      },
+      {
+        "target": "H4 (c)",
+        "status": "not-measured",
+        "measured": "0 503s; the time to answer one once shed, p99: n/a (median of the rounds' worse step); with its wait, p99: n/a",
+        "spread": "n/a to n/a µs over 0 rounds, 0 within",
+        "proposed": "a 503 answered in at most 1 ms at p99, server side"
+      },
+      {
+        "target": "H4 (d)",
+        "status": "not-measured",
+        "measured": "admitted p99 at 150 % and 200 % of C_rps exceeds single-user p99 by n/a (median of the rounds' worse step)",
+        "spread": "n/a to n/a µs over 0 rounds, 0 within",
+        "proposed": "admitted p99 at most single-user p99 + W (10 ms)"
+      },
+      {
+        "target": "H4 (e)",
+        "status": "not-measured",
+        "measured": "goodput past C_rps n/a of C_rps (median of the rounds' lower step)",
+        "spread": "n/a to n/a % over 0 rounds, 0 within",
+        "proposed": "goodput at least 95 % of C_rps"
+      },
+      {
+        "target": "H4 (f)",
+        "status": "not-measured",
+        "measured": "RSS past C_rps n/a of RSS at C_rps (median of the rounds)",
+        "spread": "n/a to n/a % over 0 rounds, 0 within",
+        "proposed": "RSS within 110 % of RSS at C_rps"
+      },
+      {
+        "target": "H4 (g)",
+        "status": "not-measured",
+        "measured": "back at 50 % of C_rps, p99 of the requests 5 s or more into the step n/a of the 10 % step (single-user, for reference: n/a)",
+        "spread": "n/a",
+        "proposed": "within 5 s of the load dropping to 50 % of C_rps, p99 back within 105 % of the run's 10 % step (spec 02: H2's 105 %, of single-user)"
+      },
+      {
+        "target": "H5",
+        "status": "not-measured",
+        "measured": "two nodes' C_rps n/a against one node's n/a: n/a times",
+        "spread": "one node: n/a; two nodes: n/a",
+        "proposed": "two nodes' C_rps at least 1.9 times one node's, H1 holding at that load"
+      },
+      {
+        "target": "H6",
+        "status": "backend-bound",
+        "measured": "72090 sessions against a bound of 65536, 3 run(s): 196608 connected, 19662 refused with 503 (connection_bound), 0 shed, 0 failed; in the steps 6132 requests refused; the connected sessions' p99 at the last step 394.5 % of the 10 % step (single-user, for reference: n/a)",
+        "spread": "p99 at the last step against the 10 % step: 149.6 % to 7046.6 % over 3 rounds, 0 within",
+        "proposed": "past the bound, a new connection's first request gets 503 and is closed; connected sessions keep H2's latency"
+      }
+    ],
+    "infrastructure_failures": [],
+    "run_notes": []
+  }
+}

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020)
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020); serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4)
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
     StartupError, VERSION, admission_layer, get_base_routes, get_cors_layer, get_jsonapi_route,
@@ -8,6 +8,7 @@ use engine::{
 use engine_types::ExposeInternalErrors;
 use serde::Serialize;
 use std::net;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use tower_http::compression::CompressionLayer;
 use tracing_util::{SpanVisibility, add_event_on_active_span, set_attribute_on_active_span};
@@ -90,6 +91,21 @@ struct ServerOptions {
     /// Maximum size of request body in bytes
     #[arg(long, value_name = "REQUEST_BODY_LIMIT in bytes", env = "REQUEST_BODY_LIMIT", default_value_t = 10 * MB)]
     request_body_limit: usize,
+
+    // Connection settings (ADR 0020, section 4). Their names are provisional
+    // until operator settings are named (ADR 0020, open question 5).
+    /// The most connections the node holds open at once. Past it, a new
+    /// connection's first request is answered 503 with Retry-After and the
+    /// connection is closed. 0 is rejected (it does not mean unlimited): raise
+    /// the bound to allow more connections, and the open-files limit with it.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        env = "MOKEQL_MAX_CONNECTIONS",
+        default_value_t = engine::DEFAULT_MAX_CONNECTIONS,
+        value_parser = engine::parse_max_connections
+    )]
+    max_connections: NonZeroUsize,
 }
 
 /// What the command line asks for: run the engine (no subcommand), or one of
@@ -235,19 +251,21 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
         serde_json::to_string_pretty(server).unwrap_or_else(|err| err.to_string()),
     );
 
-    // run it with hyper on `addr`
+    // Serve it with hyper-util on `addr`, under the connection bound (ADR
+    // 0020, section 4).
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();
 
-    axum::serve(
+    engine::serve(
         listener,
-        app.into_make_service_with_connect_info::<net::SocketAddr>(),
+        app,
+        engine::node_connection_bound(server.max_connections),
+        axum_ext::shutdown_signal_with_handler(|| async move {
+            state
+                .graphql_websocket_server
+                .shutdown("Shutting server down")
+                .await;
+        }),
     )
-    .with_graceful_shutdown(axum_ext::shutdown_signal_with_handler(|| async move {
-        state
-            .graphql_websocket_server
-            .shutdown("Shutting server down")
-            .await;
-    }))
     .await
     .unwrap();
 
