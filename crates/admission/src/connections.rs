@@ -4,7 +4,8 @@
 //! one accepted past it gets none, and the server answers its first request
 //! with the `503` of [`Shed::ConnectionBound`](crate::Shed::ConnectionBound)
 //! (its request marked [`crate::ConnectionRefused`], which the layer answers)
-//! and closes it.
+//! and closes it. While the node is [`ConnectionBound::full`], `GET /health`
+//! answers that `503` too, on any connection (#175).
 //!
 //! The server (the engine's `serve`) asks [`ConnectionBound::try_open`] once
 //! per accepted connection: one compare-and-swap, no lock. Its metrics are
@@ -24,7 +25,7 @@ pub const OPEN: &str = "mokeql_connections_open";
 /// Gauge: the bound, as the node was started with it.
 pub const MAX: &str = "mokeql_connections_max";
 /// Counter: connections accepted past the bound, each answered `503` (or,
-/// for an exempt path such as `/health`, served) and closed.
+/// for an exempt path such as `/metrics`, served) and closed.
 pub const REFUSED: &str = "mokeql_connections_refused_total";
 
 /// One node's connection bound and its counts.
@@ -84,6 +85,14 @@ impl ConnectionBound {
         self.open.load(Ordering::Acquire)
     }
 
+    /// Whether the node is full: [`Self::max`] connections hold a slot, so
+    /// the next one is refused. `GET /health` answers `503` while it is
+    /// (#175). One relaxed load: a health check needs no ordering with the
+    /// slots, only a recent count.
+    pub fn full(&self) -> bool {
+        self.open.load(Ordering::Relaxed) >= self.max
+    }
+
     /// Connections refused since the node started.
     pub fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)
@@ -127,6 +136,20 @@ mod tests {
             bound.try_open().is_some(),
             "a closed connection frees its slot"
         );
+    }
+
+    #[test]
+    fn the_node_is_full_while_max_connections_are_open() {
+        let bound = bound(2);
+        assert!(!bound.full());
+        let one = bound.try_open().expect("a slot");
+        assert!(!bound.full(), "one of two open");
+        let _two = bound.try_open().expect("a slot");
+        assert!(bound.full(), "two of two open");
+        assert!(bound.try_open().is_none());
+        assert!(bound.full(), "a refused connection takes no slot");
+        drop(one);
+        assert!(!bound.full(), "a closed connection frees its slot");
     }
 
     #[test]

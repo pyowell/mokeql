@@ -178,9 +178,18 @@ where
 /// the node's connection bound ([`crate::connections`]): the layer answers
 /// it with the `503` of [`Shed::ConnectionBound`] in the route's shape, so
 /// it passes the same outer layers as the others (CORS, compression). An
-/// exempt path is served as usual.
+/// exempt path is served as usual; the engine's `/health` reads the mark and
+/// answers the `503` of a full node itself (#175).
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectionRefused;
+
+/// The headers of every `503` that sheds a request or a connection:
+/// `Retry-After: 1` and the reason header with `shed`'s reason. Static
+/// values: nothing is formatted.
+pub fn insert_overload_headers(headers: &mut HeaderMap, shed: Shed) {
+    headers.insert(RETRY_AFTER, RETRY_AFTER_SECONDS);
+    headers.insert(REASON_HEADER, HeaderValue::from_static(shed.reason()));
+}
 
 /// The route's `503` with `Retry-After: 1`, the reason header and
 /// `Server-Timing`: the wait, if any, and the time since the request came
@@ -193,8 +202,7 @@ fn shed_with_headers(
 ) -> Response {
     let mut response = shed_response(shed);
     let headers = response.headers_mut();
-    headers.insert(RETRY_AFTER, RETRY_AFTER_SECONDS);
-    headers.insert(REASON_HEADER, HeaderValue::from_static(shed.reason()));
+    insert_overload_headers(headers, shed);
     let mut timing = String::with_capacity(48);
     if let Some(waited) = waited {
         push_metric(&mut timing, ADMISSION_WAIT, waited);
