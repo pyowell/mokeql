@@ -32,26 +32,31 @@
 //!    send one role's rows only, which differ in size from the mix.
 //! 4. **Overload** (H4), in rounds again: one node at the capacity found
 //!    in step 3 (C_rps), then 150 %, 200 % and back to 50 % of it.
-//! 5. **Over the bound** (H6), once: 10 % more sessions than ADR 0020's
-//!    proposed connection bound, at C_rps.
+//! 5. **Over the bound** (H6), once: one node at exactly ADR 0020's
+//!    connection bound, then one with 10 % more sessions than the bound, at
+//!    C_rps and the same rate per session ([`at_bound_rate`]). H6 judges the
+//!    connected sessions' p99 against the run at the bound (#176).
 //! 6. **Verified-token cache full** (H3 again, ADR 0020 section 3), once
 //!    per HTTP version: the cache filled to its bound before the reading at
 //!    zero connections.
 //!
 //! Three options run one part alone, with no calibration, to compare
-//! builds: `--overload-at` (H4, #164), `--over-bound-at` (H6, #165) and
-//! `--memory-at` (H3, #167: each round one node over HTTP/1.1 and one over
-//! HTTP/2, the steps 10 % and 30 % of the rate given, so memory per session,
-//! its growth, and p50 and p99 at light load).
+//! builds: `--overload-at` (H4, #164), `--over-bound-at` (H6, #165, #176:
+//! each round one node at exactly the bound and one over it, paired, see
+//! [`bound_passes`]) and `--memory-at` (H3, #167: each round one node over
+//! HTTP/1.1 and one over HTTP/2, the steps 10 % and 30 % of the rate given,
+//! so memory per session, its growth, and p50 and p99 at light load).
 //!
 //! Each run is a child `latency-harness run --open-loop`, pinned to the
 //! harness's cores, whose report is kept beside this one's. Every step is
 //! judged on the median of its per-round ratios to the **light step** of
 //! the same round ([`light_step`]: the run's own 10 % step, #168), and on
-//! how many rounds are within the target. The single-user pass idles the
-//! pinned cores between requests and runs about 20 % slower than the light
-//! step, so its ratios stay in the report as a reference column, not as the
-//! judge. A step whose connector round trip p99 rose above 105 % of the
+//! how many rounds are within the target; a step over the bound, when the
+//! report has runs at the bound, on its ratios to the same round's run at
+//! the bound instead ([`judge_at_bound`], spec 02 H6). The single-user pass
+//! idles the pinned cores between requests and runs about 20 % slower than
+//! the light step, so its ratios stay in the report as a reference column,
+//! not as the judge. A step whose connector round trip p99 rose above 105 % of the
 //! light step's is **backend-bound**, neither pass nor fail. A run that
 //! could not be made (a crash, a timeout of the stack) is an
 //! **infrastructure failure**, listed apart and never counted as a
@@ -173,9 +178,11 @@ pub struct FleetArgs {
     #[arg(long, conflicts_with_all = ["over_bound_at", "memory_at"])]
     pub overload_at: Option<f64>,
     /// Run only H6, over the bound, at this rate in requests per second:
-    /// each round one node with `--h6-sessions` sessions and the steps 10 %
-    /// and 100 % of the rate, with no calibration and no single-user pass;
-    /// to compare builds at the connection bound (#165).
+    /// each round one node with `--h6-sessions` sessions and one at exactly
+    /// the connection bound with the same rate per session, both with the
+    /// steps 10 % and 100 %, no calibration and no single-user pass. The
+    /// connected sessions' p99 is judged against the run at the bound,
+    /// paired within rounds (#165, #176).
     #[arg(long, conflicts_with = "memory_at")]
     pub over_bound_at: Option<f64>,
     /// Run only H3, memory per session, at this rate in requests per
@@ -227,6 +234,9 @@ pub enum RunKind {
     Overload,
     /// One node, 10 % more sessions than the connection bound: H6.
     OverBound,
+    /// One node, exactly the connection bound's sessions: what H6's
+    /// connected sessions are judged against, paired within rounds (#176).
+    AtBound,
     /// One node, the verified-token cache filled first: H3 with it full.
     TokenCacheFull,
 }
@@ -450,9 +460,22 @@ pub struct Level {
     pub p99_vs_single_pct: Option<Paired>,
     #[serde(default)]
     pub connector_p99_vs_single_pct: Option<Paired>,
+    /// A step over the bound (H6) against the same step of the same round's
+    /// run at exactly the bound ([`at_bound_step`], #176): what
+    /// [`judge_at_bound`] reads. `None` for every other step, and in reports
+    /// made before #176, which have no run at the bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_vs_at_bound_pct: Option<Paired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p99_vs_at_bound_pct: Option<Paired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connector_p99_vs_at_bound_pct: Option<Paired>,
     /// Summed over the rounds.
     pub errors: u64,
     pub shed: u64,
+    /// Requests refused at the connection bound, apart from `shed`.
+    #[serde(default)]
+    pub refused: u64,
     /// (RSS at the step's end − RSS at zero connections) ÷ sessions.
     pub rss_per_session_bytes: Option<f64>,
     pub auth_p50_us: Option<f64>,
@@ -533,16 +556,57 @@ pub fn light_step(run: &RunRecord, runs: &[RunRecord]) -> Option<(Point, LightFr
     })
 }
 
-/// The levels of every step of `runs` (one kind, one run per round), each
-/// run judged against its [`light_step`], found among `all` when it has
-/// none of its own.
-pub fn levels(runs: &[&RunRecord], all: &[RunRecord]) -> Vec<Level> {
-    let lights: Vec<Option<(Point, LightFrom)>> = runs.iter().map(|r| light_step(r, all)).collect();
-    let steps = runs.iter().map(|r| r.steps.len()).min().unwrap_or(0);
-    (0..steps).map(|k| level(runs, &lights, k)).collect()
+/// What a step over the bound is paired with (spec 02 H6, #176): the step
+/// at the same percent of the same round's run at exactly the bound, among
+/// `all`. `None` for a run of any other kind, or when that run was not made.
+pub fn at_bound_step<'a>(run: &RunRecord, step: &Point, all: &'a [RunRecord]) -> Option<&'a Point> {
+    if run.kind != RunKind::OverBound {
+        return None;
+    }
+    all.iter()
+        .filter(|r| r.kind == RunKind::AtBound && r.round == run.round && r.http == run.http)
+        .find_map(|r| r.steps.iter().find(|p| p.percent == step.percent))
 }
 
-fn level(runs: &[&RunRecord], lights: &[Option<(Point, LightFrom)>], k: usize) -> Level {
+/// The levels of every step of `runs` (one kind, one run per round), each
+/// run judged against its [`light_step`], found among `all` when it has
+/// none of its own. Runs over the bound are judged against the runs at the
+/// bound instead ([`judge_at_bound`]) when `all` has any.
+pub fn levels(runs: &[&RunRecord], all: &[RunRecord]) -> Vec<Level> {
+    let at_bound_made = all.iter().any(|r| r.kind == RunKind::AtBound);
+    levels_judged(runs, all, at_bound_made)
+}
+
+/// [`levels`], with runs over the bound judged against the runs at the
+/// bound when `at_bound_planned` (#176), even if none of those was made:
+/// their steps are then not measured, never judged against the light step
+/// instead.
+fn levels_judged(runs: &[&RunRecord], all: &[RunRecord], at_bound_planned: bool) -> Vec<Level> {
+    let lights: Vec<Option<(Point, LightFrom)>> = runs.iter().map(|r| light_step(r, all)).collect();
+    let steps = runs.iter().map(|r| r.steps.len()).min().unwrap_or(0);
+    let paired_at_bound =
+        at_bound_planned && runs.first().is_some_and(|r| r.kind == RunKind::OverBound);
+    (0..steps)
+        .map(|k| {
+            let at_bound: Vec<Option<&Point>> = runs
+                .iter()
+                .map(|r| at_bound_step(r, &r.steps[k], all))
+                .collect();
+            let mut l = level(runs, &lights, &at_bound, k);
+            if paired_at_bound {
+                l.status = judge_at_bound(&l);
+            }
+            l
+        })
+        .collect()
+}
+
+fn level(
+    runs: &[&RunRecord],
+    lights: &[Option<(Point, LightFrom)>],
+    at_bound: &[Option<&Point>],
+    k: usize,
+) -> Level {
     let light: Vec<Option<&Point>> = lights.iter().map(|l| l.as_ref().map(|(p, _)| p)).collect();
     let single: Vec<Option<&Point>> = runs.iter().map(|r| r.single_user.as_ref()).collect();
     // Each round's step over the same round's baseline.
@@ -580,8 +644,12 @@ fn level(runs: &[&RunRecord], lights: &[Option<(Point, LightFrom)>], k: usize) -
         p50_vs_single_pct: against(&single, |p| p.p50_us),
         p99_vs_single_pct: against(&single, |p| p.p99_us),
         connector_p99_vs_single_pct: against(&single, |p| p.connector_p99_us),
+        p50_vs_at_bound_pct: against(at_bound, |p| p.p50_us),
+        p99_vs_at_bound_pct: against(at_bound, |p| p.p99_us),
+        connector_p99_vs_at_bound_pct: against(at_bound, |p| p.connector_p99_us),
         errors: runs.iter().map(|r| r.steps[k].errors).sum(),
         shed: runs.iter().map(|r| r.steps[k].shed).sum(),
+        refused: runs.iter().map(|r| r.steps[k].refused).sum(),
         rss_per_session_bytes: median(&rss).map(round1),
         auth_p50_us: mid(|p| p.auth_p50_us),
         auth_p99_us: mid(|p| p.auth_p99_us),
@@ -607,21 +675,48 @@ fn level(runs: &[&RunRecord], lights: &[Option<(Point, LightFrom)>], k: usize) -
 /// light step. The light step itself is at 100 % by definition, so it
 /// passes unless it had errors or shed requests.
 pub fn judge(level: &Level) -> Status {
-    let need = rounds_needed(level.rounds);
-    let flat = |p: Option<&Paired>| p.is_some_and(|p| p.median <= FLAT_PCT && p.within >= need);
     if level.light_from.is_none() {
-        Status::NotMeasured
-    } else if flat(level.p50_vs_light_pct.as_ref())
-        && flat(level.p99_vs_light_pct.as_ref())
-        && level.errors == 0
-        && level.shed == 0
-    {
+        return Status::NotMeasured;
+    }
+    let flat = |p: Option<&Paired>| within_target(p, level.rounds);
+    let clean = level.errors == 0 && level.shed == 0;
+    pass_or_why(
+        flat(level.p50_vs_light_pct.as_ref()) && flat(level.p99_vs_light_pct.as_ref()) && clean,
+        level.connector_p99_vs_light_pct.as_ref(),
+    )
+}
+
+/// spec 02 H6 for one step over the bound, against the same round's run at
+/// exactly the bound (#176): the connected sessions' p99 flat (median ratio
+/// within H2's 105 %, and 4 of 5 of the rounds run within it, a round with
+/// no run at the bound counting as not within) with no error and nothing
+/// shed; otherwise backend-bound when the connector's p99 rose past 105 %
+/// of the run at the bound's, or a fail. Not measured when no round has its
+/// run at the bound. Requests refused at the bound are neither errors nor
+/// sheds.
+pub fn judge_at_bound(level: &Level) -> Status {
+    let p99 = level.p99_vs_at_bound_pct.as_ref();
+    if p99.is_none() {
+        return Status::NotMeasured;
+    }
+    pass_or_why(
+        within_target(p99, level.rounds) && level.errors == 0 && level.shed == 0,
+        level.connector_p99_vs_at_bound_pct.as_ref(),
+    )
+}
+
+/// spec 02 "Paired": the median of the per-round ratios at most 105 %, and
+/// 4 of 5 of the `rounds` run at or under it.
+fn within_target(ratio: Option<&Paired>, rounds: usize) -> bool {
+    ratio.is_some_and(|p| p.median <= FLAT_PCT && p.within >= rounds_needed(rounds))
+}
+
+/// A step's status: pass when it held, else backend-bound when the
+/// connector's p99 rose past 105 % of its baseline's (spec 02), else fail.
+fn pass_or_why(held: bool, connector: Option<&Paired>) -> Status {
+    if held {
         Status::Pass
-    } else if level
-        .connector_p99_vs_light_pct
-        .as_ref()
-        .is_some_and(|c| c.median > FLAT_PCT)
-    {
+    } else if connector.is_some_and(|c| c.median > FLAT_PCT) {
         Status::BackendBound
     } else {
         Status::Fail
@@ -708,6 +803,11 @@ pub struct FleetSettings {
     /// `--memory-at`: only H3 was run, at this rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_at: Option<f64>,
+    /// Each run over the bound was planned with a run at exactly the bound,
+    /// which H6 is judged against (#176). False in reports made before,
+    /// whose H6 is judged against the 10 % step as then.
+    #[serde(default)]
+    pub h6_at_bound: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -717,16 +817,21 @@ pub struct Levels {
     pub two_nodes: Vec<Level>,
     pub overload: Vec<Level>,
     pub over_bound: Vec<Level>,
+    /// The runs at exactly the bound, H6's baseline (#176); empty in
+    /// reports made before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at_bound: Vec<Level>,
 }
 
 impl Levels {
     /// Each kind of level with its name, in the report's order.
-    pub fn named(&self) -> [(&'static str, &[Level]); 5] {
+    pub fn named(&self) -> [(&'static str, &[Level]); 6] {
         [
             ("one node", self.one_node.as_slice()),
             ("one node, HTTP/2", self.one_node_http2.as_slice()),
             ("two nodes", self.two_nodes.as_slice()),
             ("overload", self.overload.as_slice()),
+            ("at the bound", self.at_bound.as_slice()),
             ("over the bound", self.over_bound.as_slice()),
         ]
     }
@@ -839,11 +944,65 @@ fn memory_passes(rounds: usize, rate: f64, sessions: u64, steps: &[u32]) -> Vec<
         .collect()
 }
 
+/// The passes of `--over-bound-at` (H6, #176): per round, one node at
+/// exactly the connection bound and one with `h6_sessions` sessions (10 %
+/// over it), each with `steps` and no single-user pass. The run at the bound
+/// sends at [`at_bound_rate`], so each session sends at the same rate in
+/// both. The run at the bound goes first in odd rounds and second in even
+/// ones, so neither is always the first to meet the backend.
+fn bound_passes(rounds: usize, rate: f64, h6_sessions: u64, steps: &[u32]) -> Vec<Pass> {
+    (1..=rounds)
+        .flat_map(|round| {
+            let at_bound = at_bound_pass(round, rate, h6_sessions, steps);
+            let over_bound = Pass {
+                kind: RunKind::OverBound,
+                sessions: h6_sessions,
+                rate,
+                ..at_bound.clone()
+            };
+            if round % 2 == 1 {
+                [at_bound, over_bound]
+            } else {
+                [over_bound, at_bound]
+            }
+        })
+        .collect()
+}
+
+/// The run at exactly the bound of `round` (0 for a run made once), paired
+/// with a run over it at `rate` with `h6_sessions` sessions: one node,
+/// HTTP/1.1, [`CONNECTION_BOUND`] sessions at [`at_bound_rate`], `steps`,
+/// no single-user pass.
+fn at_bound_pass(round: usize, rate: f64, h6_sessions: u64, steps: &[u32]) -> Pass {
+    Pass {
+        kind: RunKind::AtBound,
+        round,
+        http: Http::Http1,
+        nodes: 1,
+        sessions: CONNECTION_BOUND,
+        rate: at_bound_rate(rate, h6_sessions),
+        steps: steps.to_vec(),
+        single: false,
+        fill_token_cache: false,
+    }
+}
+
+/// The rate of the run at the bound paired with a run over it at `rate`
+/// with `h6_sessions` sessions: `rate`'s share of the bound's sessions, to
+/// 0.1 req/s. Each session then sends at the same rate in both, so the run
+/// at the bound is the run over it with no extra sessions (spec 02 H6): its
+/// connected sessions offer what the run over the bound's connected ones
+/// do, without the refused sessions' requests.
+pub fn at_bound_rate(rate: f64, h6_sessions: u64) -> f64 {
+    round1(rate * CONNECTION_BOUND as f64 / h6_sessions.max(1) as f64)
+}
+
 /// Child runs a load test makes without a single retry: the calibration;
 /// per round a single-user pass and a loaded run for each of three passes,
-/// and for the overload pass; H6's pair; the two full-cache runs.
+/// and for the overload pass; H6's pair and its run at the bound; the two
+/// full-cache runs.
 fn planned_runs(rounds: usize) -> u64 {
-    1 + 8 * rounds as u64 + 2 + 2
+    1 + 8 * rounds as u64 + 3 + 2
 }
 
 /// Starts engines and child runs, and keeps what they report.
@@ -1146,6 +1305,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         overload_at: args.overload_at,
         over_bound_at: args.over_bound_at,
         memory_at: args.memory_at,
+        h6_at_bound: true,
     };
 
     let stem = out
@@ -1259,22 +1419,12 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
     }
     if let Some(rate) = args.over_bound_at {
         crate::say(&format!(
-            "over the bound only, {h6_sessions} sessions at {rate} req/s"
+            "over the bound only: per round, {h6_sessions} sessions at {rate} req/s and \
+             {CONNECTION_BOUND} at {} req/s",
+            at_bound_rate(rate, h6_sessions)
         ));
-        for round in 1..=args.rounds {
-            let over_bound = Pass {
-                sessions: h6_sessions,
-                single: false,
-                ..at(
-                    RunKind::OverBound,
-                    round,
-                    Http::Http1,
-                    1,
-                    rate,
-                    &[LIGHT_PCT, 100],
-                )
-            };
-            run(&mut fleet, over_bound, &mut runs);
+        for pass in bound_passes(args.rounds, rate, h6_sessions, &[LIGHT_PCT, 100]) {
+            run(&mut fleet, pass, &mut runs);
         }
     }
     if let Some(rate) = args.memory_at {
@@ -1315,6 +1465,11 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
                 &mut runs,
             );
         }
+        run(
+            &mut fleet,
+            at_bound_pass(0, base, h6_sessions, &[100]),
+            &mut runs,
+        );
         let over_bound = Pass {
             sessions: h6_sessions,
             ..at(RunKind::OverBound, 0, Http::Http1, 1, base, &[100])
@@ -1407,12 +1562,17 @@ fn keep(
 pub fn judge_runs(report: &mut FleetReport) {
     let runs = &report.runs;
     let of = |kind: RunKind| levels(&of_kind(runs, kind), runs);
+    // H6 against the runs at the bound (#176) when they were planned, even
+    // if none was made; a report made before them, against the 10 % step.
+    let at_bound_planned =
+        report.settings.h6_at_bound || runs.iter().any(|r| r.kind == RunKind::AtBound);
     report.levels = Levels {
         one_node: of(RunKind::OneNode),
         one_node_http2: of(RunKind::OneNodeHttp2),
         two_nodes: of(RunKind::TwoNodes),
         overload: of(RunKind::Overload),
-        over_bound: of(RunKind::OverBound),
+        over_bound: levels_judged(&of_kind(runs, RunKind::OverBound), runs, at_bound_planned),
+        at_bound: of(RunKind::AtBound),
     };
     report.settings.light_pct = LIGHT_PCT;
     report.token_cache_full = [Http::Http1, Http::Http2]
@@ -1424,6 +1584,7 @@ pub fn judge_runs(report: &mut FleetReport) {
         &report.levels,
         report.settings.sessions,
         report.settings.h6_sessions,
+        at_bound_planned,
     );
     report.run_notes = run_notes(runs);
 }
@@ -1701,12 +1862,14 @@ fn capacity_status(levels: &[Level]) -> Status {
     }
 }
 
-/// Judges H1 to H6 from the runs and their levels.
+/// Judges H1 to H6 from the runs and their levels; `h6_at_bound` when H6's
+/// runs over the bound were planned with runs at the bound (#176).
 pub fn targets(
     runs: &[RunRecord],
     levels: &Levels,
     sessions: u64,
     h6_sessions: u64,
+    h6_at_bound: bool,
 ) -> Vec<Verdict> {
     let mut out = Vec::new();
     let one = &levels.one_node;
@@ -1954,16 +2117,52 @@ pub fn targets(
         "two nodes' C_rps at least 1.9 times one node's, H1 holding at that load",
     ));
 
-    // H6.
+    // H6: the connected sessions' p99 against the same round's run at
+    // exactly the bound (#176), or, in a report made before it with no such
+    // run, against the 10 % step as then.
     let bound_runs = of_kind(runs, RunKind::OverBound);
-    let h6 = h6_status(&bound_runs, over);
+    let at_runs = of_kind(runs, RunKind::AtBound);
+    let h6_runs: Vec<&RunRecord> = bound_runs.iter().chain(&at_runs).copied().collect();
+    let h6 = h6_status(&h6_runs, over);
     // Each run's figure, in round order.
-    let each = |f: fn(&RunRecord) -> u64| {
-        bound_runs
-            .iter()
+    let each = |of: &[&RunRecord], f: fn(&RunRecord) -> u64| {
+        of.iter()
             .map(|&r| f(r).to_string())
             .collect::<Vec<_>>()
             .join(", ")
+    };
+    let at_last = levels.at_bound.last();
+    let reference = format!(
+        "for reference, against the {LIGHT_PCT} % step: p99 {}, connector p99 {}",
+        pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
+        pct(over.and_then(|l| l.connector_p99_vs_light_pct.as_ref())),
+    );
+    let latency = match (h6_at_bound, at_runs.is_empty()) {
+        (false, _) => format!(
+            "no run at the bound in this report (made before #176): the connected sessions' p99 \
+             at the last step {} of the {LIGHT_PCT} % step (single-user, for reference: {})",
+            pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
+            pct(over.and_then(|l| l.p99_vs_single_pct.as_ref())),
+        ),
+        (true, true) => format!(
+            "each run over the bound was planned with a run at the bound, and none was made (see \
+             the infrastructure failures): the connected sessions' p99 is not judged; {reference}"
+        ),
+        (true, false) => format!(
+            "at the bound with no extra sessions, per run ({} run(s)): {} connected, {} refused, \
+             {} failed; the connected sessions' p99 at the last step {} of the same round's run \
+             at the bound ({} rounds within; median {} against {}), connector p99 {} of it; \
+             {reference}",
+            at_runs.len(),
+            each(&at_runs, |r| r.connected),
+            each(&at_runs, |r| r.connect_refused),
+            each(&at_runs, |r| r.connect_errors),
+            pct(over.and_then(|l| l.p99_vs_at_bound_pct.as_ref())),
+            within(over.and_then(|l| l.p99_vs_at_bound_pct.as_ref())),
+            show(over.and_then(|l| l.p99_us), " us"),
+            show(at_last.and_then(|l| l.p99_us), " us"),
+            pct(over.and_then(|l| l.connector_p99_vs_at_bound_pct.as_ref())),
+        ),
     };
     out.push(verdict(
         "H6",
@@ -1974,51 +2173,68 @@ pub fn targets(
             format!(
                 "{} sessions against a bound of {}, per run ({} run(s)): {} connected; {} refused \
                  with 503 (connection_bound); {} shed; {} failed; in the steps {} requests \
-                 refused; the connected sessions' p99 at the last step {} of the {LIGHT_PCT} % \
-                 step (single-user, for reference: {})",
+                 refused; {latency}",
                 bound_runs[0].sessions,
                 CONNECTION_BOUND,
                 bound_runs.len(),
-                each(|r| r.connected),
-                each(|r| r.connect_refused),
-                each(|r| r.connect_shed),
-                each(|r| r.connect_errors),
-                each(|r| r.steps.iter().map(|p| p.refused).sum()),
-                pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
-                pct(over.and_then(|l| l.p99_vs_single_pct.as_ref())),
+                each(&bound_runs, |r| r.connected),
+                each(&bound_runs, |r| r.connect_refused),
+                each(&bound_runs, |r| r.connect_shed),
+                each(&bound_runs, |r| r.connect_errors),
+                each(&bound_runs, |r| r.steps.iter().map(|p| p.refused).sum()),
             )
         },
-        format!(
-            "p99 at the last step against the {LIGHT_PCT} % step: {}",
-            spread_of(over.and_then(|l| l.p99_vs_light_pct.as_ref()))
-        ),
-        "past the bound, a new connection's first request gets 503 and is closed; connected \
-         sessions keep H2's latency",
+        if h6_at_bound {
+            format!(
+                "p99 at the last step against the run at the bound: {}; for reference, against \
+                 the {LIGHT_PCT} % step: {}",
+                spread_of(over.and_then(|l| l.p99_vs_at_bound_pct.as_ref())),
+                spread_of(over.and_then(|l| l.p99_vs_light_pct.as_ref()))
+            )
+        } else {
+            format!(
+                "p99 at the last step against the {LIGHT_PCT} % step: {}",
+                spread_of(over.and_then(|l| l.p99_vs_light_pct.as_ref()))
+            )
+        },
+        "past the bound, a new connection's first request gets 503 and is closed; the connected \
+         sessions' p99 at most 105 % of the same node's at the bound with no extra sessions, \
+         paired within rounds",
     ));
     out
 }
 
-/// spec 02 H6 over the runs over the bound and their last level (at
-/// C_rps): **pass** when, in every run, no session connected past the
-/// bound, every session that did not connect was refused with the `503`
-/// of the bound, none failed or timed out, and the connected sessions'
-/// last step passed (flat against the light step). **Fail** when a run
-/// connected past the bound, or a session failed; the last step's
-/// backend-bound or failing status otherwise.
-pub fn h6_status(bound_runs: &[&RunRecord], last: Option<&Level>) -> Status {
-    if bound_runs.is_empty() {
+/// spec 02 H6 over the runs over the bound and at it (other kinds are left
+/// out) and the last level over the bound (at C_rps): **pass** when, in
+/// every run over the bound, no session connected past it, every session
+/// that did not connect was refused with the `503` of the bound and none
+/// failed or timed out; every run at the bound connected all its sessions,
+/// none refused or failed; and the connected sessions' last step passed
+/// (flat against the run at the bound, or the light step in a report with
+/// no run at the bound). **Fail** when a run broke any of those; the last
+/// step's status otherwise (not measured when it had nothing to be judged
+/// against).
+pub fn h6_status(h6_runs: &[&RunRecord], last: Option<&Level>) -> Status {
+    let of = |kind: RunKind| h6_runs.iter().filter(move |r| r.kind == kind);
+    if of(RunKind::OverBound).next().is_none() {
         return Status::NotMeasured;
     }
-    let bounded = bound_runs.iter().all(|r| {
+    let bounded = of(RunKind::OverBound).all(|r| {
         r.connected <= CONNECTION_BOUND
             && r.connect_errors == 0
             && r.connect_refused > 0
             && r.connected + r.connect_refused == r.sessions
+    }) && of(RunKind::AtBound).all(|r| {
+        r.connected <= CONNECTION_BOUND
+            && r.connected == r.sessions
+            && r.connect_errors == 0
+            && r.connect_refused == 0
     });
     match last.map(|l| l.status) {
         _ if !bounded => Status::Fail,
         Some(Status::Pass) => Status::Pass,
         Some(Status::BackendBound) => Status::BackendBound,
+        Some(Status::NotMeasured) => Status::NotMeasured,
         _ => Status::Fail,
     }
 }
@@ -2326,12 +2542,26 @@ pub fn summarize(report: &FleetReport) {
     }
     for (name, levels) in report.levels.named() {
         for l in levels {
+            let at_bound = l
+                .p99_vs_at_bound_pct
+                .as_ref()
+                .map_or_else(String::new, |p99| {
+                    format!(
+                        "against the run at the bound (the judge): p50 {}, p99 {} ({} rounds \
+                         within), connector p99 {}; {} refused; ",
+                        pct(l.p50_vs_at_bound_pct.as_ref()),
+                        pct(Some(p99)),
+                        within(Some(p99)),
+                        pct(l.connector_p99_vs_at_bound_pct.as_ref()),
+                        l.refused,
+                    )
+                });
             say(format!(
-                "{name} {} % ({} req/s, {} connections): goodput {}, p50 {}, p99 {}; against \
-                 the {LIGHT_PCT} % step ({}): p50 {}, p99 {} ({} rounds within), connector p99 \
-                 {}; against single-user (reference): p50 {}, p99 {} ({} rounds within), \
-                 connector p99 {}; {} errors, {} shed, jwt span p50 {} must-miss / {} may-hit, \
-                 tier 1 hits {} (ideal {}), token hits ideal {}, {:?}",
+                "{name} {} % ({} req/s, {} connections): goodput {}, p50 {}, p99 {}; {at_bound}\
+                 against the {LIGHT_PCT} % step ({}): p50 {}, p99 {} ({} rounds within), \
+                 connector p99 {}; against single-user (reference): p50 {}, p99 {} ({} rounds \
+                 within), connector p99 {}; {} errors, {} shed, jwt span p50 {} must-miss / {} \
+                 may-hit, tier 1 hits {} (ideal {}), token hits ideal {}, {:?}",
                 l.percent,
                 l.offered_rps,
                 l.connections,
@@ -2668,6 +2898,195 @@ mod tests {
         assert_eq!(h6_status(&[], Some(&pass)), Status::NotMeasured);
     }
 
+    /// Three rounds of a run at exactly the bound and one over it (100
+    /// sessions over, all refused), the steps 10 % and 100 %. Both 10 %
+    /// steps have p99 10,000 µs and connector p99 2,000 µs; at 100 %, the run
+    /// at the bound has `at_100` and the run over it `over_100`, each (p99,
+    /// connector p99).
+    fn bound_rounds(at_100: (f64, f64), over_100: (f64, f64)) -> Vec<RunRecord> {
+        (1..=3)
+            .flat_map(|round| {
+                let run = |kind, sessions, refused, (p99, connector)| RunRecord {
+                    kind,
+                    round,
+                    sessions,
+                    connected: CONNECTION_BOUND,
+                    connect_refused: refused,
+                    ..record(
+                        point(1.0, 1.0, 1.0),
+                        vec![
+                            at(10, 3_000.0, 10_000.0, 2_000.0),
+                            at(100, 3_000.0, p99, connector),
+                        ],
+                    )
+                };
+                [
+                    run(RunKind::AtBound, CONNECTION_BOUND, 0, at_100),
+                    run(RunKind::OverBound, CONNECTION_BOUND + 100, 100, over_100),
+                ]
+            })
+            .collect()
+    }
+
+    /// The levels and the H6 verdict of `runs`, as a report judges them.
+    fn bound_judged(runs: &[RunRecord]) -> (Levels, Verdict) {
+        let levels = Levels {
+            over_bound: levels(&of_kind(runs, RunKind::OverBound), runs),
+            at_bound: levels(&of_kind(runs, RunKind::AtBound), runs),
+            ..Levels::default()
+        };
+        let h6 = targets(runs, &levels, 50_000, CONNECTION_BOUND + 100, true)
+            .into_iter()
+            .find(|v| v.target == "H6")
+            .unwrap();
+        (levels, h6)
+    }
+
+    /// spec 02 H6 as Paul adopted it (#176): the connected sessions' p99
+    /// over the bound against the same round's run at the bound, H2's
+    /// 105 %. 102.5 % passes, though it is 410 % of the 10 % step (kept as
+    /// a reference column, which the old judge read as backend-bound); 120 %
+    /// fails with the connector flat, and is backend-bound with the
+    /// connector's p99 up 12.5 % between the pair.
+    #[test]
+    fn h6_is_judged_against_the_run_at_the_bound_paired_within_rounds() {
+        let runs = bound_rounds((40_000.0, 8_000.0), (41_000.0, 8_080.0));
+        let (levels, h6) = bound_judged(&runs);
+        let last = levels.over_bound.last().unwrap();
+        let p99 = last.p99_vs_at_bound_pct.as_ref().unwrap();
+        assert_eq!(p99.per_round, [102.5, 102.5, 102.5]);
+        assert_eq!((p99.median, p99.within), (102.5, 3));
+        assert_eq!(
+            last.connector_p99_vs_at_bound_pct.as_ref().unwrap().median,
+            101.0
+        );
+        assert_eq!(last.p99_vs_light_pct.as_ref().unwrap().median, 410.0);
+        assert_eq!(judge(last), Status::BackendBound, "the old judge's reading");
+        assert_eq!(last.status, Status::Pass);
+        assert_eq!(last.refused, 0, "no step refused anything in these runs");
+        assert_eq!(h6.status, Status::Pass);
+        for text in [
+            "the connected sessions' p99 at the last step 102.5 % of the same round's run at the \
+             bound (3 of 3 rounds within; median 41000 us against 40000 us)",
+            "for reference, against the 10 % step: p99 410 %",
+            "at the bound with no extra sessions, per run (3 run(s)): 65536, 65536, 65536 \
+             connected, 0, 0, 0 refused",
+        ] {
+            assert!(h6.measured.contains(text), "{text}: {}", h6.measured);
+        }
+        assert!(
+            h6.spread
+                .starts_with("p99 at the last step against the run at the bound: 102.5 %"),
+            "{}",
+            h6.spread
+        );
+        assert!(
+            levels
+                .at_bound
+                .iter()
+                .all(|l| l.p99_vs_at_bound_pct.is_none())
+        );
+
+        let (levels, h6) = bound_judged(&bound_rounds((40_000.0, 8_000.0), (48_000.0, 8_080.0)));
+        assert_eq!(levels.over_bound[1].status, Status::Fail);
+        assert_eq!(h6.status, Status::Fail, "{}", h6.measured);
+
+        let (_, h6) = bound_judged(&bound_rounds((40_000.0, 8_000.0), (48_000.0, 9_000.0)));
+        assert_eq!(h6.status, Status::BackendBound, "{}", h6.measured);
+
+        // One round of three over 105 %: the median passes, the rounds do not.
+        let mut one_round_up = bound_rounds((40_000.0, 8_000.0), (41_000.0, 8_000.0));
+        one_round_up[3].steps[1].p99_us = Some(44_000.0);
+        let (levels, _) = bound_judged(&one_round_up);
+        let p99 = levels.over_bound[1].p99_vs_at_bound_pct.clone().unwrap();
+        assert_eq!((p99.median, p99.within), (102.5, 2));
+        assert_eq!(levels.over_bound[1].status, Status::Fail);
+
+        // A shed request is not H2's latency, whatever the ratio.
+        let mut shed = bound_rounds((40_000.0, 8_000.0), (41_000.0, 8_080.0));
+        shed[1].steps[1].shed = 1;
+        assert_eq!(bound_judged(&shed).1.status, Status::Fail);
+
+        // A round whose run at the bound was lost has no pair, and counts as
+        // not within: 2 rounds within of the 3 run do not pass ("Paired").
+        let mut lost = runs.clone();
+        lost.remove(2);
+        let (levels, h6) = bound_judged(&lost);
+        let p99 = levels.over_bound[1].p99_vs_at_bound_pct.clone().unwrap();
+        assert_eq!((p99.per_round.len(), p99.within), (2, 2));
+        assert_eq!(h6.status, Status::Fail);
+
+        // Planned with runs at the bound, none made: H6 is not judged, never
+        // judged against the 10 % step instead.
+        let over_only: Vec<RunRecord> = runs
+            .into_iter()
+            .filter(|r| r.kind == RunKind::OverBound)
+            .collect();
+        let levels = Levels {
+            over_bound: levels_judged(&of_kind(&over_only, RunKind::OverBound), &over_only, true),
+            ..Levels::default()
+        };
+        assert_eq!(levels.over_bound[1].status, Status::NotMeasured);
+        let h6 = targets(&over_only, &levels, 50_000, CONNECTION_BOUND + 100, true)
+            .into_iter()
+            .find(|v| v.target == "H6")
+            .unwrap();
+        assert_eq!(h6.status, Status::NotMeasured);
+        assert!(h6.measured.contains("none was made"), "{}", h6.measured);
+    }
+
+    /// The run at the bound must hold exactly the bound's sessions: one
+    /// refused or failed there is not a baseline, and H6 fails.
+    #[test]
+    fn h6_fails_when_the_run_at_the_bound_lost_a_session() {
+        let pass = level_at(100, 1000.0, Status::Pass);
+        let runs = bound_rounds((1.0, 1.0), (1.0, 1.0));
+        let refs: Vec<&RunRecord> = runs.iter().collect();
+        assert_eq!(h6_status(&refs, Some(&pass)), Status::Pass);
+        let mut refused = runs.clone();
+        (refused[0].connected, refused[0].connect_refused) = (CONNECTION_BOUND - 1, 1);
+        let mut failed = runs.clone();
+        (failed[0].connected, failed[0].connect_errors) = (CONNECTION_BOUND - 1, 1);
+        for broken in [refused, failed] {
+            let refs: Vec<&RunRecord> = broken.iter().collect();
+            assert_eq!(h6_status(&refs, Some(&pass)), Status::Fail);
+        }
+        let at_only: Vec<&RunRecord> = runs.iter().filter(|r| r.kind == RunKind::AtBound).collect();
+        assert_eq!(h6_status(&at_only, Some(&pass)), Status::NotMeasured);
+    }
+
+    /// #165's reports, made before the run at the bound, judged again: H6
+    /// keeps its verdict against the 10 % step, and says why.
+    #[test]
+    fn reports_with_no_run_at_the_bound_still_judge_h6_against_the_light_step() {
+        let text = include_str!("../../../docs/adr/0020/as-built/165-connection-bound.json");
+        let builds: serde_json::Value = serde_json::from_str(text).unwrap();
+        for (build, status) in [("before", Status::Fail), ("after", Status::BackendBound)] {
+            let mut report: FleetReport = serde_json::from_value(builds[build].clone()).unwrap();
+            let (old_levels, old_targets) = (report.levels.clone(), report.targets.clone());
+            judge_runs(&mut report);
+            assert!(report.levels.at_bound.is_empty());
+            let (old, new) = (
+                old_levels.over_bound.last().unwrap(),
+                report.levels.over_bound.last().unwrap(),
+            );
+            assert!(new.p99_vs_at_bound_pct.is_none());
+            assert_eq!(new.p99_vs_light_pct, old.p99_vs_light_pct);
+            assert_eq!(new.status, old.status);
+            let h6 = report.targets.iter().find(|v| v.target == "H6").unwrap();
+            assert_eq!(h6.status, status, "{build}");
+            assert!(
+                h6.measured.contains("no run at the bound in this report"),
+                "{}",
+                h6.measured
+            );
+            let changes =
+                verdict_changes(&old_levels, &old_targets, &report.levels, &report.targets);
+            let line = format!("H6: {status:?} -> {status:?} (same)");
+            assert!(changes.contains(&line), "{line}: {changes:#?}");
+        }
+    }
+
     /// Both capacities ended on backend-bound steps, the pair's at 1.5
     /// times one node's: H5 and H1 are the backend's, not failures; H2a
     /// fails all the same, a capacity below the floor (spec 02).
@@ -2685,7 +3104,7 @@ mod tests {
             ..Levels::default()
         };
         let verdict = |target: &str| {
-            targets(&[], &levels, 50_000, 72_090)
+            targets(&[], &levels, 50_000, 72_090, false)
                 .into_iter()
                 .find(|v| v.target == target)
                 .unwrap()
@@ -2700,7 +3119,7 @@ mod tests {
         let mut engine = levels.clone();
         engine.two_nodes[1].status = Status::Fail;
         engine.one_node[1].status = Status::Fail;
-        let h5 = targets(&[], &engine, 50_000, 72_090)
+        let h5 = targets(&[], &engine, 50_000, 72_090, false)
             .into_iter()
             .find(|v| v.target == "H5")
             .unwrap();
@@ -3032,9 +3451,43 @@ mod tests {
         assert!(passes.len() as u64 <= planned_runs(2));
     }
 
+    /// Each round pairs a run at exactly the bound with one over it, the
+    /// order turned every round, each session sending at the same rate in
+    /// both: #165's 1,011 req/s over 72,090 sessions is 919.1 over 65,536.
+    #[test]
+    fn the_bound_passes_pair_a_run_at_the_bound_with_one_over_it_in_each_round() {
+        let passes = bound_passes(3, 1_011.0, 72_090, &[LIGHT_PCT, 100]);
+        let shape: Vec<_> = passes
+            .iter()
+            .map(|p| (p.kind, p.round, p.sessions))
+            .collect();
+        let (bound, over) = (RunKind::AtBound, RunKind::OverBound);
+        assert_eq!(
+            shape,
+            vec![
+                (bound, 1, CONNECTION_BOUND),
+                (over, 1, 72_090),
+                (over, 2, 72_090),
+                (bound, 2, CONNECTION_BOUND),
+                (bound, 3, CONNECTION_BOUND),
+                (over, 3, 72_090),
+            ]
+        );
+        for pass in &passes {
+            assert_eq!((pass.http, pass.nodes), (Http::Http1, 1));
+            assert_eq!(pass.steps, [10, 100]);
+            assert!(!pass.single && !pass.fill_token_cache);
+            let rate = if pass.kind == bound { 919.1 } else { 1_011.0 };
+            assert!((pass.rate - rate).abs() < 1e-9, "{}", pass.rate);
+        }
+        let per_session = |p: &Pass| p.rate / p.sessions as f64;
+        assert!((per_session(&passes[0]) - per_session(&passes[1])).abs() < 1e-6);
+        assert!(passes.len() as u64 <= planned_runs(3));
+    }
+
     #[test]
     fn the_planned_runs_fit_the_fresh_values() {
-        assert_eq!(planned_runs(5), 45);
+        assert_eq!(planned_runs(5), 46);
         assert!(planned_runs(5) <= crate::draw::MAX_RUNS);
         assert!(planned_runs(8) > crate::draw::MAX_RUNS);
     }

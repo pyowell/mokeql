@@ -269,3 +269,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: L, Q and W as settings, the wait bound held, and a run over L = 64 to 256 (#173)](0020/as-built/173-admission-tuning.md)
 - [As built: memory per idle session, parked HTTP/1.1 connections and never-indexed HTTP/2 headers (#167)](0020/as-built/167-memory-per-session.md)
 - [As built: /health answers 503 at the connection bound, and ADR 0020's open questions 4 and 5 resolved (#175)](0020/as-built/175-health-at-the-bound.md)
+- [As built: H6 judged against a run at exactly the connection bound, paired within rounds (#176)](0020/as-built/176-h6-against-the-run-at-the-bound.md)
