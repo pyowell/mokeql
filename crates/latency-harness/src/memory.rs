@@ -4,10 +4,10 @@
 //!
 //! H3: (RSS with every session connected and idle − RSS at zero
 //! connections, both after the same warm-up) ÷ sessions, at most 16 KiB on
-//! HTTP/1.1 and 32 KiB on HTTP/2. Kernel socket memory
-//! (`/proc/net/sockstat`) is reported beside it and not counted. The
-//! figure read again after the steps, idle again, is within 10 % of the
-//! first unless memory leaks.
+//! HTTP/1.1 and 40 KiB on HTTP/2 (Paul, Dec 9, 2026, #167). Kernel socket
+//! memory (`/proc/net/sockstat`) is reported beside it and not counted. The
+//! figure read again after the steps, idle again, exceeds the first by at
+//! most 10 % of the budget unless memory leaks.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -25,12 +25,20 @@ use crate::workload::Http;
 pub fn budget_bytes(http: Http) -> u64 {
     match http {
         Http::Http1 => 16 * 1024,
-        Http::Http2 => 32 * 1024,
+        Http::Http2 => 40 * 1024,
     }
 }
 
-/// Growth of memory per session above which H3 calls it a leak, in percent.
+/// Growth of memory per session above which H3 calls it a leak, in percent
+/// of the budget ([`leak_bound_bytes`]).
 pub const LEAK_PCT: f64 = 10.0;
+
+/// spec 02 H3's leak bound: the most memory per session may grow after the
+/// steps, in bytes, [`LEAK_PCT`] of the budget. Judged against the budget,
+/// not the figure, so it does not tighten as the figure falls (#167).
+pub fn leak_bound_bytes(http: Http) -> f64 {
+    budget_bytes(http) as f64 * LEAK_PCT / 100.0
+}
 
 /// spec 02 H3: how long every session must have been idle before the
 /// reading, in seconds, at least.
@@ -87,9 +95,13 @@ pub struct MemoryReport {
     pub idle_after_steps: Option<Reading>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_session_after_bytes: Option<f64>,
-    /// How far the figure grew, in percent; over [`LEAK_PCT`] is a leak.
+    /// How far the figure grew, in percent of the first figure (reported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub growth_pct: Option<f64>,
+    /// How far the figure grew, in bytes per session; over
+    /// [`leak_bound_bytes`] is a leak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth_bytes: Option<f64>,
 }
 
 impl MemoryReport {
@@ -122,6 +134,7 @@ impl MemoryReport {
             idle_after_steps: None,
             per_session_after_bytes: None,
             growth_pct: None,
+            growth_bytes: None,
         }
     }
 
@@ -137,6 +150,10 @@ impl MemoryReport {
             (Some(before), Some(after)) if before > 0.0 => {
                 Some(round1((after - before) / before * 100.0))
             }
+            _ => None,
+        };
+        self.growth_bytes = match (self.per_session_bytes, after) {
+            (Some(before), Some(after)) => Some(round1(after - before)),
             _ => None,
         };
         self.idle_after_steps = Some(reading);
@@ -300,7 +317,7 @@ Pss_Anon:         190000 kB
 
     /// H3 on fixed readings: 1,000 sessions that add 15,625,000 bytes cost
     /// 15,625 bytes each, inside HTTP/1.1's 16 KiB; the same on HTTP/2 is
-    /// inside 32 KiB; 20,000 bytes each is over 16 KiB.
+    /// inside 40 KiB; 20,000 bytes each is over 16 KiB.
     #[test]
     fn memory_per_session_is_the_idle_rise_over_the_sessions() {
         let reading = |rss_bytes| Reading {
@@ -337,7 +354,7 @@ Pss_Anon:         190000 kB
             reading(zero),
             reading(zero + 20_000_000),
         );
-        assert_eq!((h2.budget_bytes, h2.within_budget), (32_768, Some(true)));
+        assert_eq!((h2.budget_bytes, h2.within_budget), (40_960, Some(true)));
         // Idle under 5 s: a figure, but not judged against the budget.
         let short = MemoryReport::new(
             1,
@@ -369,7 +386,28 @@ Pss_Anon:         190000 kB
         report.after_steps(reading(11_200_000));
         assert_eq!(report.per_session_after_bytes, Some(11_200.0));
         assert_eq!(report.growth_pct, Some(12.0));
-        assert!(report.growth_pct.unwrap() > LEAK_PCT);
+        assert_eq!(report.growth_bytes, Some(1_200.0));
+    }
+
+    /// H3's leak bound is 10 % of the budget, whatever the figure: 1,638.4 B
+    /// on HTTP/1.1 and 4,096 B on HTTP/2. 12 % of a 10,000 B figure
+    /// (1,200 B) is within it on HTTP/1.1; 2,000 B is not.
+    #[test]
+    fn growth_is_judged_against_the_budget() {
+        assert!((leak_bound_bytes(Http::Http1) - 1_638.4).abs() < 1e-9);
+        assert!((leak_bound_bytes(Http::Http2) - 4_096.0).abs() < 1e-9);
+        let reading = |rss_bytes| Reading {
+            at_s: 0.0,
+            rss_bytes,
+            tcp: None,
+        };
+        let mut report =
+            MemoryReport::new(1, Http::Http1, 1_000, 5, reading(0), reading(10_000_000));
+        report.after_steps(reading(11_200_000));
+        assert!(report.growth_bytes.unwrap() <= leak_bound_bytes(Http::Http1));
+        report.after_steps(reading(12_000_000));
+        assert_eq!(report.growth_bytes, Some(2_000.0));
+        assert!(report.growth_bytes.unwrap() > leak_bound_bytes(Http::Http1));
     }
 
     #[test]
