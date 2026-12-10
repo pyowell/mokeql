@@ -11,10 +11,11 @@
 //! the bound is not held waiting: its first request is answered with the
 //! same `503` as admission control's (`Retry-After: 1`, the reason
 //! `connection_bound`, the route's body), and the connection is closed. An
-//! exempt path (`/health`, `/metrics`, the metadata routes) is served
-//! instead, then the connection is closed, so a node can be read while it
-//! refuses. A connection past the bound that sends no request in
-//! [`REFUSED_CONNECTION_TIMEOUT`] is dropped.
+//! exempt path (`/metrics`, the metadata routes) is served instead, then the
+//! connection is closed, so a node can be read while it refuses. `/health`
+//! answers the `503` (with no body) on that connection, and on any other
+//! while the node is full (#175, `routes/health.rs`). A connection past the
+//! bound that sends no request in [`REFUSED_CONNECTION_TIMEOUT`] is dropped.
 //!
 //! **Memory per idle session** (spec 02 H3, ADR 0020 section 8). hyper
 //! keeps an HTTP/1.1 connection's state (its 8 KiB read buffer, its 8 KiB
@@ -146,19 +147,26 @@ pub fn parse_max_connections(text: &str) -> Result<NonZeroUsize, String> {
     })
 }
 
-/// The node's connection bound, which `/metrics` reports.
+/// The node's connection bound, which `/metrics` reports and `/health`
+/// reads ([`node_bound`]).
 static NODE: OnceLock<Arc<ConnectionBound>> = OnceLock::new();
 
 /// The node's connection bound, made with `max` the first time; `/metrics`
-/// reports it from then on.
+/// reports it and `/health` reads it from then on.
 pub fn node_connection_bound(max: NonZeroUsize) -> Arc<ConnectionBound> {
     Arc::clone(NODE.get_or_init(|| ConnectionBound::new(max)))
+}
+
+/// The node's connection bound once the server has made it: what `/health`
+/// and `/metrics` read.
+pub(crate) fn node_bound() -> Option<&'static ConnectionBound> {
+    NODE.get().map(|bound| &**bound)
 }
 
 /// Appends the node's connection metrics to `/metrics`' text, once the
 /// server has made its bound.
 pub(crate) fn write_prometheus(out: &mut String) {
-    if let Some(bound) = NODE.get() {
+    if let Some(bound) = node_bound() {
         admission::connections::render(bound, out);
     }
 }
@@ -880,7 +888,8 @@ mod tests {
         Router::new()
             .route("/graphql", post(|| async { "graphql" }))
             .route("/mcp", post(|| async { "mcp" }))
-            .route("/health", get(|| async { "ok" }))
+            .route("/health", get(crate::routes::health::handle_health))
+            .route("/metrics", get(|| async { "metrics" }))
             .route(
                 "/ws",
                 get(|ws: WebSocketUpgrade| async move {
@@ -1043,8 +1052,11 @@ mod tests {
         assert_eq!((bound.open(), bound.refused()), (1, 0));
     }
 
+    /// `/metrics` past the bound is served, so a full node can be read;
+    /// `/health` gets the bound's `503`, with no body (#175). Each
+    /// connection is closed after its answer.
     #[tokio::test]
-    async fn an_exempt_path_past_the_bound_is_served_then_closed() {
+    async fn past_the_bound_metrics_is_served_and_health_says_full_then_closed() {
         let (address, bound) = server(1).await;
         let mut held = connect(address).await;
         assert!(
@@ -1052,11 +1064,26 @@ mod tests {
                 .await
                 .starts_with("HTTP/1.1 200")
         );
+        let mut metrics = connect(address).await;
+        let answer = exchange(&mut metrics, "GET", "/metrics").await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.ends_with("metrics"), "{answer}");
+        assert!(closed(&mut metrics).await);
+
         let mut health = connect(address).await;
         let answer = exchange(&mut health, "GET", "/health").await;
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+        assert!(answer.contains("\r\nretry-after: 1\r\n"), "{answer}");
+        assert!(
+            answer.contains(&format!(
+                "\r\n{}: connection_bound\r\n",
+                mokeql_brand::OVERLOAD_REASON_HEADER
+            )),
+            "{answer}"
+        );
+        assert!(answer.ends_with("\r\n\r\n"), "no body: {answer}");
         assert!(closed(&mut health).await);
-        assert_eq!((bound.open(), bound.refused()), (1, 1));
+        assert_eq!((bound.open(), bound.refused()), (1, 2));
     }
 
     #[tokio::test]

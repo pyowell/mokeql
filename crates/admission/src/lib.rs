@@ -23,7 +23,10 @@
 //! **The connection bound** ([`connections`], ADR 0020 section 4) is the
 //! server's, not the layer's: a connection past it gets the same `503`
 //! ([`ConnectionRefused`], [`Shed::ConnectionBound`]) on its first request,
-//! answered by the layer.
+//! answered by the layer. `/health` is exempt from the layer, but answers
+//! that `503` itself while the node is [`connections::ConnectionBound::full`]
+//! or on a connection past the bound (#175); admission's own sheds leave it
+//! at `200`.
 //!
 //! **Request coalescing** ([ADR 0018], #120, not on main). A request that
 //! joins a connector flight is still a request in flight: it is admitted here
@@ -49,7 +52,8 @@ use tokio::time::Instant;
 
 pub use layer::{
     ADMISSION_WAIT, AdmissionLayer, AdmissionService, Classify, ConnectionRefused,
-    OVERLOADED_MESSAGE, ResponseFuture, ShedResponse, prepend_admission_wait,
+    OVERLOADED_MESSAGE, ResponseFuture, ShedResponse, insert_overload_headers,
+    prepend_admission_wait,
 };
 use metrics::Metrics;
 

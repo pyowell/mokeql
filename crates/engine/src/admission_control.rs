@@ -17,7 +17,8 @@ use engine_types::MiddlewareError;
 
 /// The paths that take no permit and are never shed: health, the node's
 /// metrics, and the metadata routes when `--introspection-metadata` serves
-/// them.
+/// them. Health answers `503` only for the connection bound
+/// (`routes/health.rs`, #175), never for admission's sheds.
 const EXEMPT: [&str; 4] = ["/health", "/metrics", "/metadata", "/metadata-hash"];
 
 /// Admission control's bounds, L, Q and W (ADR 0020, section 7), as flags
@@ -161,7 +162,7 @@ mod tests {
             .route("/graphql", post(held))
             .route("/mcp", post(|| async { "mcp" }))
             .route("/v1/rest/Album", get(|| async { "rest" }))
-            .route("/health", get(|| async { "ok" }))
+            .route("/health", get(crate::routes::health::handle_health))
             .route("/metrics", get(|| async { "metrics" }))
             .route("/metadata", get(|| async { "metadata" }))
             .route("/metadata-hash", get(|| async { "hash" }))
@@ -275,8 +276,45 @@ mod tests {
                 assert_eq!(body["errors"][0]["message"], OVERLOADED_MESSAGE, "{body}");
             }
         }
-        let health = app.oneshot(refused("GET", "/health")).await.unwrap();
+        // `/health` says the node is full (#175); the others are served.
+        let health = app
+            .clone()
+            .oneshot(refused("GET", "/health"))
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            health.headers()[mokeql_brand::OVERLOAD_REASON_HEADER],
+            "connection_bound"
+        );
+        for path in ["/metrics", "/metadata", "/metadata-hash"] {
+            let response = app.clone().oneshot(refused("GET", path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
+    }
+
+    /// A node shedding by admission control (`queue_full` here) still
+    /// answers `/health` with `200` while it is below its connection bound:
+    /// overload is shed per request, not by taking the node out of rotation
+    /// (#175).
+    #[tokio::test]
+    async fn a_node_shedding_by_admission_is_still_healthy() {
+        let bound = crate::node_connection_bound(crate::DEFAULT_MAX_CONNECTIONS);
+        assert!(!bound.full());
+        let (app, _holder) = full_app().await;
+        let shed = app
+            .clone()
+            .oneshot(request("POST", "/graphql"))
+            .await
+            .unwrap();
+        assert_overloaded_headers(&shed);
+        let health = app.oneshot(request("GET", "/health")).await.unwrap();
         assert_eq!(health.status(), StatusCode::OK);
+        assert!(
+            !health
+                .headers()
+                .contains_key(mokeql_brand::OVERLOAD_REASON_HEADER)
+        );
     }
 
     #[tokio::test]

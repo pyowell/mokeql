@@ -12,7 +12,7 @@ Paul's goal of Dec 7, 2026 is "no degradation across 500k concurrent user sessio
 - **Connections.** HTTP/1.1 keep-alive and HTTP/2 with an idle timeout, a header-read timeout, a stream limit per connection and a connection bound per node.
 - **MCP.** `/mcp` holds **0 bytes** of protocol session state, because MCP 2026-07-28 has no sessions. Anything a later decision adds is capped at 256 bytes and must travel with the client, not live in a server map.
 - **Connector pools are sized on purpose.** Each data connector gets a per-node limit on requests in flight, and the idle pool matches it. Today the shared `reqwest::Client` has no limit at all.
-- **Admission control.** At most L requests in flight per node, a FIFO queue of at most Q waiting, and at most W of waiting. Anything past that gets an immediate `503` with `Retry-After`. Admission runs before authentication and before the body is read, so shedding costs almost nothing. Proposed: L = 256, Q = 512, W = 10 ms, constants until the load test tunes them.
+- **Admission control.** At most L requests in flight per node, a FIFO queue of at most Q waiting, and at most W of waiting. Anything past that gets an immediate `503` with `Retry-After`. Admission runs before authentication and before the body is read, so shedding costs almost nothing. L = 256, Q = 512, W = 10 ms by default, set with `--max-in-flight`, `--max-queued` and `--max-queue-wait-ms` (open question 5).
 - **Per-session memory budget.** At most 16 KiB per idle connected session on HTTP/1.1 and 40 KiB on HTTP/2 (section 8), measured as RSS growth per connection (spec 02, H3).
 
 This is a technical decision, and Paul can overrule it. Every number in it is proposed, to be measured by the load test sliced with it on the map ([#1](https://github.com/pyowell/mokeql/issues/1)). Where it touches a decision that is still open, it says what that decision would need to hold at 500,000 sessions and does not pick: the per-session plan cache ([#86](https://github.com/pyowell/mokeql/issues/86)), request coalescing at high concurrency ([#120](https://github.com/pyowell/mokeql/pull/120), [ADR 0018](0018-request-coalescing-at-the-connector-client.md)), the MCP protocol era ([#94](https://github.com/pyowell/mokeql/issues/94)), and the nightly benchmark ([#115](https://github.com/pyowell/mokeql/pull/115)).
@@ -116,7 +116,7 @@ Session verification stays per request: each request's signature, expiry, issuer
 
 | Setting | Proposed | Why |
 |---|---|---|
-| Keep-alive idle timeout | 120 s | A session sends every 10 s on average, so a 120 s gap is rare (e^−12). An idle connection still costs memory (H3), so it should not live forever. |
+| Keep-alive idle timeout | 600 s | Longer than the load test's longest gap between a session's requests (about 330 s at its lightest steps), so a quiet session keeps its connection; a parked HTTP/1.1 connection costs about 1.7 KiB meanwhile ([#167](0020/as-built/167-memory-per-session.md)). |
 | Header-read timeout | 5 s | A client that trickles its headers holds a connection without ever reaching admission. |
 | HTTP/2 concurrent streams per connection | 100 | Bounds one connection's share of L. |
 | HTTP/2 keep-alive ping | Every 30 s, closing the connection after a 10 s timeout | Finds dead peers behind a balancer. |
@@ -240,7 +240,7 @@ The engine uses mimalloc. If its retained pages blur the figure, the result also
   - the serve loop in `main.rs`.
 
   Altogether about 6 upstream files and 100 to 170 lines, each file with its notice.
-- **Settings.** L, Q, W, the connection bound, the timeouts and P start as constants. Their operator-facing names are Paul's (below), as with ADR 0015's bounds.
+- **Settings.** L, Q, W and the connection bound are settings (`--max-in-flight`, `--max-queued`, `--max-queue-wait-ms`, `--max-connections` and their `MOKEQL_` environment variables; open question 5). The timeouts and P are constants.
 
 ## Open questions
 
@@ -249,8 +249,8 @@ These are for Paul. Each is decided later, not here.
 1. **Is 105 % the "few percent"?** H1 and H2 say p99 at most 105 % of single-user. #9 saw an 8 to 31 % p50 spread between unpaired runs of one build, so the targets are judged on ratios paired within rounds. If even paired ratios spread past 5 %, either more rounds or a looser number is needed. Which?
 2. **The workload's shape is a product assumption:** 0.1 req/s per session, 10 roles with a Zipf spread, 90 % repeated requests, 80 / 20 `/graphql` to `/mcp`. Does it match the users you expect?
 3. **The capacity floor.** Is at least 50,000 sessions and 5,000 req/s per node, so at most 10 nodes for 500,000, the right sizing? Or should the floor be per core?
-4. **The overload response.** `503` with `Retry-After: 1` is proposed. Should it also carry an `x-mokeql-*` header naming the reason (queue full, wait timeout, connection bound), and what is it called? Header naming is open and is not decided here.
-5. **Operator settings.** Should L, Q, W, the connection bound, the idle timeout and P get settings, and what are they called? Until then they are constants.
+4. ~~**The overload response.** `503` with `Retry-After: 1` is proposed. Should it also carry an `x-mokeql-*` header naming the reason (queue full, wait timeout, connection bound), and what is it called?~~ Resolved by Paul, Dec 9, 2026 ([#164](https://github.com/pyowell/mokeql/issues/164)): the `503` carries `Retry-After: 1` and the reason header `x-mokeql-overload-reason` (`queue_full`, `wait_timeout` or `connection_bound`). On `/mcp` the body is a JSON-RPC error with the server-defined code `-32001`.
+5. ~~**Operator settings.** Should L, Q, W, the connection bound, the idle timeout and P get settings, and what are they called?~~ Resolved by Paul, Dec 9, 2026: the connection bound is `--max-connections` / `MOKEQL_MAX_CONNECTIONS` ([#165](https://github.com/pyowell/mokeql/issues/165)), and L, Q and W are `--max-in-flight`, `--max-queued` and `--max-queue-wait-ms`, env `MOKEQL_MAX_IN_FLIGHT`, `MOKEQL_MAX_QUEUED` and `MOKEQL_MAX_QUEUE_WAIT_MS` ([#173](https://github.com/pyowell/mokeql/issues/173)). As built, those four are settings with the defaults of sections 4 and 7 (65,536; 256, 512 and 10 ms), and `0` is rejected for each. The idle timeout (600 s, section 4) and P (section 6, not built) have no setting yet. Paul's #173 decisions: L = 256 stays the default, tuned per deployment with the flags; admitted p99 under overload is judged against the connector's own p99, not single-user p99; L = 96 and 128 get no separate run.
 6. **The per-session plan cache (#86)** and **coalescing at high concurrency (#120, ADR 0018)** stay open. Section 2 says what each would need at 500,000 sessions.
 7. **Balancer affinity.** Is sticky routing ever acceptable, for example to let the plan cache hit? This ADR assumes not.
 8. **Webhook authentication.** Is it right to leave webhook mode out of the 500,000-session target?
@@ -268,3 +268,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: a connection bound per node, 65,536 by default, and the same 503 past it (#165)](0020/as-built/165-connection-bound.md)
 - [As built: L, Q and W as settings, the wait bound held, and a run over L = 64 to 256 (#173)](0020/as-built/173-admission-tuning.md)
 - [As built: memory per idle session, parked HTTP/1.1 connections and never-indexed HTTP/2 headers (#167)](0020/as-built/167-memory-per-session.md)
+- [As built: /health answers 503 at the connection bound, and ADR 0020's open questions 4 and 5 resolved (#175)](0020/as-built/175-health-at-the-bound.md)

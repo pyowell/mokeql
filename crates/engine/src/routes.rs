@@ -1,8 +1,9 @@
-// MokeQL modified this upstream file: serves the node's counters at /metrics (#166)
+// MokeQL modified this upstream file: serves the node's counters at /metrics (#166) and a full node's 503 at /health (#175)
 mod graphql;
 pub use graphql::{handle_explain_request, handle_request, handle_websocket_request};
 mod jsonapi;
 pub use jsonapi::create_json_api_router;
+pub(crate) mod health;
 mod metrics;
 
 use axum::{
@@ -80,7 +81,8 @@ pub fn get_base_routes(state: EngineState, request_body_limit: usize) -> Router 
         .layer(TraceLayer::new_for_http())
         .with_state(state.clone());
 
-    let health_route = Router::new().route("/health", get(handle_health));
+    // MokeQL: a full node answers 503 (#175).
+    let health_route = Router::new().route("/health", get(health::handle_health));
 
     // MokeQL: the node's counters (#166).
     let metrics_route = Router::new().route("/metrics", get(metrics::handle_metrics));
@@ -137,11 +139,6 @@ pub fn get_jsonapi_route(state: EngineState) -> Router {
 
 pub fn get_cors_layer(allow_origin: &[String]) -> CorsLayer {
     build_cors_layer(allow_origin)
-}
-
-/// Health check endpoint
-async fn handle_health() -> reqwest::StatusCode {
-    reqwest::StatusCode::OK
 }
 
 async fn graphiql() -> Html<&'static str> {

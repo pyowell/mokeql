@@ -38,7 +38,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/engine/src/index.html` | GraphiQL selects the role with x-mokeql-role |
 | `crates/engine/src/lib.rs` | adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4) |
 | `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019) |
-| `crates/engine/src/routes.rs` | serves the node's counters at /metrics (#166) |
+| `crates/engine/src/routes.rs` | serves the node's counters at /metrics (#166) and a full node's 503 at /health (#175) |
 | `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015); takes persisted queries by id (ADR 0019) |
 | `crates/engine/src/state.rs` | builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015) |
 | `crates/engine/src/types.rs` | adds the MCP catalog to the engine state, and the tier1 field, the tier 1 caches of this metadata version (ADR 0015) |
