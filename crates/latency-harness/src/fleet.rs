@@ -65,7 +65,11 @@
 //! light step's is **backend-bound**, neither pass nor fail. A run that
 //! could not be made (a crash, a timeout of the stack) is an
 //! **infrastructure failure**, listed apart and never counted as a
-//! target's failure.
+//! target's failure. So is a run the load generator could not open all its
+//! connections for on its own side ([`load_generator_failure`], #184): it
+//! is kept, its steps and H6 are not measured, and none of its sessions is
+//! counted as failed. Before anything starts, the run caps the machine's
+//! TIME_WAIT sockets, or refuses to start ([`crate::time_wait`]).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -81,7 +85,7 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::memory::MemoryReport;
-use crate::open_loop::{Overrides, StepReport, TokenCacheFill};
+use crate::open_loop::{LoadGeneratorErrors, Overrides, StepReport, TokenCacheFill};
 use crate::report::{Latency, Machine, Report, Stamp, WorkloadInfo};
 use crate::stack::{Running, pinned};
 use crate::stats::median;
@@ -247,6 +251,10 @@ pub enum RunKind {
     TokenCacheFull,
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// One step of a run, or a single-user pass, in short: what the targets
 /// read. Latencies in µs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -258,6 +266,10 @@ pub struct Point {
     pub errors: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub error_samples: Vec<String>,
+    /// Requests whose connection the load generator could not open on its
+    /// own side (#184): infrastructure, not in `errors`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub load_generator_errors: u64,
     pub shed: u64,
     /// Requests refused at the connection bound (H6), apart from `shed`.
     #[serde(default)]
@@ -345,6 +357,7 @@ impl Point {
             requests: step.requests,
             errors: step.errors,
             error_samples: step.error_samples.iter().take(3).cloned().collect(),
+            load_generator_errors: step.load_generator.count,
             shed: step.shed,
             refused: step.refused,
             reconnects: step.reconnects,
@@ -406,6 +419,12 @@ pub struct RunRecord {
     pub connect_errors: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connect_error_samples: Vec<String>,
+    /// The connections the load generator could not open on its own side,
+    /// at connect and in the steps (#184): an infrastructure failure
+    /// ([`load_generator_failure`]), in none of the error counts. Absent in
+    /// reports made before, which counted them in `connect_errors`.
+    #[serde(default, skip_serializing_if = "LoadGeneratorErrors::is_empty")]
+    pub load_generator: LoadGeneratorErrors,
     pub connect_shed: u64,
     /// Sessions refused at the connection bound (H6) on their first request.
     #[serde(default)]
@@ -505,6 +524,7 @@ pub fn with_refused_apart(
         .connect_error_samples
         .extend(refused.connect.error_samples.iter().cloned());
     record.connect_error_samples.truncate(3);
+    record.load_generator.merge(&refused.load_generator());
     record.connect_shed += refused.connect.shed;
     record.connect_refused += refused.connect.refused;
     for (p, s) in record.steps.iter_mut().zip(&refused.steps) {
@@ -512,6 +532,7 @@ pub fn with_refused_apart(
         p.goodput_rps = round1(p.goodput_rps + s.goodput_rps);
         p.requests += s.requests;
         p.errors += s.errors;
+        p.load_generator_errors += s.load_generator.count;
         p.error_samples.extend(s.error_samples.iter().cloned());
         p.error_samples.truncate(3);
         p.shed += s.shed;
@@ -646,6 +667,10 @@ pub struct Level {
     /// Requests refused at the connection bound, apart from `shed`.
     #[serde(default)]
     pub refused: u64,
+    /// Requests the load generator could not open a connection for (#184),
+    /// summed over the rounds: the step is then not measured.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub load_generator_errors: u64,
     /// (RSS at the step's end − RSS at zero connections) ÷ sessions.
     pub rss_per_session_bytes: Option<f64>,
     pub auth_p50_us: Option<f64>,
@@ -879,6 +904,7 @@ fn level(
         errors: runs.iter().map(|r| r.steps[k].errors).sum(),
         shed: runs.iter().map(|r| r.steps[k].shed).sum(),
         refused: runs.iter().map(|r| r.steps[k].refused).sum(),
+        load_generator_errors: runs.iter().map(|r| r.steps[k].load_generator_errors).sum(),
         rss_per_session_bytes: median(&rss).map(round1),
         auth_p50_us: mid(|p| p.auth_p50_us),
         auth_p99_us: mid(|p| p.auth_p99_us),
@@ -902,9 +928,10 @@ fn level(
 /// nothing shed; otherwise backend-bound when the connector's p99 rose past
 /// 105 % of the light step's, or a fail. Not measured when the runs have no
 /// light step. The light step itself is at 100 % by definition, so it
-/// passes unless it had errors or shed requests.
+/// passes unless it had errors or shed requests. Not measured either when
+/// the step was [`short_of_load`] (#184).
 pub fn judge(level: &Level) -> Status {
-    if level.light_from.is_none() {
+    if level.light_from.is_none() || short_of_load(level) {
         return Status::NotMeasured;
     }
     let flat = |p: Option<&Paired>| within_target(p, level.rounds);
@@ -925,16 +952,26 @@ pub fn judge(level: &Level) -> Status {
 /// of the run at the bound's ([`send_lag_rose`], #183): then the load
 /// generator, not the node, fell behind, and a step is backend-bound only
 /// when the connector's p99 rose and the send lag did not. Requests refused
-/// at the bound are neither errors nor sheds.
+/// at the bound are neither errors nor sheds. Not measured either when the
+/// step was [`short_of_load`] (#184).
 pub fn judge_at_bound(level: &Level) -> Status {
     let p99 = level.p99_vs_at_bound_pct.as_ref();
-    if p99.is_none() || send_lag_rose(level) {
+    if p99.is_none() || send_lag_rose(level) || short_of_load(level) {
         return Status::NotMeasured;
     }
     pass_or_why(
         within_target(p99, level.rounds) && level.errors == 0 && level.shed == 0,
         level.connector_p99_vs_at_bound_pct.as_ref(),
     )
+}
+
+/// The load generator could not open some of the step's connections on its
+/// own side (#184), and the engine failed or shed none of the step's
+/// requests: the node was not sent the step's load, through no fault of its
+/// own, so the step is not measured. An error or a shed of the engine's is
+/// judged as ever, whatever load the node was sent.
+pub fn short_of_load(level: &Level) -> bool {
+    level.load_generator_errors > 0 && level.errors == 0 && level.shed == 0
 }
 
 /// spec 02 H6's send-lag rule (#183): the median of the per-round ratios of
@@ -1104,8 +1141,13 @@ pub struct FleetReport {
     pub token_cache_full: Vec<TokenCacheDelta>,
     /// spec 02's H1 to H6.
     pub targets: Vec<Verdict>,
-    /// Runs that could not be made: never a target's failure.
+    /// Runs that could not be made, and runs the load generator could not
+    /// open all its connections for (#184): never a target's failure.
     pub infrastructure_failures: Vec<String>,
+    /// The TIME_WAIT cap the run was made with (#184). `None` in reports
+    /// made before, whose runs set it by hand or not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_wait: Option<crate::time_wait::TimeWaitCap>,
     /// Runs made, but with errors the verdicts must allow for (a
     /// single-user pass with errors, sessions that could not connect), and
     /// what the verdicts left out because of them. A note names what
@@ -1615,6 +1657,7 @@ impl Fleet<'_> {
             connected: open.connect.connected,
             connect_errors: open.connect.errors,
             connect_error_samples: open.connect.error_samples.iter().take(3).cloned().collect(),
+            load_generator: open.load_generator(),
             connect_shed: open.connect.shed,
             connect_refused: open.connect.refused,
             connect_s: open.connect.elapsed_s,
@@ -1671,6 +1714,9 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         .stack
         .as_ref()
         .with_context(|| format!("workload {} has no stack", workload.name))?;
+    // Before anything starts: without the cap, one pass's ports are still in
+    // TIME_WAIT at the next, whose sessions then fail to bind (#184).
+    let time_wait = crate::time_wait::ensure_capped()?;
     let machine = Machine::detect();
     let layout = layout(machine.cpus)?;
     let steps = match (args.steps.is_empty(), args.memory_at) {
@@ -1906,6 +1952,7 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
         token_cache_full: Vec::new(),
         targets: Vec::new(),
         infrastructure_failures: failures,
+        time_wait: Some(time_wait),
         run_notes: Vec::new(),
         engine_failures,
     };
@@ -1920,7 +1967,8 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
     .with_context(|| format!("could not write {}", out.display()))?;
     ensure!(
         report.infrastructure_failures.is_empty(),
-        "{} run(s) could not be made (infrastructure, not a target): {}; the report is {}",
+        "{} infrastructure failure(s) (runs not made, or made short of the load generator's own \
+         connections; never a target's): {}; the report is {}",
         report.infrastructure_failures.len(),
         report.infrastructure_failures.join("; "),
         out.display()
@@ -1935,7 +1983,8 @@ pub fn fleet(args: &FleetArgs) -> anyhow::Result<FleetReport> {
 }
 
 /// Keeps a pass that was made; lists one that could not be as an
-/// infrastructure failure.
+/// infrastructure failure, and one the load generator could not open all
+/// its connections for as one too, kept with its figures (#184).
 fn keep(
     result: anyhow::Result<RunRecord>,
     what: &str,
@@ -1943,7 +1992,13 @@ fn keep(
     failures: &mut Vec<String>,
 ) {
     match result {
-        Ok(record) => runs.push(record),
+        Ok(record) => {
+            if let Some(failure) = load_generator_failure(&record) {
+                crate::say(&format!("infrastructure failure: {what}: {failure}"));
+                failures.push(format!("{what}: {failure}"));
+            }
+            runs.push(record);
+        }
         Err(error) => {
             crate::say(&format!("infrastructure failure: {what}: {error:#}"));
             failures.push(format!("{what}: {error:#}"));
@@ -2041,6 +2096,27 @@ pub fn verdict_changes(
     out
 }
 
+/// The infrastructure failure of a run the load generator could not open
+/// all its connections for (#184), or `None`. Its sessions never reached
+/// the engine, so they are not the engine's failures; over the bound (H6),
+/// the slots they left free could be taken by sessions that should have
+/// been refused, so the run's counts say nothing of the node either.
+pub fn load_generator_failure(run: &RunRecord) -> Option<String> {
+    let errors = &run.load_generator;
+    (!errors.is_empty()).then(|| {
+        format!(
+            "the load generator could not open {} connections on its own side{}: its sockets or \
+             source ports, not the engine (#184); the steps they were in, and H6 when it is an \
+             H6 run, are not measured",
+            errors.count,
+            errors
+                .samples
+                .first()
+                .map_or_else(String::new, |e| format!(" (first: {e})")),
+        )
+    })
+}
+
 /// What went wrong outside the engine in runs that were made.
 pub fn run_notes(runs: &[RunRecord]) -> Vec<String> {
     let first = |samples: &[String]| {
@@ -2081,6 +2157,9 @@ pub fn run_notes(runs: &[RunRecord]) -> Vec<String> {
                 first(&r.connect_error_samples),
                 r.sessions,
             ));
+        }
+        if let Some(failure) = load_generator_failure(r) {
+            notes.push(format!("{name}: infrastructure: {failure}"));
         }
     }
     notes
@@ -2569,7 +2648,7 @@ pub fn targets(
             format!(
                 "{} sessions against a bound of {}, per run ({} run(s)): {} connected; {} refused \
                  with 503 (connection_bound); {} shed; {} failed; in the steps {} requests \
-                 refused; {latency}",
+                 refused; {}{latency}",
                 bound_runs[0].sessions,
                 CONNECTION_BOUND,
                 bound_runs.len(),
@@ -2578,6 +2657,7 @@ pub fn targets(
                 each(&bound_runs, |r| r.connect_shed),
                 each(&bound_runs, |r| r.connect_errors),
                 each(&bound_runs, |r| r.steps.iter().map(|p| p.refused).sum()),
+                h6_load_generator_text(&bound_runs, &at_runs),
             )
         },
         if h6_at_bound {
@@ -2606,6 +2686,39 @@ pub fn targets(
          paired within rounds",
     ));
     out
+}
+
+/// What H6's verdict says of the load generator's own failures (#184): the
+/// connections it could not open per run over the bound and at it, which
+/// are counted in none of the verdict's "failed", and that they leave H6
+/// not measured ([`h6_status`]). Empty when there were none, as in every
+/// report made before #184.
+fn h6_load_generator_text(bound_runs: &[&RunRecord], at_runs: &[&RunRecord]) -> String {
+    if bound_runs
+        .iter()
+        .chain(at_runs)
+        .all(|r| r.load_generator.is_empty())
+    {
+        return String::new();
+    }
+    let each = |of: &[&RunRecord]| {
+        of.iter()
+            .map(|r| r.load_generator.count.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let at = if at_runs.is_empty() {
+        String::new()
+    } else {
+        format!(" and {} at it", each(at_runs))
+    };
+    format!(
+        "the load generator could not open {} connections over the bound{at} on its own side \
+         (infrastructure, not the engine's; not counted as failed): the slots they left free may \
+         have gone to sessions past the bound, so H6 is not measured unless a session failed on \
+         the engine's side (#184); ",
+        each(bound_runs)
+    )
 }
 
 /// H6's verdict on a report with no send lag paired with a run at the bound:
@@ -2647,10 +2760,30 @@ fn send_lag_text(over: Option<&Level>, at: Option<&Level>) -> String {
 /// (flat against the run at the bound, or the light step in a report with
 /// no run at the bound). **Fail** when a run broke any of those; the last
 /// step's status otherwise (not measured when it had nothing to be judged
-/// against).
+/// against). **Not measured** when the load generator could not open some
+/// of its connections in any of these runs (#184,
+/// [`load_generator_failure`]): those sessions never reached the node, and
+/// the slots they left free may have gone to sessions past the bound, so
+/// the counts above say nothing of the node, neither a pass nor a fail.
+/// What only the engine can have done still fails H6 then: a session that
+/// failed on its side (the load generator's failures are never counted in
+/// `connect_errors`), more sessions connected than the bound, or a session
+/// refused in the run at the bound.
 pub fn h6_status(h6_runs: &[&RunRecord], last: Option<&Level>) -> Status {
     let of = |kind: RunKind| h6_runs.iter().filter(move |r| r.kind == kind);
     if of(RunKind::OverBound).next().is_none() {
+        return Status::NotMeasured;
+    }
+    // What only the engine can have done fails H6 whatever the load
+    // generator's own failures: a session failed, more sessions connected
+    // than the bound, or the run at the bound refused one.
+    let both = || of(RunKind::OverBound).chain(of(RunKind::AtBound));
+    if both().any(|r| r.connect_errors > 0 || r.connected > CONNECTION_BOUND)
+        || of(RunKind::AtBound).any(|r| r.connect_refused > 0)
+    {
+        return Status::Fail;
+    }
+    if both().any(|r| !r.load_generator.is_empty()) {
         return Status::NotMeasured;
     }
     let bounded = of(RunKind::OverBound).all(|r| {
@@ -3153,6 +3286,7 @@ mod tests {
             connected: 1_000,
             connect_errors: 0,
             connect_error_samples: Vec::new(),
+            load_generator: Default::default(),
             connect_shed: 0,
             connect_refused: 0,
             connect_s: 1.0,
@@ -3368,6 +3502,126 @@ mod tests {
         let timed_out = over(bound, 99, 1);
         assert_eq!(h6_status(&[&held, &timed_out], Some(&pass)), Status::Fail);
         assert_eq!(h6_status(&[], Some(&pass)), Status::NotMeasured);
+    }
+
+    /// The error #183's first attempt and #167's first run met (#184).
+    const BIND_98: &str = "could not bind 127.0.0.1: Address already in use (os error 98)";
+
+    /// #184: in round 2 of an H6 pair, the connected sessions' run could not
+    /// bind 1,000 of its source ports (TIME_WAIT), and 60 of the 100 sessions
+    /// past the bound took the free slots. Before #184 those 1,000 were
+    /// "failed" sessions and H6 a fail. Now they are the load generator's:
+    /// an infrastructure failure, counted as failed nowhere, and H6 and the
+    /// steps they were in are not measured. A session that failed on the
+    /// engine's side still fails H6, with or without them.
+    #[test]
+    fn a_bind_failure_is_infrastructure_in_h6_and_a_failed_session_still_fails_it() {
+        let mut runs = bound_rounds((40_000.0, 8_000.0), (41_000.0, 8_080.0));
+        assert_eq!(bound_judged(&runs).1.status, Status::Pass, "as built");
+        let short = &mut runs[3];
+        assert_eq!((short.kind, short.round), (RunKind::OverBound, 2));
+        (short.connected, short.connect_refused) = (CONNECTION_BOUND - 1_000 + 60, 40);
+        short.load_generator = LoadGeneratorErrors {
+            count: 1_000 + 250,
+            samples: vec![BIND_98.into()],
+        };
+        short.steps[1].load_generator_errors = 250;
+
+        let (levels, h6) = bound_judged(&runs);
+        assert_eq!(h6.status, Status::NotMeasured, "{}", h6.measured);
+        let last = levels.over_bound.last().unwrap();
+        assert_eq!((last.load_generator_errors, last.errors), (250, 0));
+        assert_eq!(last.status, Status::NotMeasured);
+        assert_eq!(levels.over_bound[0].status, Status::Pass, "the 10 % step");
+        for text in [
+            "0, 0, 0 shed; 0, 0, 0 failed;",
+            "the load generator could not open 0, 1250, 0 connections over the bound and 0, 0, \
+             0 at it on its own side (infrastructure, not the engine's; not counted as failed)",
+        ] {
+            assert!(h6.measured.contains(text), "{text}: {}", h6.measured);
+        }
+
+        // Listed as an infrastructure failure, the run kept with its figures,
+        // and noted; nothing says a session could not connect.
+        let failure = load_generator_failure(&runs[3]).unwrap();
+        assert!(
+            failure.starts_with(&format!(
+                "the load generator could not open 1250 connections on its own side (first: \
+                 {BIND_98})"
+            )),
+            "{failure}"
+        );
+        let (mut kept, mut failures) = (Vec::new(), Vec::new());
+        keep(
+            Ok(runs[3].clone()),
+            "over the bound, round 2",
+            &mut kept,
+            &mut failures,
+        );
+        keep(
+            Ok(runs[1].clone()),
+            "over the bound, round 1",
+            &mut kept,
+            &mut failures,
+        );
+        assert_eq!(kept.len(), 2);
+        assert_eq!(failures, [format!("over the bound, round 2: {failure}")]);
+        let notes = run_notes(&runs);
+        assert_eq!(
+            notes,
+            [format!(
+                "OverBound round 2 (Http1): infrastructure: {failure}"
+            )]
+        );
+
+        // More sessions connected than the bound, or one refused at the
+        // bound: only the engine can do that, so H6 fails with the bind
+        // failures too.
+        let mut over = runs.clone();
+        over[3].connected = CONNECTION_BOUND + 1;
+        assert_eq!(bound_judged(&over).1.status, Status::Fail);
+        let mut at = runs.clone();
+        at[2].connect_refused = 1;
+        assert_eq!(bound_judged(&at).1.status, Status::Fail);
+
+        // A session past the bound that timed out instead of being refused:
+        // the engine's failure, which fails H6 with the bind failures too.
+        runs[3].connect_errors = 1;
+        let (_, h6) = bound_judged(&runs);
+        assert_eq!(h6.status, Status::Fail, "{}", h6.measured);
+        assert!(h6.measured.contains("0, 1, 0 failed;"), "{}", h6.measured);
+        runs[3].load_generator = LoadGeneratorErrors::default();
+        runs[3].steps[1].load_generator_errors = 0;
+        let (_, h6) = bound_judged(&runs);
+        assert_eq!(h6.status, Status::Fail, "{}", h6.measured);
+        assert!(
+            !h6.measured.contains("load generator could not"),
+            "{}",
+            h6.measured
+        );
+    }
+
+    /// #184: a step the load generator could not send all of (some of its
+    /// connections failed to bind) is not measured, flat or not; with an
+    /// error of the engine's as well, it is judged as ever.
+    #[test]
+    fn a_step_short_of_its_load_is_not_measured_unless_the_engine_erred() {
+        let mut r = record(
+            point(1.0, 1.0, 1.0),
+            vec![at(10, 100.0, 200.0, 1.0), at(20, 100.0, 200.0, 1.0)],
+        );
+        assert_eq!(levels(&[&r], &[])[1].status, Status::Pass);
+        r.steps[1].load_generator_errors = 5;
+        let short = levels(&[&r], &[]);
+        assert_eq!(
+            (short[0].status, short[1].status),
+            (Status::Pass, Status::NotMeasured)
+        );
+        assert!(short_of_load(&short[1]));
+        r.steps[1].shed = 1;
+        assert_eq!(levels(&[&r], &[])[1].status, Status::Fail, "a shed");
+        (r.steps[1].shed, r.steps[1].errors) = (0, 1);
+        assert_eq!(levels(&[&r], &[])[1].status, Status::Fail, "an error");
     }
 
     /// Three rounds of a run at exactly the bound and one over it (100
@@ -3726,6 +3980,39 @@ mod tests {
         );
     }
 
+    /// #183's report, judged again with #184's rules: its run capped
+    /// TIME_WAIT by hand and had no load generator failure, so every level
+    /// and target keeps its verdict, H6 says nothing of the load generator's
+    /// connections, and nothing is listed as infrastructure.
+    #[test]
+    fn the_h6_report_of_183_is_judged_again_to_the_same_verdicts() {
+        let text = include_str!(
+            "../../../docs/adr/0020/as-built/183-send-lag-rule-and-refused-sessions-apart.json"
+        );
+        let file: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut report: FleetReport = serde_json::from_value(file["report"].clone()).unwrap();
+        assert!(report.time_wait.is_none(), "made before #184");
+        let (old_levels, old_targets) = (report.levels.clone(), report.targets.clone());
+        judge_runs(&mut report);
+        let changes = verdict_changes(&old_levels, &old_targets, &report.levels, &report.targets);
+        assert!(!changes.is_empty());
+        assert!(
+            changes.iter().all(|c| c.ends_with("(same)")),
+            "{changes:#?}"
+        );
+        assert!(report.runs.iter().all(|r| r.load_generator.is_empty()));
+        assert!(report.run_notes.is_empty(), "{:?}", report.run_notes);
+        assert!(report.infrastructure_failures.is_empty());
+        let h6 = report.targets.iter().find(|v| v.target == "H6").unwrap();
+        assert_eq!(h6.status, Status::Fail);
+        assert!(h6.measured.contains("0, 0, 0 failed;"), "{}", h6.measured);
+        assert!(
+            !h6.measured.contains("load generator could not"),
+            "{}",
+            h6.measured
+        );
+    }
+
     /// #181's report, judged again under the send-lag rule (#183): its send
     /// lag rose to 917.8 % of the run at the bound's at 100 % (598.1 % at
     /// 10 %), so both steps over the bound and H6 are not measured, where
@@ -3940,6 +4227,25 @@ mod tests {
         assert_eq!(both.refused_apart.as_ref(), Some(&apart));
         let pass = level_at(100, 1_011.0, Status::Pass);
         assert_eq!(h6_status(&[&both], Some(&pass)), Status::Pass);
+
+        // #184: the refused sessions' run's own failures to bind are added
+        // in too, apart from the errors, and leave H6 not measured.
+        let mut short = refused(serde_json::json!([
+            step(10, 9.2, 175),
+            step(100, 91.9, 1_862)
+        ]));
+        let bind = LoadGeneratorErrors {
+            count: 3,
+            samples: vec![BIND_98.replace("127.0.0.1", "127.0.0.4")],
+        };
+        short.connect.load_generator = bind.clone();
+        short.steps[1].load_generator = LoadGeneratorErrors { count: 2, ..bind };
+        let both =
+            with_refused_apart(connected.clone(), apart.clone(), &short, String::new()).unwrap();
+        assert_eq!((both.load_generator.count, both.connect_errors), (5, 0));
+        let short_steps: Vec<u64> = both.steps.iter().map(|p| p.load_generator_errors).collect();
+        assert_eq!(short_steps, [0, 2]);
+        assert_eq!(h6_status(&[&both], Some(&pass)), Status::NotMeasured);
 
         let other_steps = refused(serde_json::json!([step(100, 91.9, 1_862)]));
         assert!(with_refused_apart(connected, apart, &other_steps, String::new()).is_err());

@@ -35,7 +35,12 @@
 //! `Server-Timing`, and of an admitted request that waited for its permit,
 //! its `admission_wait`.
 //! a timeout, a reset connection, any other status, or a `200` with
-//! `errors` is an error, as in the closed loop.
+//! `errors` is an error, as in the closed loop. A connection the load
+//! generator could not set up on its own side, before it reached the
+//! engine (no socket, or no source port to bind: `Address already in use`
+//! while the previous run's ports are in TIME_WAIT), is the **load
+//! generator's failure** ([`is_load_generator_failure`], #184): counted
+//! apart, never as an error of the engine.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -79,6 +84,52 @@ const CONNECT_AT_ONCE: usize = 64;
 
 /// How long one request may take before it is an error.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How [`Ctx::connect`] words each failure on the load generator's own side
+/// of a connection, before any packet reaches the engine: making the
+/// socket, setting it up, and binding its source address.
+const NO_SOCKET: &str = "could not make a socket";
+const NO_REUSEADDR: &str = "could not set SO_REUSEADDR";
+const NO_BIND: &str = "could not bind";
+
+/// Whether `error` is the load generator's own failure, not the engine's
+/// (#184): it could not make or bind a socket of its own, as when a run's
+/// source ports are still in TIME_WAIT from the run before (`could not
+/// bind 127.0.0.1: Address already in use (os error 98)`). Such a session
+/// never reached the engine. Every other error, a refused or reset
+/// connection included, is the engine's side.
+pub fn is_load_generator_failure(error: &str) -> bool {
+    [NO_SOCKET, NO_REUSEADDR, NO_BIND]
+        .iter()
+        .any(|local| error.starts_with(local))
+}
+
+/// The load generator's own failures ([`is_load_generator_failure`]) in a
+/// phase or a run: an infrastructure failure, counted apart from `errors`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadGeneratorErrors {
+    pub count: u64,
+    pub samples: Vec<String>,
+}
+
+impl LoadGeneratorErrors {
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn add(&mut self, error: String) {
+        self.count += 1;
+        keep_error_sample(&mut self.samples, error);
+    }
+
+    /// Adds `other`'s count and samples to these.
+    pub fn merge(&mut self, other: &Self) {
+        self.count += other.count;
+        for sample in &other.samples {
+            keep_error_sample(&mut self.samples, sample.clone());
+        }
+    }
+}
 
 /// What the command line may change in the workload's `open_loop`.
 #[derive(Debug, Clone, Default, clap::Args)]
@@ -744,18 +795,19 @@ impl Ctx {
         } else {
             tokio::net::TcpSocket::new_v6()
         }
-        .map_err(|e| format!("could not make a socket: {e}"))?;
+        .map_err(|e| format!("{NO_SOCKET}: {e}"))?;
         if let Some(ip) = source {
             // A run right after one with as many connections finds most of
             // the address's ports in TIME_WAIT; without this, binding to
             // port 0 skips them and runs out (#135's first run: 1,881 of
-            // 50,000 sessions failed so).
+            // 50,000 sessions failed so). It is not enough alone: `fleet`
+            // also caps TIME_WAIT (`crate::time_wait`, #184).
             socket
                 .set_reuseaddr(true)
-                .map_err(|e| format!("could not set SO_REUSEADDR: {e}"))?;
+                .map_err(|e| format!("{NO_REUSEADDR}: {e}"))?;
             socket
                 .bind(SocketAddr::new(ip, 0))
-                .map_err(|e| format!("could not bind {ip}: {e}"))?;
+                .map_err(|e| format!("{NO_BIND} {ip}: {e}"))?;
         }
         let stream = socket
             .connect(target.addr)
@@ -959,6 +1011,8 @@ struct Record {
     waits: Vec<u64>,
     errors: u64,
     error_samples: Vec<String>,
+    /// The load generator's own failures (#184), apart from `errors`.
+    load_generator: LoadGeneratorErrors,
     /// Connections opened again after one failed.
     reconnects: u64,
     /// `503`s of [`CONNECTION_BOUND`]: connections refused at the bound.
@@ -1009,12 +1063,26 @@ impl Record {
                         .push(total.saturating_sub(seen.wait_ns.unwrap_or(0)));
                 }
             }
+            Outcome::Error(error) if is_load_generator_failure(&error) => {
+                self.load_generator.add(error);
+            }
             Outcome::Error(error) => {
                 self.errors += 1;
                 keep_error_sample(&mut self.error_samples, error);
             }
         }
         false
+    }
+
+    /// The errors with the load generator's own added in, and their
+    /// samples: for the warm-up and the token cache's fill, whose reports
+    /// have one count of errors and no measurement to keep apart.
+    fn errors_and_load_generator(&self) -> (u64, Vec<String>) {
+        let mut samples = self.error_samples.clone();
+        for sample in &self.load_generator.samples {
+            keep_error_sample(&mut samples, sample.clone());
+        }
+        (self.errors + self.load_generator.count, samples)
     }
 }
 
@@ -1098,13 +1166,26 @@ pub struct IdealHits {
 }
 
 impl OpenLoopReport {
-    /// What makes the run fail: its errors, and roles answering alike.
+    /// What makes the run fail: its errors, roles answering alike, and the
+    /// load generator's own failures (#184), which are not the engine's but
+    /// leave the run short of its sessions or its load.
     pub fn failures(&self) -> u64 {
         self.errors
             + self
                 .role_check
                 .as_ref()
                 .map_or(0, |c| (c.identical_pairs.len() + c.errors.len()) as u64)
+            + self.load_generator().count
+    }
+
+    /// The load generator's own failures (#184) at connect and in every
+    /// step.
+    pub fn load_generator(&self) -> LoadGeneratorErrors {
+        let mut all = self.connect.load_generator.clone();
+        for step in &self.steps {
+            all.merge(&step.load_generator);
+        }
+        all
     }
 }
 
@@ -1149,6 +1230,10 @@ pub struct ConnectReport {
     #[serde(default)]
     pub refused: u64,
     pub error_samples: Vec<String>,
+    /// Sessions the load generator could not open a connection for on its
+    /// own side (#184): not in `errors`. Absent in reports made before.
+    #[serde(default, skip_serializing_if = "LoadGeneratorErrors::is_empty")]
+    pub load_generator: LoadGeneratorErrors,
     pub elapsed_s: f64,
     /// Each first request, from connecting to its last byte.
     pub latency_us: Option<Latency>,
@@ -1167,6 +1252,10 @@ pub struct StepReport {
     pub requests: u64,
     pub errors: u64,
     pub error_samples: Vec<String>,
+    /// Requests whose connection the load generator could not open on its
+    /// own side (#184): not in `errors`. Absent in reports made before.
+    #[serde(default, skip_serializing_if = "LoadGeneratorErrors::is_empty")]
+    pub load_generator: LoadGeneratorErrors,
     /// `503`s of admission control.
     pub shed: u64,
     /// `503`s of the connection bound ([`CONNECTION_BOUND`]): requests of
@@ -1237,9 +1326,18 @@ impl StepReport {
             || "no send lag".to_string(),
             |l| format!("send lag p50 {} us, p99 {} us", l.p50, l.p99),
         );
+        let load_generator = if self.load_generator.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; the load generator could not open {} connections of its own (infrastructure, \
+                 not the engine's)",
+                self.load_generator.count
+            )
+        };
         format!(
             "step {} % ({} req/s offered): {latency}; {send_lag}; {} ok, {} errors, {} shed, \
-             {} refused, goodput {} req/s, {} connections",
+             {} refused, goodput {} req/s, {} connections{load_generator}",
             self.percent,
             self.offered_rps,
             self.requests,
@@ -1419,6 +1517,7 @@ pub async fn run(
         shed: connect_record.shed.len() as u64,
         refused: connect_record.refused,
         error_samples: connect_record.error_samples,
+        load_generator: connect_record.load_generator,
         elapsed_s: round1(connect_elapsed.as_secs_f64()),
         latency_us: latency(connect_record.ok),
         connections_open: ctx.open.load(Ordering::Relaxed),
@@ -1562,6 +1661,7 @@ pub async fn run(
                 requests: record.ok.len() as u64,
                 errors: record.errors,
                 error_samples: record.error_samples,
+                load_generator: record.load_generator,
                 refused: record.refused,
                 shed: record.shed.len() as u64,
                 goodput_rps: round1(record.ok.len() as f64 / seconds as f64),
@@ -1762,11 +1862,12 @@ async fn warm_up(
         };
         record.add(ctx.kinds[index], result, Duration::ZERO);
     }
+    let (errors, error_samples) = record.errors_and_load_generator();
     Ok(WarmupReport {
         requests: sent,
-        errors: record.errors,
+        errors,
         shed: record.shed.len() as u64,
-        error_samples: record.error_samples,
+        error_samples,
     })
 }
 
@@ -1834,14 +1935,15 @@ async fn fill_token_cache(
         .map_err(|_| anyhow::anyhow!("a fill task outlived its phase"))?
         .into_inner()
         .unwrap_or_default();
+    let (errors, error_samples) = record.errors_and_load_generator();
     Ok(TokenCacheFill {
         bound_bytes: bound,
         tokens: fit as u64,
         weighed_bytes: weighed,
         first_session: first,
         ok: record.ok.len() as u64,
-        errors: record.errors,
-        error_samples: record.error_samples,
+        errors,
+        error_samples,
         elapsed_s: round1(started.elapsed().as_secs_f64()),
     })
 }
@@ -2478,6 +2580,96 @@ mod tests {
             "{step:?}"
         );
         assert!(step.token_cache.is_none(), "it reads no /metrics");
+    }
+
+    /// #184: a connection the load generator could not bind a source port
+    /// for (TIME_WAIT left from the run before) or make a socket for never
+    /// reached the engine. It is the load generator's own failure, counted
+    /// apart from the errors; a refused or reset connection, a timeout and
+    /// the bound's `503` stay the engine's side.
+    #[test]
+    fn a_bind_failure_is_the_load_generator_s_and_a_refused_session_is_still_the_engine_s() {
+        let bind = "could not bind 127.0.0.1: Address already in use (os error 98)";
+        let socket = "could not make a socket: Too many open files (os error 24)";
+        let engine_side = [
+            "could not connect: Connection refused (os error 111)",
+            "HTTP/1.1 handshake failed: connection closed before message completed",
+            "timed out after 30 s",
+        ];
+        let mut record = Record::default();
+        for error in [bind, socket] {
+            assert!(is_load_generator_failure(error), "{error}");
+            assert!(!record.add(Kind::Graphql, Err(error.into()), Duration::ZERO));
+        }
+        for error in engine_side {
+            assert!(!is_load_generator_failure(error), "{error}");
+            assert!(!record.add(Kind::Graphql, Err(error.into()), Duration::ZERO));
+        }
+        let bound = AdmissionSeen {
+            reason: Some(CONNECTION_BOUND.into()),
+            ..AdmissionSeen::default()
+        };
+        let refused = Ok((StatusCode::SERVICE_UNAVAILABLE, Bytes::new(), bound));
+        assert!(!record.add(Kind::Graphql, refused, Duration::ZERO));
+
+        assert_eq!(record.load_generator.count, 2);
+        assert_eq!(record.load_generator.samples, [bind, socket]);
+        assert_eq!((record.errors, record.refused), (3, 1));
+        assert_eq!(record.error_samples, engine_side);
+        // The warm-up and the token cache's fill keep one count of errors.
+        let (all, samples) = record.errors_and_load_generator();
+        assert_eq!(all, 5);
+        assert!(samples.iter().any(|s| s == bind), "{samples:?}");
+    }
+
+    /// #184, through a whole run: sessions whose source address their
+    /// socket cannot bind (an IPv6 address for IPv4 sockets: as certain to
+    /// fail on every machine as a port still in TIME_WAIT is on a busy one)
+    /// reach the engine with none of their requests. Every session at
+    /// connect and every request of the step is the load generator's
+    /// failure, none an error of the engine's, and the run fails on them.
+    #[test]
+    fn sessions_that_cannot_bind_a_source_port_are_the_load_generator_s_failure() {
+        let rt = runtime();
+        let w = workload(3, 10.0);
+        let unbindable = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+        let report = rt.block_on(async {
+            let stub = Stub::start(Mode::Ok).await;
+            let settings = Settings {
+                source_addresses: vec![unbindable],
+                ..settings(&w, vec![100], 1)
+            };
+            run(&stub.url, &w, &settings).await.unwrap()
+        });
+        assert_eq!(report.warmup.errors, 0, "the warm-up binds no address");
+        assert_eq!(report.connect.connected, 0);
+        assert_eq!(report.connect.errors, 0, "{:?}", report.connect);
+        assert_eq!(report.connect.load_generator.count, 3);
+        let step = &report.steps[0];
+        assert!(step.scheduled > 0, "{step:?}");
+        assert_eq!(
+            (step.requests, step.errors, step.shed, step.refused),
+            (0, 0, 0, 0),
+            "{step:?}"
+        );
+        assert_eq!(step.load_generator.count, step.scheduled, "{step:?}");
+        assert!(step.summary().contains("infrastructure, not the engine's"));
+        assert_eq!(report.errors, 0);
+        let all = report.load_generator();
+        assert_eq!(all.count, 3 + step.scheduled);
+        assert!(
+            all.samples[0].starts_with(&format!("could not bind {unbindable}: ")),
+            "{all:?}"
+        );
+        assert_eq!(report.failures(), all.count);
+        // A report made before #184 reads with none.
+        let mut json = serde_json::to_value(&report).unwrap();
+        json["connect"]
+            .as_object_mut()
+            .unwrap()
+            .remove("load_generator");
+        let old: ConnectReport = serde_json::from_value(json["connect"].clone()).unwrap();
+        assert!(old.load_generator.is_empty());
     }
 
     #[cfg(target_os = "linux")]

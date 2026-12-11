@@ -272,3 +272,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: H6 judged against a run at exactly the connection bound, paired within rounds (#176)](0020/as-built/176-h6-against-the-run-at-the-bound.md)
 - [As built: where H6's over-bound p99 goes, the engine's server-side total beside the connector's (#181)](0020/as-built/181-where-the-over-bound-p99-goes.md)
 - [As built: H6's send-lag rule, the send lag at every step, and the refused sessions in their own process (#183)](0020/as-built/183-send-lag-rule-and-refused-sessions-apart.md)
+- [As built: the load test caps TIME_WAIT itself, and the load generator's bind failures are infrastructure (#184)](0020/as-built/184-time-wait-cap-and-load-generator-failures.md)

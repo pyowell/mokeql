@@ -60,6 +60,7 @@ pub mod stages;
 pub mod stats;
 #[cfg(test)]
 mod stub;
+pub mod time_wait;
 pub mod workload;
 
 /// The harness and its version, as written into every report.

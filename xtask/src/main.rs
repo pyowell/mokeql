@@ -634,9 +634,12 @@ const LOAD_TEST_REPORT: &str = "target/bench/fleet-load-test.json";
 
 /// spec 02's high-concurrency load test (`latency-harness fleet`, H1 to
 /// H6) on one machine. Tens of thousands of connections need as many open
-/// files, so the soft limit is raised to the hard one first. Fails only when
-/// a run could not be made (infrastructure); a target that fails is in the
-/// report, not in the exit status.
+/// files, so the soft limit is raised to the hard one first; `fleet` itself
+/// caps TIME_WAIT (`net.ipv4.tcp_max_tw_buckets`, through `sudo -n` when not
+/// root) or refuses to start (#184). Fails only on infrastructure: a run
+/// that could not be made, or one the load generator could not open all its
+/// connections for; a target that fails is in the report, not in the exit
+/// status.
 fn load_test(extra: &[String]) -> Result<(), String> {
     let start = Instant::now();
     let extra: Vec<&str> = match extra.split_first() {
