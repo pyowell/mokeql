@@ -155,3 +155,4 @@ Otherwise it is dropped, and its upstream seam is removed with it. The plan cach
 ## Notes as built
 
 - [As built: the normalized-query cache, and the parse cache dropped (#85)](0015/as-built/85-parse-and-normalized-query-caches.md)
+- [As built: the plan cache, built, measured and dropped (#87)](0015/as-built/87-plan-cache.md)
