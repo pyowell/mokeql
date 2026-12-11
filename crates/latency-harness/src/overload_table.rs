@@ -421,6 +421,7 @@ mod tests {
             role_check_failures: 0,
             steps,
             files: Vec::new(),
+            refused_apart: None,
         }
     }
 

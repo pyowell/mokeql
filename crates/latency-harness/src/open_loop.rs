@@ -47,6 +47,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -127,6 +128,21 @@ pub struct Overrides {
     /// again with the cache full).
     #[arg(long)]
     pub fill_token_cache: bool,
+    /// Number the sessions from this one (default 0), so a run can send
+    /// the sessions past another run's: H6's refused sessions, sent apart
+    /// from the connected ones (#183).
+    #[arg(long, default_value_t = 0)]
+    pub first_session: u64,
+    /// Lead a run that another follows (#183): write `connected` in this
+    /// folder once every session has connected, and `start`, the steps'
+    /// start on the wall clock, once it is set.
+    #[arg(long, value_name = "DIR", conflicts_with = "follow")]
+    pub lead: Option<PathBuf>,
+    /// Follow the run that leads with this folder (#183): no warm-up and no
+    /// `/metrics`; connect once its `connected` is there, and start the
+    /// steps at its `start`, so both runs' steps are the same seconds.
+    #[arg(long, value_name = "DIR")]
+    pub follow: Option<PathBuf>,
 }
 
 impl Overrides {
@@ -176,7 +192,90 @@ impl Overrides {
         if self.fill_token_cache {
             args.push("--fill-token-cache".into());
         }
+        if self.first_session > 0 {
+            args.extend(["--first-session".into(), self.first_session.to_string()]);
+        }
+        if let Some(dir) = &self.lead {
+            args.extend(["--lead".into(), dir.display().to_string()]);
+        }
+        if let Some(dir) = &self.follow {
+            args.extend(["--follow".into(), dir.display().to_string()]);
+        }
         args
+    }
+}
+
+/// Two runs started together (#183): the one that leads writes, in a folder
+/// both are given, `connected` once its sessions have connected and `start`
+/// once its steps' start is set; the one that follows connects after the
+/// first and starts its steps at the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartSync {
+    Lead(PathBuf),
+    Follow(PathBuf),
+}
+
+/// The file the leading run writes once every session has connected.
+pub const CONNECTED_FILE: &str = "connected";
+/// The file that holds the steps' start, in ns since the Unix epoch.
+pub const START_FILE: &str = "start";
+/// How long a following run waits for each of the leading run's files.
+pub const FOLLOW_WAIT: Duration = Duration::from_secs(1_800);
+
+/// `at` on the wall clock, in ns since the Unix epoch, given the same
+/// moment `now` on both clocks.
+pub fn wall_ns(at: Instant, now: Instant, now_wall: std::time::SystemTime) -> u128 {
+    let since_epoch = now_wall
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    if at >= now {
+        since_epoch + at.duration_since(now).as_nanos()
+    } else {
+        since_epoch.saturating_sub(now.duration_since(at).as_nanos())
+    }
+}
+
+/// [`wall_ns`] back: the instant at `ns` since the Unix epoch, given the
+/// same moment `now` on both clocks.
+pub fn instant_of(ns: u128, now: Instant, now_wall: std::time::SystemTime) -> Instant {
+    let since_epoch = now_wall
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let gap = |d: u128| Duration::from_nanos(u64::try_from(d).unwrap_or(u64::MAX));
+    if ns >= since_epoch {
+        now + gap(ns - since_epoch)
+    } else {
+        now.checked_sub(gap(since_epoch - ns)).unwrap_or(now)
+    }
+}
+
+/// Writes `text` to `name` in `dir` whole: to a file beside it, renamed, so
+/// a following run never reads half of it.
+fn signal(dir: &Path, name: &str, text: &str) -> anyhow::Result<()> {
+    let partial = dir.join(format!(".{name}.partial"));
+    std::fs::write(&partial, text)
+        .with_context(|| format!("could not write {}", partial.display()))?;
+    std::fs::rename(&partial, dir.join(name))
+        .with_context(|| format!("could not write {}", dir.join(name).display()))
+}
+
+/// Waits for `name` in `dir`, at most [`FOLLOW_WAIT`]; its text.
+async fn wait_for_signal(dir: &Path, name: &str) -> anyhow::Result<String> {
+    let path = dir.join(name);
+    let deadline = Instant::now() + FOLLOW_WAIT;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            return Ok(text);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the leading run wrote no {} in {} s",
+            path.display(),
+            FOLLOW_WAIT.as_secs()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -235,6 +334,11 @@ pub struct Settings {
     pub fill_token_cache_bytes: Option<u64>,
     /// Trace some requests of the steps and report their stages.
     pub stages: Option<StageSampling>,
+    /// The first session's number: the run sends sessions
+    /// `first_session` to `first_session + sessions - 1`.
+    pub first_session: u64,
+    /// Started together with another run ([`StartSync`]).
+    pub sync: Option<StartSync>,
 }
 
 impl Settings {
@@ -277,6 +381,13 @@ impl Settings {
                 .fill_token_cache
                 .then_some(token_cache::BOUND_BYTES),
             stages: None,
+            first_session: overrides.first_session,
+            sync: match (&overrides.lead, &overrides.follow) {
+                (Some(dir), None) => Some(StartSync::Lead(dir.clone())),
+                (None, Some(dir)) => Some(StartSync::Follow(dir.clone())),
+                (None, None) => None,
+                (Some(_), Some(_)) => bail!("a run cannot both --lead and --follow"),
+            },
         })
     }
 }
@@ -911,6 +1022,9 @@ impl Record {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenLoopReport {
     pub sessions: u64,
+    /// The first session's number ([`Settings::first_session`]).
+    #[serde(default)]
+    pub first_session: u64,
     pub http: Http,
     /// 100 % of the steps, in requests per second.
     pub stated_rps: f64,
@@ -1110,6 +1224,34 @@ pub struct StepReport {
     pub token_cache: Option<crate::cache_stats::StepTokenCache>,
 }
 
+impl StepReport {
+    /// The step's line in the open loop's summary on stderr: its latency
+    /// from the scheduled start, the load generator's send lag beside it
+    /// (part of that latency, #183), and how its requests were answered.
+    pub fn summary(&self) -> String {
+        let latency = self.latency_us.as_ref().map_or_else(
+            || "no successful requests".to_string(),
+            |l| format!("p50 {} us, p95 {} us, p99 {} us", l.p50, l.p95, l.p99),
+        );
+        let send_lag = self.send_lag_us.as_ref().map_or_else(
+            || "no send lag".to_string(),
+            |l| format!("send lag p50 {} us, p99 {} us", l.p50, l.p99),
+        );
+        format!(
+            "step {} % ({} req/s offered): {latency}; {send_lag}; {} ok, {} errors, {} shed, \
+             {} refused, goodput {} req/s, {} connections",
+            self.percent,
+            self.offered_rps,
+            self.requests,
+            self.errors,
+            self.shed,
+            self.refused,
+            self.goodput_rps,
+            self.connections_open
+        )
+    }
+}
+
 fn latency(samples: Vec<u64>) -> Option<Latency> {
     Summary::from_samples(samples).map(Latency::from)
 }
@@ -1134,6 +1276,7 @@ pub async fn run(
         .context("the workload has no open_loop")?;
     let jwt = workload.jwt.as_ref().context("the workload has no jwt")?;
     let n = settings.sessions;
+    let first = settings.first_session;
     let mut urls = vec![base_url.to_string()];
     urls.extend(settings.node_urls.iter().cloned());
     let nodes = urls.len();
@@ -1206,20 +1349,41 @@ pub async fn run(
 
     let role_check = if settings.check_roles {
         crate::say("checking that every role's answers differ");
-        Some(check_roles(&ctx, workload, open_loop, &sessions, jwt, n).await?)
+        Some(check_roles(&ctx, workload, open_loop, &sessions, jwt, first..first + n).await?)
     } else {
         None
     };
 
-    crate::say("warming up on one connection");
-    let warmup = warm_up(&ctx, workload.warmup, &sessions, jwt, workload.seed).await?;
-    wait_closed(&ctx.open).await;
+    // A run that follows another (#183) sends no warm-up: the leading run
+    // has warmed the node, and holds it at its bound by now.
+    let follow = match &settings.sync {
+        Some(StartSync::Follow(dir)) => Some(dir.as_path()),
+        _ => None,
+    };
+    ensure!(
+        follow.is_none() || settings.fill_token_cache_bytes.is_none(),
+        "a run that follows another does not fill the verified-token cache"
+    );
+    let warmup = if follow.is_some() {
+        WarmupReport {
+            requests: 0,
+            errors: 0,
+            shed: 0,
+            error_samples: Vec::new(),
+        }
+    } else {
+        crate::say("warming up on one connection");
+        let warmup = warm_up(&ctx, workload.warmup, &sessions, jwt, workload.seed, first).await?;
+        wait_closed(&ctx.open).await;
+        warmup
+    };
     let token_cache_fill = match settings.fill_token_cache_bytes {
         Some(bound) => {
             crate::say(&format!(
                 "filling the verified-token cache to {bound} bytes of entries"
             ));
-            let fill = fill_token_cache(&ctx, &sessions, jwt, workload.seed, n, bound).await?;
+            let fill =
+                fill_token_cache(&ctx, &sessions, jwt, workload.seed, first + n, bound).await?;
             wait_closed(&ctx.open).await;
             Some(fill)
         }
@@ -1227,9 +1391,26 @@ pub async fn run(
     };
     let zero = reading(Instant::now())?;
 
-    crate::say(&format!("connecting {n} sessions"));
-    let (mut all, connect_record, connect_elapsed) =
-        connect_all(&ctx, &sessions, jwt, workload.seed, n, &sources).await?;
+    if let Some(dir) = follow {
+        crate::say(&format!(
+            "waiting for {}",
+            dir.join(CONNECTED_FILE).display()
+        ));
+        wait_for_signal(dir, CONNECTED_FILE).await?;
+    }
+    crate::say(&format!("connecting {n} sessions, from session-{first}"));
+    let (mut all, connect_record, connect_elapsed) = connect_all(
+        &ctx,
+        &sessions,
+        jwt,
+        workload.seed,
+        first..first + n,
+        &sources,
+    )
+    .await?;
+    if let Some(StartSync::Lead(dir)) = &settings.sync {
+        signal(dir, CONNECTED_FILE, "")?;
+    }
     tokio::time::sleep(Duration::from_secs(settings.idle_seconds)).await;
     let idle = reading(Instant::now())?;
     let connect = ConnectReport {
@@ -1262,11 +1443,34 @@ pub async fn run(
             .collect(),
     );
     let metrics_client = crate::cache_stats::client();
-    let metrics_urls = Arc::new(urls.clone());
-    let cache_start = crate::cache_stats::read(&metrics_client, &metrics_urls).await;
+    // A run that follows another leaves `/metrics` to it: the counters are
+    // the node's, and its refused connections would not reach them.
+    let metrics_urls = Arc::new(if follow.is_some() {
+        Vec::new()
+    } else {
+        urls.clone()
+    });
+    let cache_start = node_metrics(&metrics_client, &metrics_urls).await;
     // Time to spawn every session task before the first is due: 100 ms,
-    // and 1 ms more per 100 sessions (5 s at 500,000).
-    let t0 = Instant::now() + Duration::from_millis(100 + n / 100);
+    // and 1 ms more per 100 sessions (5 s at 500,000). A run that follows
+    // another starts its steps at the same moment as the leading run.
+    let t0 = match &settings.sync {
+        Some(StartSync::Follow(dir)) => {
+            let text = wait_for_signal(dir, START_FILE).await?;
+            let ns: u128 = text
+                .trim()
+                .parse()
+                .with_context(|| format!("{START_FILE}: not a time: {text}"))?;
+            instant_of(ns, Instant::now(), std::time::SystemTime::now())
+        }
+        Some(StartSync::Lead(dir)) => {
+            let t0 = Instant::now() + Duration::from_millis(100 + n / 100);
+            let ns = wall_ns(t0, Instant::now(), std::time::SystemTime::now());
+            signal(dir, START_FILE, &ns.to_string())?;
+            t0
+        }
+        None => Instant::now() + Duration::from_millis(100 + n / 100),
+    };
     let ends: Vec<_> = plans
         .iter()
         .map(|step| {
@@ -1280,7 +1484,7 @@ pub async fn run(
                     memory::read(pid, at.duration_since(started).as_secs_f64()).ok()
                 });
                 let connections_open = open.load(Ordering::Relaxed);
-                let cache = crate::cache_stats::read(&client, &urls).await;
+                let cache = node_metrics(&client, &urls).await;
                 (connections_open, rss, cache)
             })
         })
@@ -1383,7 +1587,7 @@ pub async fn run(
     let errors = connect.errors + steps.iter().map(|s| s.errors).sum::<u64>();
 
     let mut per_role = vec![0_u64; open_loop.roles.len()];
-    for i in 0..n {
+    for i in first..first + n {
         per_role[sessions.role_index(i)] += 1;
     }
     let mut endpoints_pct: BTreeMap<String, f64> = BTreeMap::new();
@@ -1395,6 +1599,7 @@ pub async fn run(
     }
     Ok(OpenLoopReport {
         sessions: n,
+        first_session: first,
         http: settings.http,
         stated_rps: settings.stated_rps,
         rate_per_session_at_100: settings.stated_rps / n as f64,
@@ -1422,6 +1627,18 @@ pub async fn run(
         nodes: if nodes > 1 { urls } else { Vec::new() },
         token_cache_fill,
     })
+}
+
+/// The nodes' `/metrics` readings added up ([`crate::cache_stats::read`]);
+/// `None` with no node to read (a run that follows another).
+async fn node_metrics(
+    client: &reqwest::Client,
+    urls: &[String],
+) -> Option<crate::cache_stats::Reading> {
+    if urls.is_empty() {
+        return None;
+    }
+    crate::cache_stats::read(client, urls).await
 }
 
 /// Waits until no connection is open (at most 5 s), then a second more for
@@ -1460,12 +1677,12 @@ async fn check_roles(
     open_loop: &OpenLoop,
     sessions: &Sessions,
     jwt: &crate::workload::Jwt,
-    n: u64,
+    ids: std::ops::Range<u64>,
 ) -> anyhow::Result<RoleCheck> {
     let mut check = RoleCheck::default();
     let mut answers: Vec<(String, Vec<Bytes>)> = Vec::new();
     for (k, role) in open_loop.roles.iter().enumerate() {
-        let Some(index) = (0..n).find(|&i| sessions.role_index(i) == k) else {
+        let Some(index) = ids.clone().find(|&i| sessions.role_index(i) == k) else {
             check.without_sessions.push(role.role.clone());
             continue;
         };
@@ -1515,15 +1732,17 @@ async fn check_roles(
 }
 
 /// The workload's warm-up, closed loop on one connection to the first node
-/// as session 0, the requests in turn; the connection is closed after.
+/// as session `first`, the requests in turn; the connection is closed
+/// after.
 async fn warm_up(
     ctx: &Ctx,
     phase: Phase,
     sessions: &Sessions,
     jwt: &crate::workload::Jwt,
     seed: u64,
+    first: u64,
 ) -> anyhow::Result<WarmupReport> {
-    let mut s = session(sessions, jwt, seed, 0, None, ctx.targets.len())?;
+    let mut s = session(sessions, jwt, seed, first, None, ctx.targets.len())?;
     let started = Instant::now();
     let mut record = Record::default();
     let mut sent = 0_u64;
@@ -1627,21 +1846,23 @@ async fn fill_token_cache(
     })
 }
 
-/// Opens every session's connection to each node, `CONNECT_AT_ONCE`
-/// sessions at a time, and sends its first request on each.
+/// Opens the connection to each node of every session of `ids`,
+/// `CONNECT_AT_ONCE` sessions at a time, and sends its first request on
+/// each.
 async fn connect_all(
     ctx: &Arc<Ctx>,
     sessions: &Sessions,
     jwt: &crate::workload::Jwt,
     seed: u64,
-    n: u64,
+    ids: std::ops::Range<u64>,
     sources: &[IpAddr],
 ) -> anyhow::Result<(Vec<Session>, Record, Duration)> {
     let started = Instant::now();
     let permits = Arc::new(tokio::sync::Semaphore::new(CONNECT_AT_ONCE));
     let record = Arc::new(Mutex::new(Record::default()));
     let mut tasks = tokio::task::JoinSet::new();
-    for index in 0..n {
+    let n = ids.end.saturating_sub(ids.start);
+    for index in ids {
         let source =
             (!sources.is_empty()).then(|| sources[(index % sources.len() as u64) as usize]);
         let mut s = session(sessions, jwt, seed, index, source, ctx.targets.len())?;
@@ -2144,6 +2365,119 @@ mod tests {
         ] {
             assert!(json["steps"][0].get(field).is_some(), "{field}");
         }
+    }
+
+    /// Two runs share their steps' start on the wall clock (#183): there and
+    /// back gives the same instant, before or after now.
+    #[test]
+    fn a_start_on_the_wall_clock_comes_back_to_the_same_instant() {
+        let (now, wall) = (Instant::now(), std::time::SystemTime::now());
+        for at in [
+            now + Duration::from_millis(755),
+            now,
+            now.checked_sub(Duration::from_millis(30)).unwrap(),
+        ] {
+            assert_eq!(instant_of(wall_ns(at, now, wall), now, wall), at);
+        }
+        let later = wall_ns(now + Duration::from_secs(2), now, wall);
+        assert_eq!(later - wall_ns(now, now, wall), 2_000_000_000);
+    }
+
+    /// The summary on stderr gives every step's send lag beside its latency
+    /// (#183), and its refused requests.
+    #[test]
+    fn a_step_s_summary_line_gives_its_send_lag() {
+        let latency = |p50: f64, p99: f64| {
+            serde_json::json!({
+                "min": 1.0, "mean": p50, "p50": p50, "p95": p99, "p99": p99, "p99_9": p99,
+                "max": p99,
+            })
+        };
+        let mut json = serde_json::json!({
+            "percent": 10, "offered_rps": 91.9, "seconds": 20, "scheduled": 1_900,
+            "requests": 1_838, "errors": 0, "error_samples": [], "shed": 0, "refused": 62,
+            "latency_us": latency(2_660.0, 5_310.0), "goodput_rps": 91.9,
+            "connections_open": 65_536, "reconnects": 62,
+            "send_lag_us": latency(950.0, 1_920.0),
+        });
+        let step: StepReport = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(
+            step.summary(),
+            "step 10 % (91.9 req/s offered): p50 2660 us, p95 5310 us, p99 5310 us; send lag \
+             p50 950 us, p99 1920 us; 1838 ok, 0 errors, 0 shed, 62 refused, goodput 91.9 \
+             req/s, 65536 connections"
+        );
+        json["send_lag_us"] = serde_json::Value::Null;
+        let step: StepReport = serde_json::from_value(json).unwrap();
+        assert!(
+            step.summary().contains("; no send lag;"),
+            "{}",
+            step.summary()
+        );
+    }
+
+    /// H6's refused sessions sent apart (#183): a run that follows another
+    /// sends no warm-up, connects only once the leading run has, numbers its
+    /// sessions after the leading run's, and starts its steps with it.
+    /// Against a stub bound at the leading run's 4 sessions, every session
+    /// of the following run is refused, at connect and in the steps, and
+    /// none of the leading run's.
+    #[test]
+    fn a_run_that_follows_another_is_refused_past_its_bound_and_starts_with_it() {
+        let rt = runtime();
+        let w = workload(6, 5.0);
+        let dir =
+            std::env::temp_dir().join(format!("latency-harness-follow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let with = |sessions: u64, first: u64, sync: StartSync| Settings {
+            sessions,
+            stated_rps: sessions as f64 * 5.0,
+            first_session: first,
+            sync: Some(sync),
+            ..settings(&w, vec![100], 2)
+        };
+        let lead = with(4, 0, StartSync::Lead(dir.clone()));
+        let follow = with(2, 4, StartSync::Follow(dir.clone()));
+        let (led, followed) = rt.block_on(async {
+            let stub = Stub::start(Mode::Bound(4)).await;
+            tokio::join!(run(&stub.url, &w, &lead), run(&stub.url, &w, &follow))
+        });
+        let (led, followed) = (led.unwrap(), followed.unwrap());
+        let start: u128 = std::fs::read_to_string(dir.join(START_FILE))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(start > 0);
+        assert!(dir.join(CONNECTED_FILE).is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!((led.first_session, led.warmup.requests), (0, 20));
+        assert_eq!((led.connect.connected, led.connect.refused), (4, 0));
+        let step = &led.steps[0];
+        assert!(step.requests > 0, "{step:?}");
+        assert_eq!(
+            (step.refused, step.errors, step.shed),
+            (0, 0, 0),
+            "{step:?}"
+        );
+
+        assert_eq!((followed.first_session, followed.warmup.requests), (4, 0));
+        assert_eq!(
+            (followed.connect.connected, followed.connect.refused),
+            (0, 2)
+        );
+        assert_eq!(followed.connect.errors, 0);
+        let step = &followed.steps[0];
+        assert!(step.refused > 0, "{step:?}");
+        assert_eq!(step.refused, step.scheduled, "{step:?}");
+        assert_eq!(
+            (step.requests, step.errors, step.shed),
+            (0, 0, 0),
+            "{step:?}"
+        );
+        assert!(step.token_cache.is_none(), "it reads no /metrics");
     }
 
     #[cfg(target_os = "linux")]

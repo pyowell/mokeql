@@ -35,7 +35,12 @@
 //! 5. **Over the bound** (H6), once: one node at exactly ADR 0020's
 //!    connection bound, then one with 10 % more sessions than the bound, at
 //!    C_rps and the same rate per session ([`at_bound_rate`]). H6 judges the
-//!    connected sessions' p99 against the run at the bound (#176).
+//!    connected sessions' p99 against the run at the bound (#176), unless
+//!    the load generator's send lag rose past 105 % of the run at the
+//!    bound's (#183). The run over the bound is two child runs started
+//!    together: the connected sessions on the load generator's cores, and
+//!    the refused sessions on the idle second node's core
+//!    ([`RefusedApart`], #183).
 //! 6. **Verified-token cache full** (H3 again, ADR 0020 section 3), once
 //!    per HTTP version: the cache filled to its bound before the reading at
 //!    zero connections.
@@ -198,7 +203,8 @@ pub struct FleetArgs {
 /// Which cores each part of the run is pinned to (`taskset` lists).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layout {
-    /// One core per node.
+    /// One core per node. In a one-node run over the bound, the second
+    /// node's core sends the refused sessions' requests ([`RefusedApart`]).
     pub nodes: Vec<String>,
     /// Postgres and the connector.
     pub backend: String,
@@ -413,6 +419,108 @@ pub struct RunRecord {
     pub steps: Vec<Point>,
     /// The child reports this record was made from, beside the report.
     pub files: Vec<String>,
+    /// A run over the bound whose refused sessions were sent by a child run
+    /// of their own (#183), and how; its counts are added in above. `None`
+    /// for every other run, and in reports made before #183, whose runs
+    /// over the bound sent every session from one child run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_apart: Option<RefusedApart>,
+}
+
+/// H6's refused sessions sent apart from the connected ones (#183): a run
+/// over the bound is two child runs started together. The run of the
+/// connected sessions is exactly the bound's sessions at their share of the
+/// rate (the run at the bound's, [`at_bound_rate`]), on the load
+/// generator's cores; the run of the refused sessions, the sessions past
+/// the bound at the rest of the rate, follows it, pinned to the second
+/// node's core (idle in a one-node run), so turning them away no longer
+/// competes with the connected sessions' sender.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RefusedApart {
+    /// The cores of the refused sessions' run (`taskset` list).
+    pub cores: String,
+    /// Its sessions, from `first_session`, and its rate in req/s at 100 %.
+    pub first_session: u64,
+    pub sessions: u64,
+    pub stated_rps: f64,
+    /// The local address its connections are opened from: one the run of
+    /// the connected sessions does not use.
+    pub source_address: std::net::IpAddr,
+    /// The run of the connected sessions: its sessions and rate.
+    pub connected_sessions: u64,
+    pub connected_rps: f64,
+}
+
+/// How a pass over the bound is split (#183): `None` unless it is a
+/// one-node run with more sessions than [`CONNECTION_BOUND`]. The refused
+/// sessions' run is on `cores`, its connections from the address after the
+/// `connected_addresses` the connected sessions' run uses (`127.0.0.1` and
+/// up, towards the loopback node).
+pub fn refused_apart(
+    kind: RunKind,
+    nodes: usize,
+    sessions: u64,
+    rate: f64,
+    cores: &str,
+    connected_addresses: u64,
+) -> Option<RefusedApart> {
+    if kind != RunKind::OverBound || nodes != 1 || sessions <= CONNECTION_BOUND {
+        return None;
+    }
+    let connected_rps = at_bound_rate(rate, sessions);
+    let last = u8::try_from(connected_addresses.max(1) + 1).ok()?;
+    Some(RefusedApart {
+        cores: cores.into(),
+        first_session: CONNECTION_BOUND,
+        sessions: sessions - CONNECTION_BOUND,
+        stated_rps: round1(rate - connected_rps),
+        source_address: std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, last)),
+        connected_sessions: CONNECTION_BOUND,
+        connected_rps,
+    })
+}
+
+/// `record`, the run of the connected sessions over the bound, with the run
+/// of its refused sessions (`refused`, from `file`) added in (#183): the
+/// sessions, the rate and the connect counts summed, and per step the
+/// offered load, goodput and counts. The latencies, the send lag and the
+/// stages stay the connected sessions' (the refused ones have none).
+pub fn with_refused_apart(
+    mut record: RunRecord,
+    apart: RefusedApart,
+    refused: &crate::open_loop::OpenLoopReport,
+    file: String,
+) -> anyhow::Result<RunRecord> {
+    let ours: Vec<u32> = record.steps.iter().map(|p| p.percent).collect();
+    let theirs: Vec<u32> = refused.steps.iter().map(|s| s.percent).collect();
+    ensure!(
+        ours == theirs,
+        "the refused sessions' run had the steps {theirs:?}, the connected sessions' {ours:?}"
+    );
+    record.sessions += refused.sessions;
+    record.stated_rps = round1(record.stated_rps + refused.stated_rps);
+    record.connected += refused.connect.connected;
+    record.connect_errors += refused.connect.errors;
+    record
+        .connect_error_samples
+        .extend(refused.connect.error_samples.iter().cloned());
+    record.connect_error_samples.truncate(3);
+    record.connect_shed += refused.connect.shed;
+    record.connect_refused += refused.connect.refused;
+    for (p, s) in record.steps.iter_mut().zip(&refused.steps) {
+        p.offered_rps = round1(p.offered_rps + s.offered_rps);
+        p.goodput_rps = round1(p.goodput_rps + s.goodput_rps);
+        p.requests += s.requests;
+        p.errors += s.errors;
+        p.error_samples.extend(s.error_samples.iter().cloned());
+        p.error_samples.truncate(3);
+        p.shed += s.shed;
+        p.refused += s.refused;
+        p.reconnects += s.reconnects;
+    }
+    record.files.push(file);
+    record.refused_apart = Some(apart);
+    Ok(record)
 }
 
 /// A ratio paired within rounds (spec 02 "Paired"): each round's loaded
@@ -471,6 +579,13 @@ pub struct Level {
     pub goodput_rps: Option<f64>,
     pub p50_us: Option<f64>,
     pub p99_us: Option<f64>,
+    /// The load generator's send lag at this step (#183), the median over the
+    /// rounds: part of `p50_us` and `p99_us`, which are timed from each
+    /// request's scheduled start. `None` in reports made before #181.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_lag_p50_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_lag_p99_us: Option<f64>,
     /// p50, p99 and the connector round trip's p99 against the same round's
     /// light step ([`light_step`]): what [`judge`] reads.
     #[serde(default)]
@@ -505,8 +620,9 @@ pub struct Level {
     /// Where the time of a step over the bound went, against the same step
     /// of the same round's run at the bound (#181): the engine's server-side
     /// total less the connector round trip, end to end less that total, and
-    /// the load generator's send lag ([`Point`]). Reported beside the judge
-    /// and never judged: [`judge_at_bound`] reads none of them.
+    /// the load generator's send lag ([`Point`]). Reported beside the judge;
+    /// of them, [`judge_at_bound`] reads only the send lag's p99
+    /// ([`send_lag_rose`], #183).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_server_p50_vs_at_bound_pct: Option<Paired>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -732,6 +848,8 @@ fn level(
         goodput_rps: mid(|p| Some(p.goodput_rps)),
         p50_us: mid(|p| p.p50_us),
         p99_us: mid(|p| p.p99_us),
+        send_lag_p50_us: mid(|p| p.send_lag_p50_us),
+        send_lag_p99_us: mid(|p| p.send_lag_p99_us),
         p50_vs_light_pct: against(&light, |p| p.p50_us),
         p99_vs_light_pct: against(&light, |p| p.p99_us),
         connector_p99_vs_light_pct: against(&light, |p| p.connector_p99_us),
@@ -803,17 +921,31 @@ pub fn judge(level: &Level) -> Status {
 /// no run at the bound counting as not within) with no error and nothing
 /// shed; otherwise backend-bound when the connector's p99 rose past 105 %
 /// of the run at the bound's, or a fail. Not measured when no round has its
-/// run at the bound. Requests refused at the bound are neither errors nor
-/// sheds.
+/// run at the bound, or when the load generator's send lag rose past 105 %
+/// of the run at the bound's ([`send_lag_rose`], #183): then the load
+/// generator, not the node, fell behind, and a step is backend-bound only
+/// when the connector's p99 rose and the send lag did not. Requests refused
+/// at the bound are neither errors nor sheds.
 pub fn judge_at_bound(level: &Level) -> Status {
     let p99 = level.p99_vs_at_bound_pct.as_ref();
-    if p99.is_none() {
+    if p99.is_none() || send_lag_rose(level) {
         return Status::NotMeasured;
     }
     pass_or_why(
         within_target(p99, level.rounds) && level.errors == 0 && level.shed == 0,
         level.connector_p99_vs_at_bound_pct.as_ref(),
     )
+}
+
+/// spec 02 H6's send-lag rule (#183): the median of the per-round ratios of
+/// the load generator's send lag p99 over the bound to the same round's run
+/// at the bound is past 105 %. `false` when the report has no send lag
+/// (made before #181): the rule cannot apply.
+pub fn send_lag_rose(level: &Level) -> bool {
+    level
+        .send_lag_p99_vs_at_bound_pct
+        .as_ref()
+        .is_some_and(|lag| lag.median > FLAT_PCT)
 }
 
 /// spec 02 "Paired": the median of the per-round ratios at most 105 %, and
@@ -1110,10 +1242,10 @@ pub fn at_bound_rate(rate: f64, h6_sessions: u64) -> f64 {
 
 /// Child runs a load test makes without a single retry: the calibration;
 /// per round a single-user pass and a loaded run for each of three passes,
-/// and for the overload pass; H6's pair and its run at the bound; the two
-/// full-cache runs.
+/// and for the overload pass; H6's pair, its run at the bound and the run of
+/// its refused sessions (#183); the two full-cache runs.
 fn planned_runs(rounds: usize) -> u64 {
-    1 + 8 * rounds as u64 + 3 + 2
+    1 + 8 * rounds as u64 + 4 + 2
 }
 
 /// Starts engines and child runs, and keeps what they report.
@@ -1173,9 +1305,24 @@ impl Fleet<'_> {
         }
     }
 
-    /// Runs one child `latency-harness run` with `args`, its report written
-    /// to `<name>.json` among the logs.
+    /// Runs one child `latency-harness run` with `args` on the load
+    /// generator's cores, its report written to `<name>.json` among the
+    /// logs.
     fn child(&mut self, name: &str, args: &[String]) -> anyhow::Result<Report> {
+        let cores = self.layout.harness.clone();
+        let (mut client, out) = self.command(name, args, &cores)?;
+        let status = client.status().context("could not start the client")?;
+        report_of(name, &out, status)
+    }
+
+    /// The command of one child `latency-harness run` with `args`, pinned to
+    /// `cores`, and where it writes its report; it takes the next run index.
+    fn command(
+        &mut self,
+        name: &str,
+        args: &[String],
+        cores: &str,
+    ) -> anyhow::Result<(std::process::Command, PathBuf)> {
         ensure!(
             self.run_index < crate::draw::MAX_RUNS,
             "more than {} runs would repeat fresh values",
@@ -1183,7 +1330,7 @@ impl Fleet<'_> {
         );
         let out = self.logs.join(format!("{name}.json"));
         let _ = std::fs::remove_file(&out);
-        let mut client = pinned(&self.layout.harness, &self.exe);
+        let mut client = pinned(cores, &self.exe);
         client
             .arg("run")
             .arg("--workload")
@@ -1195,18 +1342,114 @@ impl Fleet<'_> {
             .args(args)
             .current_dir(&self.root);
         self.run_index += 1;
-        crate::say(&format!("{name}: {}", args.join(" ")));
-        let status = client.status().context("could not start the client")?;
-        // A run with errors exits 1 but still writes its report.
-        ensure!(
-            status.success() || out.is_file(),
-            "{name}: the client failed ({status})"
-        );
-        let text = std::fs::read_to_string(&out)
-            .with_context(|| format!("could not read {}", out.display()))?;
-        serde_json::from_str(&text).with_context(|| format!("{} is not a report", out.display()))
+        crate::say(&format!("{name} (cpus {cores}): {}", args.join(" ")));
+        Ok((client, out))
     }
 
+    /// Starts the run of `pass`'s refused sessions (`apart`, #183) in the
+    /// background, following the run that leads with `sync`; the child and
+    /// where it writes its report.
+    fn start_refused(
+        &mut self,
+        name: &str,
+        pass: &Pass,
+        apart: &RefusedApart,
+        url: &str,
+        sync: &Path,
+    ) -> anyhow::Result<(std::process::Child, PathBuf)> {
+        let _ = std::fs::remove_dir_all(sync);
+        std::fs::create_dir_all(sync)
+            .with_context(|| format!("could not create {}", sync.display()))?;
+        let args = refused_args(apart, pass, self.args.step_seconds, url, sync);
+        let (mut client, out) = self.command(name, &args, &apart.cores)?;
+        let child = client
+            .spawn()
+            .context("could not start the refused sessions' client")?;
+        Ok((child, out))
+    }
+}
+
+/// The arguments of the run of `pass`'s refused sessions (`apart`, #183)
+/// against `url`, following the run that leads with `sync`: its own
+/// sessions from `first_session`, its share of the rate, the same steps,
+/// its own source address, no stages (only the connected sessions' run
+/// receives traces), no role check and no idle wait.
+fn refused_args(
+    apart: &RefusedApart,
+    pass: &Pass,
+    step_seconds: u64,
+    url: &str,
+    sync: &Path,
+) -> Vec<String> {
+    let mut args = vec!["--open-loop".to_string(), "--url".into(), url.into()];
+    args.extend(
+        Overrides {
+            sessions: Some(apart.sessions),
+            rate: Some(apart.stated_rps),
+            steps: pass.steps.clone(),
+            step_seconds: Some(step_seconds),
+            http: Some(pass.http),
+            idle_seconds: Some(0),
+            source_addresses: vec![apart.source_address],
+            skip_role_check: true,
+            first_session: apart.first_session,
+            follow: Some(sync.to_path_buf()),
+            ..Overrides::default()
+        }
+        .to_args(),
+    );
+    args
+}
+
+/// How long the refused sessions' run may outlast the run it follows: its
+/// steps end with that run's, and it waits for no traces.
+const REFUSED_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Waits for the refused sessions' run `child` (#183), named `name`, and
+/// reads its report from `out`; stops it first when the run it follows
+/// failed (`led` false), and after [`REFUSED_GRACE`] if it has not ended.
+fn finish_refused(
+    name: &str,
+    child: &mut std::process::Child,
+    out: &Path,
+    led: bool,
+) -> anyhow::Result<Report> {
+    if !led {
+        let _ = child.kill();
+        let _ = child.wait();
+        anyhow::bail!("{name}: stopped, as the run of the connected sessions failed");
+    }
+    let deadline = Instant::now() + REFUSED_GRACE;
+    let status = loop {
+        if let Some(status) = child.try_wait().context("could not wait for the client")? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!(
+                "{name}: still running {} s after the run of the connected sessions ended",
+                REFUSED_GRACE.as_secs()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    report_of(name, out, status)
+}
+
+/// The report a child run named `name` wrote to `out`, after it exited with
+/// `status`. A run with errors exits 1 but still writes its report.
+fn report_of(name: &str, out: &Path, status: std::process::ExitStatus) -> anyhow::Result<Report> {
+    ensure!(
+        status.success() || out.is_file(),
+        "{name}: the client failed ({status})"
+    );
+    let text = std::fs::read_to_string(out)
+        .with_context(|| format!("could not read {}", out.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("{} is not a report", out.display()))
+}
+
+impl Fleet<'_> {
     /// The closed loop at the calibration concurrency on one node. An
     /// engine that served nothing is reported, not an error: it is the
     /// engine's failure, not the infrastructure's.
@@ -1314,26 +1557,53 @@ impl Fleet<'_> {
             (None, false, Vec::new())
         };
         let name = format!("{label}-loaded");
+        // Over the bound, the refused sessions are sent by a run of their own
+        // on the second node's core (#183), which follows this one.
+        let apart = refused_apart(
+            pass.kind,
+            names.len(),
+            pass.sessions,
+            pass.rate,
+            &self.layout.nodes[1],
+            crate::memory::addresses_needed(CONNECTION_BOUND, crate::memory::local_ports()),
+        );
+        let sync = self.logs.join(format!("{label}-sync"));
+        let (sessions, rate) = apart.as_ref().map_or((pass.sessions, pass.rate), |a| {
+            (a.connected_sessions, a.connected_rps)
+        });
         let args = open_loop_args(
             &urls,
             self.args.stages_one_in,
             &Overrides {
-                sessions: Some(pass.sessions),
-                rate: Some(pass.rate),
+                sessions: Some(sessions),
+                rate: Some(rate),
                 steps: pass.steps.clone(),
                 step_seconds: Some(self.args.step_seconds),
                 http: Some(pass.http),
                 engine_pid: self.running.pid(&names[0]),
                 fill_token_cache: pass.fill_token_cache,
+                lead: apart.as_ref().map(|_| sync.clone()),
                 ..Overrides::default()
             },
         );
-        let report = self.child(&name, &args)?;
+        let refused_name = format!("{label}-refused");
+        let follower = apart
+            .as_ref()
+            .map(|a| self.start_refused(&refused_name, pass, a, &urls[0], &sync))
+            .transpose()?;
+        let report = self.child(&name, &args);
+        let refused = follower.map(|(mut child, out)| {
+            finish_refused(&refused_name, &mut child, &out, report.is_ok())
+        });
+        // The connected sessions' failure first: the refused ones' run is
+        // only stopped for it.
+        let report = report?;
+        let refused = refused.transpose()?;
         files.push(format!("{name}.json"));
         let open = report
             .open_loop
             .context("the loaded run reported no open loop")?;
-        Ok(RunRecord {
+        let record = RunRecord {
             kind: pass.kind,
             round: pass.round,
             http: pass.http,
@@ -1356,7 +1626,20 @@ impl Fleet<'_> {
             token_cache_fill: open.token_cache_fill,
             steps: open.steps.iter().map(Point::of).collect(),
             files,
-        })
+            refused_apart: None,
+        };
+        match (apart, refused) {
+            (Some(apart), Some(refused)) => with_refused_apart(
+                record,
+                apart,
+                refused
+                    .open_loop
+                    .as_ref()
+                    .context("the refused sessions' run reported no open loop")?,
+                format!("{refused_name}.json"),
+            ),
+            _ => Ok(record),
+        }
     }
 }
 
@@ -2248,10 +2531,12 @@ pub fn targets(
         pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
         pct(over.and_then(|l| l.connector_p99_vs_light_pct.as_ref())),
     );
+    let send_lag = send_lag_text(over, at_last);
     let latency = match (h6_at_bound, at_runs.is_empty()) {
         (false, _) => format!(
             "no run at the bound in this report (made before #176): the connected sessions' p99 \
-             at the last step {} of the {LIGHT_PCT} % step (single-user, for reference: {})",
+             at the last step {} of the {LIGHT_PCT} % step (single-user, for reference: {}); \
+             {send_lag}",
             pct(over.and_then(|l| l.p99_vs_light_pct.as_ref())),
             pct(over.and_then(|l| l.p99_vs_single_pct.as_ref())),
         ),
@@ -2263,7 +2548,7 @@ pub fn targets(
             "at the bound with no extra sessions, per run ({} run(s)): {} connected, {} refused, \
              {} failed; the connected sessions' p99 at the last step {} of the same round's run \
              at the bound ({} rounds within; median {} against {}), connector p99 {} of it; \
-             {reference}",
+             {send_lag}; {reference}",
             at_runs.len(),
             each(&at_runs, |r| r.connected),
             each(&at_runs, |r| r.connect_refused),
@@ -2296,9 +2581,17 @@ pub fn targets(
             )
         },
         if h6_at_bound {
+            let lag = over
+                .and_then(|l| l.send_lag_p99_vs_at_bound_pct.as_ref())
+                .map_or_else(String::new, |lag| {
+                    format!(
+                        "; send lag p99 against the run at the bound: {}",
+                        spread_of(Some(lag))
+                    )
+                });
             format!(
-                "p99 at the last step against the run at the bound: {}; for reference, against \
-                 the {LIGHT_PCT} % step: {}",
+                "p99 at the last step against the run at the bound: {}{lag}; for reference, \
+                 against the {LIGHT_PCT} % step: {}",
                 spread_of(over.and_then(|l| l.p99_vs_at_bound_pct.as_ref())),
                 spread_of(over.and_then(|l| l.p99_vs_light_pct.as_ref()))
             )
@@ -2313,6 +2606,36 @@ pub fn targets(
          paired within rounds",
     ));
     out
+}
+
+/// H6's verdict on a report with no send lag paired with a run at the bound:
+/// #165's and #176's, made before #181.
+pub const SEND_LAG_CANNOT_APPLY: &str = "the send-lag rule (#183) cannot apply: this report has \
+                                         no send lag paired with a run at the bound (made before \
+                                         #181)";
+
+/// What H6's verdict says of spec 02's send-lag rule (#183) at the last step
+/// over the bound (`over`), whose run at the bound's step is `at`.
+fn send_lag_text(over: Option<&Level>, at: Option<&Level>) -> String {
+    let Some(lag) = over.and_then(|l| l.send_lag_p99_vs_at_bound_pct.as_ref()) else {
+        return SEND_LAG_CANNOT_APPLY.into();
+    };
+    let figures = format!(
+        "the load generator's send lag p99 at the last step {} of the run at the bound's ({} \
+         rounds within; median {} against {})",
+        pct(Some(lag)),
+        within(Some(lag)),
+        show(over.and_then(|l| l.send_lag_p99_us), " us"),
+        show(at.and_then(|l| l.send_lag_p99_us), " us"),
+    );
+    if lag.median > FLAT_PCT {
+        format!(
+            "{figures}: past 105 %, so the step is not measured (the load generator, not the \
+             node, fell behind)"
+        )
+    } else {
+        format!("{figures}: within 105 %, so the send-lag rule does not void the step")
+    }
 }
 
 /// spec 02 H6 over the runs over the bound and at it (other kinds are left
@@ -2653,59 +2976,7 @@ pub fn summarize(report: &FleetReport) {
     }
     for (name, levels) in report.levels.named() {
         for l in levels {
-            let at_bound = l
-                .p99_vs_at_bound_pct
-                .as_ref()
-                .map_or_else(String::new, |p99| {
-                    format!(
-                        "against the run at the bound (the judge): p50 {}, p99 {} ({} rounds \
-                         within), connector p99 {}; not judged: server total less connector p50 {}, \
-                         p99 {}, outside the server p50 {}, p99 {}, send lag p50 {}, p99 {}; \
-                         {} refused; ",
-                        pct(l.p50_vs_at_bound_pct.as_ref()),
-                        pct(Some(p99)),
-                        within(Some(p99)),
-                        pct(l.connector_p99_vs_at_bound_pct.as_ref()),
-                        pct(l.engine_server_p50_vs_at_bound_pct.as_ref()),
-                        pct(l.engine_server_p99_vs_at_bound_pct.as_ref()),
-                        pct(l.outside_server_p50_vs_at_bound_pct.as_ref()),
-                        pct(l.outside_server_p99_vs_at_bound_pct.as_ref()),
-                        pct(l.send_lag_p50_vs_at_bound_pct.as_ref()),
-                        pct(l.send_lag_p99_vs_at_bound_pct.as_ref()),
-                        l.refused,
-                    )
-                });
-            say(format!(
-                "{name} {} % ({} req/s, {} connections): goodput {}, p50 {}, p99 {}; {at_bound}\
-                 against the {LIGHT_PCT} % step ({}): p50 {}, p99 {} ({} rounds within), \
-                 connector p99 {}; against single-user (reference): p50 {}, p99 {} ({} rounds \
-                 within), connector p99 {}; {} errors, {} shed, jwt span p50 {} must-miss / {} \
-                 may-hit, tier 1 hits {} (ideal {}), token hits ideal {}, {:?}",
-                l.percent,
-                l.offered_rps,
-                l.connections,
-                show(l.goodput_rps, " req/s"),
-                show(l.p50_us, " us"),
-                show(l.p99_us, " us"),
-                l.light_from
-                    .map_or_else(|| "none".into(), |from| format!("{from:?}")),
-                pct(l.p50_vs_light_pct.as_ref()),
-                pct(l.p99_vs_light_pct.as_ref()),
-                within(l.p99_vs_light_pct.as_ref()),
-                pct(l.connector_p99_vs_light_pct.as_ref()),
-                pct(l.p50_vs_single_pct.as_ref()),
-                pct(l.p99_vs_single_pct.as_ref()),
-                within(l.p99_vs_single_pct.as_ref()),
-                pct(l.connector_p99_vs_single_pct.as_ref()),
-                l.errors,
-                l.shed,
-                show(l.jwt_claims_must_miss_p50_us, " us"),
-                show(l.jwt_claims_may_hit_p50_us, " us"),
-                show(l.tier1_hit_pct, " %"),
-                show(l.ideal_tier1_hit_pct, " %"),
-                show(l.ideal_verified_token_hit_pct, " %"),
-                l.status
-            ));
+            say(level_line(name, l));
             // H6's pair, round by round: where end to end went (#181).
             for t in &l.time_per_round {
                 say(format!(
@@ -2750,6 +3021,65 @@ pub fn summarize(report: &FleetReport) {
     for n in &report.run_notes {
         say(format!("note: {n}"));
     }
+}
+
+/// A level's line in the summary on stderr: its latency, the load
+/// generator's send lag beside it (#183), its ratios and its status.
+pub fn level_line(name: &str, l: &Level) -> String {
+    let at_bound = l
+        .p99_vs_at_bound_pct
+        .as_ref()
+        .map_or_else(String::new, |p99| {
+            format!(
+                "against the run at the bound (the judge): p50 {}, p99 {} ({} rounds within), \
+                 connector p99 {}, send lag p99 {}; not judged: send lag p50 {}, server total \
+                 less connector p50 {}, p99 {}, outside the server p50 {}, p99 {}; {} refused; ",
+                pct(l.p50_vs_at_bound_pct.as_ref()),
+                pct(Some(p99)),
+                within(Some(p99)),
+                pct(l.connector_p99_vs_at_bound_pct.as_ref()),
+                pct(l.send_lag_p99_vs_at_bound_pct.as_ref()),
+                pct(l.send_lag_p50_vs_at_bound_pct.as_ref()),
+                pct(l.engine_server_p50_vs_at_bound_pct.as_ref()),
+                pct(l.engine_server_p99_vs_at_bound_pct.as_ref()),
+                pct(l.outside_server_p50_vs_at_bound_pct.as_ref()),
+                pct(l.outside_server_p99_vs_at_bound_pct.as_ref()),
+                l.refused,
+            )
+        });
+    format!(
+        "{name} {} % ({} req/s, {} connections): goodput {}, p50 {}, p99 {} (send lag p50 {}, \
+         p99 {}); {at_bound}against the {LIGHT_PCT} % step ({}): p50 {}, p99 {} ({} rounds \
+         within), connector p99 {}; against single-user (reference): p50 {}, p99 {} ({} rounds \
+         within), connector p99 {}; {} errors, {} shed, jwt span p50 {} must-miss / {} \
+         may-hit, tier 1 hits {} (ideal {}), token hits ideal {}, {:?}",
+        l.percent,
+        l.offered_rps,
+        l.connections,
+        show(l.goodput_rps, " req/s"),
+        show(l.p50_us, " us"),
+        show(l.p99_us, " us"),
+        show(l.send_lag_p50_us, " us"),
+        show(l.send_lag_p99_us, " us"),
+        l.light_from
+            .map_or_else(|| "none".into(), |from| format!("{from:?}")),
+        pct(l.p50_vs_light_pct.as_ref()),
+        pct(l.p99_vs_light_pct.as_ref()),
+        within(l.p99_vs_light_pct.as_ref()),
+        pct(l.connector_p99_vs_light_pct.as_ref()),
+        pct(l.p50_vs_single_pct.as_ref()),
+        pct(l.p99_vs_single_pct.as_ref()),
+        within(l.p99_vs_single_pct.as_ref()),
+        pct(l.connector_p99_vs_single_pct.as_ref()),
+        l.errors,
+        l.shed,
+        show(l.jwt_claims_must_miss_p50_us, " us"),
+        show(l.jwt_claims_may_hit_p50_us, " us"),
+        show(l.tier1_hit_pct, " %"),
+        show(l.ideal_tier1_hit_pct, " %"),
+        show(l.ideal_verified_token_hit_pct, " %"),
+        l.status
+    )
 }
 
 #[cfg(test)]
@@ -2831,6 +3161,7 @@ mod tests {
             role_check_failures: 0,
             steps,
             files: Vec::new(),
+            refused_apart: None,
         }
     }
 
@@ -3223,11 +3554,13 @@ mod tests {
 
     /// The engine's server-side total less the connector round trip, end to
     /// end less that total and the send lag are paired with the run at the
-    /// bound like the connector's p99, per round (#181), and judge nothing:
-    /// the levels' statuses and H6's verdict are those of the same runs
-    /// without them.
+    /// bound like the connector's p99, per round (#181). With the send lag
+    /// within 105 % of the run at the bound's, they judge nothing: the
+    /// levels' statuses and H6's status are those of the same runs without
+    /// them, and H6's text says the send-lag rule (#183) did not void the
+    /// step where it said the rule could not apply.
     #[test]
-    fn the_split_of_end_to_end_is_paired_with_the_run_at_the_bound_and_never_judged() {
+    fn the_split_of_end_to_end_is_paired_with_the_run_at_the_bound_and_judges_nothing_in_105() {
         for (at_100, over_100) in [
             ((40_000.0, 8_000.0), (41_000.0, 8_080.0)),
             ((40_000.0, 8_000.0), (48_000.0, 8_080.0)),
@@ -3245,7 +3578,7 @@ mod tests {
                 Split {
                     engine_server: (600.0, 4_000.0),
                     outside_server: (2_100.0, 36_000.0),
-                    send_lag: (30.0, 75.0),
+                    send_lag: (21.0, 52.0),
                 },
             );
             let ((plain_levels, plain_h6), (levels, h6)) =
@@ -3253,9 +3586,23 @@ mod tests {
             let statuses =
                 |l: &Levels| -> Vec<Status> { l.over_bound.iter().map(|l| l.status).collect() };
             assert_eq!(statuses(&levels), statuses(&plain_levels));
+            assert_eq!(h6.status, plain_h6.status);
             assert_eq!(
-                (h6.status, &h6.measured, &h6.spread),
-                (plain_h6.status, &plain_h6.measured, &plain_h6.spread)
+                h6.measured,
+                plain_h6.measured.replace(
+                    SEND_LAG_CANNOT_APPLY,
+                    "the load generator's send lag p99 at the last step 104 % of the run at the \
+                     bound's (3 of 3 rounds within; median 52 us against 50 us): within 105 %, \
+                     so the send-lag rule does not void the step"
+                )
+            );
+            assert_eq!(
+                h6.spread,
+                plain_h6.spread.replace(
+                    "; for reference",
+                    "; send lag p99 against the run at the bound: 104 % to 104 % over 3 rounds, \
+                     3 within; for reference"
+                )
             );
 
             let last = levels.over_bound.last().unwrap();
@@ -3274,7 +3621,7 @@ mod tests {
             );
             assert_eq!(
                 ratio(last.send_lag_p99_vs_at_bound_pct.as_ref()),
-                Some((vec![150.0; 3], 150.0))
+                Some((vec![104.0; 3], 104.0))
             );
             assert_eq!(
                 ratio(last.outside_server_p50_vs_at_bound_pct.as_ref()),
@@ -3282,7 +3629,11 @@ mod tests {
             );
             assert_eq!(
                 ratio(last.send_lag_p50_vs_at_bound_pct.as_ref()),
-                Some((vec![150.0; 3], 150.0))
+                Some((vec![105.0; 3], 105.0))
+            );
+            assert_eq!(
+                (last.send_lag_p50_us, last.send_lag_p99_us),
+                (Some(21.0), Some(52.0))
             );
             // Each round's figures, in the order of the runs, at and over.
             let rounds: Vec<(usize, Option<f64>, Option<f64>)> = last
@@ -3311,6 +3662,287 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    /// spec 02 H6's send-lag rule (#183): a step whose load generator's send
+    /// lag p99 rose past 105 % of the run at the bound's is not measured, in
+    /// each case the old rule would judge it (pass, fail, backend-bound), so
+    /// a step is backend-bound only when the connector's p99 rose and the
+    /// send lag did not. At exactly 105 % the step is judged as before.
+    #[test]
+    fn h6_is_not_measured_when_the_load_generator_fell_behind() {
+        let at = Split {
+            engine_server: (500.0, 1_000.0),
+            outside_server: (2_000.0, 30_000.0),
+            send_lag: (20.0, 50.0),
+        };
+        for (over_100, old) in [
+            ((41_000.0, 8_080.0), Status::Pass),
+            ((48_000.0, 8_080.0), Status::Fail),
+            ((48_000.0, 9_000.0), Status::BackendBound),
+        ] {
+            let lagged = |p99: f64| {
+                let mut runs = bound_rounds((40_000.0, 8_000.0), over_100);
+                let send_lag = (20.0, p99);
+                split_at_100(&mut runs, at, Split { send_lag, ..at });
+                bound_judged(&runs)
+            };
+            let (levels, h6) = lagged(75.0);
+            let last = levels.over_bound.last().unwrap();
+            assert!(send_lag_rose(last));
+            assert_eq!(last.status, Status::NotMeasured, "was {old:?}");
+            assert_eq!(h6.status, Status::NotMeasured, "{}", h6.measured);
+            assert!(
+                h6.measured.contains(
+                    "the load generator's send lag p99 at the last step 150 % of the run at the \
+                     bound's (0 of 3 rounds within; median 75 us against 50 us): past 105 %, so \
+                     the step is not measured (the load generator, not the node, fell behind)"
+                ),
+                "{}",
+                h6.measured
+            );
+            assert!(
+                h6.spread
+                    .contains("send lag p99 against the run at the bound: 150 %")
+            );
+
+            let (levels, h6) = lagged(52.5);
+            let last = levels.over_bound.last().unwrap();
+            assert_eq!(
+                last.send_lag_p99_vs_at_bound_pct.as_ref().map(|p| p.median),
+                Some(105.0)
+            );
+            assert!(!send_lag_rose(last));
+            assert_eq!((last.status, h6.status), (old, old), "{}", h6.measured);
+        }
+        // A report with no send lag (made before #181): the rule cannot apply.
+        let (levels, h6) = bound_judged(&bound_rounds((40_000.0, 8_000.0), (48_000.0, 9_000.0)));
+        assert!(!send_lag_rose(levels.over_bound.last().unwrap()));
+        assert_eq!(h6.status, Status::BackendBound);
+        assert!(
+            h6.measured.contains(SEND_LAG_CANNOT_APPLY),
+            "{}",
+            h6.measured
+        );
+    }
+
+    /// #181's report, judged again under the send-lag rule (#183): its send
+    /// lag rose to 917.8 % of the run at the bound's at 100 % (598.1 % at
+    /// 10 %), so both steps over the bound and H6 are not measured, where
+    /// they were a fail, backend-bound and backend-bound. Nothing else
+    /// changes.
+    #[test]
+    fn the_h6_report_of_181_is_judged_again_not_measured_by_the_send_lag_rule() {
+        let text =
+            include_str!("../../../docs/adr/0020/as-built/181-where-the-over-bound-p99-goes.json");
+        let file: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut report: FleetReport = serde_json::from_value(file["report"].clone()).unwrap();
+        let (old_levels, old_targets) = (report.levels.clone(), report.targets.clone());
+        judge_runs(&mut report);
+        let changes = verdict_changes(&old_levels, &old_targets, &report.levels, &report.targets);
+        let changed: Vec<&str> = changes
+            .iter()
+            .filter(|c| !c.ends_with("(same)"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            changed,
+            [
+                "over the bound 10 %: Fail -> NotMeasured (changed)",
+                "over the bound 100 %: BackendBound -> NotMeasured (changed)",
+                "H6: BackendBound -> NotMeasured (changed)",
+            ]
+        );
+        let last = report.levels.over_bound.last().unwrap();
+        assert_eq!(
+            last.send_lag_p99_vs_at_bound_pct.as_ref().map(|p| p.median),
+            Some(917.8)
+        );
+        assert_eq!(
+            last.p99_vs_at_bound_pct.as_ref().map(|p| p.median),
+            Some(705.6)
+        );
+        let h6 = report.targets.iter().find(|v| v.target == "H6").unwrap();
+        for text in [
+            "the load generator's send lag p99 at the last step 917.8 % of the run at the bound's \
+             (0 of 3 rounds within;",
+            "past 105 %, so the step is not measured (the load generator, not the node, fell \
+             behind)",
+        ] {
+            assert!(h6.measured.contains(text), "{text}: {}", h6.measured);
+        }
+        // Every level now gives its send lag, at the bound too.
+        assert!(
+            report
+                .levels
+                .at_bound
+                .iter()
+                .chain(&report.levels.over_bound)
+                .all(|l| l.send_lag_p99_us.is_some())
+        );
+    }
+
+    /// Every level gives the load generator's send lag beside its latency
+    /// (#183), in the report and in its line of the summary on stderr.
+    #[test]
+    fn every_level_gives_its_send_lag_in_the_report_and_the_summary() {
+        let mut step = at(10, 1_000.0, 2_000.0, 1_500.0);
+        (step.send_lag_p50_us, step.send_lag_p99_us) = (Some(950.0), Some(1_920.0));
+        let runs = rounds(&point(1.0, 1.0, 1.0), &[step]);
+        let refs: Vec<&RunRecord> = runs.iter().collect();
+        let l = levels(&refs, &runs).remove(0);
+        assert_eq!(
+            (l.send_lag_p50_us, l.send_lag_p99_us),
+            (Some(950.0), Some(1_920.0))
+        );
+        assert!(
+            level_line("one node", &l).starts_with(
+                "one node 10 % (100 req/s, 1000 connections): goodput 0 req/s, p50 1000 us, p99 \
+                 2000 us (send lag p50 950 us, p99 1920 us); against the 10 % step"
+            ),
+            "{}",
+            level_line("one node", &l)
+        );
+        let plain = levels(
+            &[&record(point(1.0, 1.0, 1.0), vec![at(10, 1.0, 1.0, 1.0)])],
+            &[],
+        );
+        assert!(level_line("one node", &plain[0]).contains("(send lag p50 n/a, p99 n/a)"));
+    }
+
+    /// H6's refused sessions are sent apart (#183): a one-node run over the
+    /// bound becomes the bound's sessions at their share of the rate (the run
+    /// at the bound's), and the rest from session 65,536 at the rest of the
+    /// rate, each at the same rate per session, on the second node's core,
+    /// from the address after the connected sessions' own.
+    #[test]
+    fn a_run_over_the_bound_sends_its_refused_sessions_apart_on_the_second_node_s_core() {
+        let apart = refused_apart(RunKind::OverBound, 1, 72_090, 1_011.0, "1", 3).unwrap();
+        assert_eq!(
+            apart,
+            RefusedApart {
+                cores: "1".into(),
+                first_session: CONNECTION_BOUND,
+                sessions: 6_554,
+                stated_rps: 91.9,
+                source_address: "127.0.0.4".parse().unwrap(),
+                connected_sessions: CONNECTION_BOUND,
+                connected_rps: 919.1,
+            }
+        );
+        let per_session = |rate: f64, sessions: u64| rate / sessions as f64;
+        let whole = per_session(1_011.0, 72_090);
+        for (rate, sessions) in [(919.1, 65_536), (91.9, 6_554)] {
+            assert!((per_session(rate, sessions) - whole).abs() / whole < 1e-3);
+        }
+        assert!(refused_apart(RunKind::AtBound, 1, CONNECTION_BOUND, 919.1, "1", 3).is_none());
+        assert!(refused_apart(RunKind::OverBound, 2, 72_090, 1_011.0, "1", 3).is_none());
+        assert!(refused_apart(RunKind::OverBound, 1, CONNECTION_BOUND, 1_011.0, "1", 3).is_none());
+
+        let passes = bound_passes(1, 1_011.0, 72_090, &[10, 100]);
+        let pass = &passes[1];
+        assert_eq!(pass.kind, RunKind::OverBound);
+        let args = refused_args(&apart, pass, 20, "http://localhost:3000", Path::new("sync"));
+        let text = args.join(" ");
+        for part in [
+            "--open-loop --url http://localhost:3000",
+            "--sessions 6554",
+            "--rate 91.9",
+            "--steps 10,100",
+            "--step-seconds 20",
+            "--http http1",
+            "--idle-seconds 0",
+            "--source-address 127.0.0.4",
+            "--skip-role-check",
+            "--first-session 65536",
+            "--follow sync",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("--stages-one-in"), "{text}");
+    }
+
+    /// The refused sessions' run is added into the run over the bound (#183):
+    /// H6 then reads the run as it read one child run with every session.
+    #[test]
+    fn the_refused_sessions_run_is_added_into_the_run_over_the_bound() {
+        let mut connected = record(
+            point(1.0, 1.0, 1.0),
+            vec![
+                at(10, 900.0, 2_000.0, 1_000.0),
+                at(100, 950.0, 5_300.0, 3_300.0),
+            ],
+        );
+        (connected.kind, connected.sessions, connected.stated_rps) =
+            (RunKind::OverBound, CONNECTION_BOUND, 919.1);
+        connected.connected = CONNECTION_BOUND;
+        connected.steps[0].offered_rps = 91.9;
+        connected.steps[1].offered_rps = 919.1;
+        connected.files = vec!["overbound-r1-loaded.json".into()];
+        let step = |percent: u32, offered: f64, refused: u64| {
+            serde_json::json!({
+                "percent": percent, "offered_rps": offered, "seconds": 20,
+                "scheduled": refused, "requests": 0, "errors": 0, "error_samples": [],
+                "shed": 0, "refused": refused, "goodput_rps": 0.0, "connections_open": 0,
+                "reconnects": refused,
+            })
+        };
+        let refused = |steps: serde_json::Value| -> crate::open_loop::OpenLoopReport {
+            serde_json::from_value(serde_json::json!({
+                "sessions": 6_554, "first_session": 65_536, "http": "http1",
+                "stated_rps": 91.9, "rate_per_session_at_100": 0.014, "roles": [],
+                "endpoints_pct": {}, "source_addresses": ["127.0.0.4"],
+                "source_addresses_needed": 1, "ports_per_address": 28_232,
+                "warmup": {"requests": 0, "errors": 0, "shed": 0, "error_samples": []},
+                "connect": {
+                    "connected": 0, "errors": 0, "shed": 0, "refused": 6_554,
+                    "error_samples": [], "elapsed_s": 1.2, "connections_open": 0
+                },
+                "steps": steps, "errors": 0
+            }))
+            .unwrap()
+        };
+        let apart = refused_apart(RunKind::OverBound, 1, 72_090, 1_011.0, "1", 3).unwrap();
+        let both = with_refused_apart(
+            connected.clone(),
+            apart.clone(),
+            &refused(serde_json::json!([
+                step(10, 9.2, 175),
+                step(100, 91.9, 1_862)
+            ])),
+            "overbound-r1-refused.json".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                both.sessions,
+                both.stated_rps,
+                both.connected,
+                both.connect_refused
+            ),
+            (72_090, 1_011.0, CONNECTION_BOUND, 6_554)
+        );
+        let counts: Vec<(f64, u64, u64)> = both
+            .steps
+            .iter()
+            .map(|p| (p.offered_rps, p.refused, p.reconnects))
+            .collect();
+        assert_eq!(counts, [(101.1, 175, 175), (1_011.0, 1_862, 1_862)]);
+        assert_eq!(
+            both.steps[1].p99_us,
+            Some(5_300.0),
+            "the connected sessions' p99"
+        );
+        assert_eq!(
+            both.files,
+            ["overbound-r1-loaded.json", "overbound-r1-refused.json"]
+        );
+        assert_eq!(both.refused_apart.as_ref(), Some(&apart));
+        let pass = level_at(100, 1_011.0, Status::Pass);
+        assert_eq!(h6_status(&[&both], Some(&pass)), Status::Pass);
+
+        let other_steps = refused(serde_json::json!([step(100, 91.9, 1_862)]));
+        assert!(with_refused_apart(connected, apart, &other_steps, String::new()).is_err());
     }
 
     /// Only H6's pair keeps each round's split (#181); the other runs' levels
@@ -3386,7 +4018,8 @@ mod tests {
 
     /// #176's report, made before the split of end to end (#181), judged
     /// again: every level and target keeps its verdict, and its levels have
-    /// no split.
+    /// no split. It has no send lag, so the send-lag rule (#183) cannot apply,
+    /// and H6's text says so where it said nothing of it.
     #[test]
     fn the_h6_report_of_176_is_judged_again_to_the_same_verdicts() {
         let text = include_str!(
@@ -3405,7 +4038,15 @@ mod tests {
         let h6 = report.targets.iter().find(|v| v.target == "H6").unwrap();
         assert_eq!(h6.status, Status::BackendBound);
         let old_h6 = old_targets.iter().find(|v| v.target == "H6").unwrap();
-        assert_eq!(h6.measured, old_h6.measured);
+        assert_eq!(
+            h6.measured,
+            old_h6.measured.replacen(
+                "of it; for reference",
+                &format!("of it; {SEND_LAG_CANNOT_APPLY}; for reference"),
+                1
+            )
+        );
+        assert_eq!(h6.spread, old_h6.spread);
         for l in report
             .levels
             .over_bound
@@ -3444,6 +4085,12 @@ mod tests {
             assert_eq!(h6.status, status, "{build}");
             assert!(
                 h6.measured.contains("no run at the bound in this report"),
+                "{}",
+                h6.measured
+            );
+            // No send lag either (#183): the rule cannot apply, and says so.
+            assert!(
+                h6.measured.ends_with(&format!("; {SEND_LAG_CANNOT_APPLY}")),
                 "{}",
                 h6.measured
             );
@@ -3854,7 +4501,7 @@ mod tests {
 
     #[test]
     fn the_planned_runs_fit_the_fresh_values() {
-        assert_eq!(planned_runs(5), 46);
+        assert_eq!(planned_runs(5), 47);
         assert!(planned_runs(5) <= crate::draw::MAX_RUNS);
         assert!(planned_runs(8) > crate::draw::MAX_RUNS);
     }
