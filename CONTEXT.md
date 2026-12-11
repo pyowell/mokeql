@@ -58,6 +58,10 @@ _Avoid_: tool handler, tool validator
 A top-level argument of `query_<model>` that filters one field by equality (`artist_id: 1`), generated for the fields of the model's unique identifiers and the source fields of its relationships; every other field is filtered through `where`.
 _Avoid_: shortcut filter
 
+**Dual-era**:
+`/mcp` serving MCP 2026-07-28 clients and 2025-11-25 (legacy-era) clients on one endpoint, both statelessly; a request's era comes from the request itself (an `Mcp-Method` of `initialize`, a 2025-11-25 `MCP-Protocol-Version`, or no 2026-07-28 headers, is legacy-era), never from `clientInfo`. The 2026-07-28 era is "modern" in code (`Era::Modern`).
+_Avoid_: compatibility mode
+
 **Context resource**:
 A `mokeql://` resource (schema, model card, glossary, AgentContext) an agent browses instead of loading it up front.
 

@@ -40,14 +40,22 @@
 //!    equal to `Mcp-Method` and `Mcp-Name` (`400`, `-32020`).
 //! 6. A notification (no id): `202`, no body.
 //! 7. Dispatch: the prebuilt bytes; a `cursor` is `-32602`; an unknown method,
-//!    `initialize`, `ping` and `subscriptions/listen` included, is `404` with
-//!    `-32601`. `resources/read` of a URI the role has no resource for is `-32602`.
+//!    `ping` and `subscriptions/listen` included, is `404` with `-32601`.
+//!    `resources/read` of a URI the role has no resource for is `-32602`.
 //!    `tools/call` of a listed tool is read in the one pass of step 5 (span
 //!    `decode`), its call taken from the decoded-call cache or decoded
 //!    (`decoded_calls.rs`), planned (`plan`), executed (`execute`) and written straight from the
 //!    connector's rows (`write`), `call.rs`; any refusal from its decode on is an
 //!    `isError` result at `200`. An unknown tool is `-32602`.
 //! 8. `200`, `application/json`, an exact `Content-Length`.
+//!
+//! Dual-era (#94, #106): a request whose `Mcp-Method` is `initialize`, whose
+//! `MCP-Protocol-Version` is 2025-11-25, or that has no `Mcp-Method` header and
+//! no 2026-07-28 `MCP-Protocol-Version`, is a 2025-11-25
+//! request, answered statelessly from the same catalog (`handle/legacy.rs`):
+//! no session id, the lists without `resultType`, `ttlMs` and `cacheScope`, and
+//! a tool result whose `structuredContent` is also one text block. A 2026-07-28
+//! request pays only that test.
 
 mod call;
 mod cards;

@@ -9,11 +9,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-/// The one protocol version served (ADR 0016: 2026-07-28 only; dual-era is #94 and #106).
+/// The protocol version of a 2026-07-28 request (the modern era, ADR 0016).
 pub(crate) const PROTOCOL_VERSION: &str = "2026-07-28";
 
-/// What `-32022` and `-32601` name as supported.
-pub(crate) const SUPPORTED_VERSIONS: &[&str] = &[PROTOCOL_VERSION];
+/// The one legacy-era version served (dual-era, #94 and #106): an `initialize`
+/// is answered with it, and a legacy request that sends `MCP-Protocol-Version`
+/// must name it.
+pub(crate) const LEGACY_PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// What `-32022`, `-32020` and `-32601` name as supported: both eras.
+pub(crate) const SUPPORTED_VERSIONS: &[&str] = &[PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION];
+
+/// The era a request is answered in, chosen from the request itself, never
+/// from `clientInfo` (dual-era, #106): `initialize`, or no 2026-07-28 headers,
+/// is legacy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Era {
+    /// 2026-07-28: results carry `resultType`, and a tool's result is
+    /// `structuredContent` only.
+    Modern,
+    /// 2025-11-25 and older: no `resultType`, `ttlMs` or `cacheScope`, and a
+    /// tool's `structuredContent` is also sent as one text block.
+    Legacy,
+}
 
 pub(crate) const PARSE_ERROR: i32 = -32700;
 pub(crate) const INVALID_REQUEST: i32 = -32600;

@@ -21,6 +21,13 @@ use open_dds::permissions::Role;
 use serde_json::{Value, json};
 
 const VERSION: &str = "2026-07-28";
+/// The legacy-era version a dual-era `/mcp` also serves (#106).
+const LEGACY_VERSION: &str = "2025-11-25";
+
+/// What the errors that name the supported versions list: both eras (#106).
+fn supported() -> Value {
+    json!([VERSION, LEGACY_VERSION])
+}
 
 struct Fixture {
     metadata: metadata_resolve::Metadata,
@@ -353,26 +360,7 @@ async fn a_missing_method_header_is_a_header_mismatch() {
     reply.assert_error(StatusCode::BAD_REQUEST, -32020);
     assert_eq!(
         reply.json()["error"]["data"],
-        json!({ "supported": [VERSION] })
-    );
-}
-
-#[tokio::test]
-async fn a_legacy_initialize_is_told_the_supported_versions() {
-    // What a 2025-11-25 client sends: no MCP headers, no per-request `_meta`.
-    let body = json!({
-        "jsonrpc": "2.0", "id": 0, "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-11-25",
-            "capabilities": {},
-            "clientInfo": { "name": "legacy", "version": "1" }
-        }
-    });
-    let reply = post(&[], body.to_string()).await;
-    reply.assert_error(StatusCode::BAD_REQUEST, -32020);
-    assert_eq!(
-        reply.json()["error"]["data"],
-        json!({ "supported": [VERSION] })
+        json!({ "supported": supported() })
     );
 }
 
@@ -429,10 +417,10 @@ async fn mcp_name_must_match_the_tool_or_resource() {
 #[tokio::test]
 async fn an_unsupported_version_names_the_supported_ones() {
     let mut body = request("server/discover");
-    body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
+    body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-06-18");
     let reply = post(
         &[
-            ("mcp-protocol-version", "2025-11-25".to_owned()),
+            ("mcp-protocol-version", "2025-06-18".to_owned()),
             ("mcp-method", "server/discover".to_owned()),
         ],
         body.to_string(),
@@ -441,7 +429,7 @@ async fn an_unsupported_version_names_the_supported_ones() {
     reply.assert_error(StatusCode::BAD_REQUEST, -32022);
     assert_eq!(
         reply.json()["error"]["data"],
-        json!({ "supported": [VERSION], "requested": "2025-11-25" })
+        json!({ "supported": supported(), "requested": "2025-06-18" })
     );
 }
 
@@ -820,8 +808,8 @@ async fn a_tool_call_is_checked_like_any_request() {
 
 #[tokio::test]
 async fn an_unknown_method_is_not_found_with_the_supported_versions() {
+    // `initialize` is not here: it is always legacy-era, and answered (#106).
     for method in [
-        "initialize",
         "ping",
         "subscriptions/listen",
         "prompts/list",
@@ -836,7 +824,7 @@ async fn an_unknown_method_is_not_found_with_the_supported_versions() {
         );
         assert_eq!(
             reply.json()["error"]["data"],
-            json!({ "supported": [VERSION] }),
+            json!({ "supported": supported() }),
             "{method}"
         );
     }
@@ -918,5 +906,368 @@ async fn origin_is_checked() {
         collect(response)
             .await
             .assert_error(StatusCode::FORBIDDEN, -32600);
+    }
+}
+
+// Dual-era (#106): 2026-07-28 replies are byte for byte as they were, and a
+// 2025-11-25 client is answered statelessly from the same catalog.
+
+/// The bytes of a reply's result: after `"result":`, without the reply's `}`.
+fn result_text(reply: &Reply) -> &str {
+    const KEY: &str = r#","result":"#;
+    let text = std::str::from_utf8(&reply.body).expect("a UTF-8 body");
+    let start = text.find(KEY).expect("a result") + KEY.len();
+    &text[start..text.len() - 1]
+}
+
+/// What a 2026-07-28 result has after its own members, as it always had.
+fn modern_suffix(ttl_ms: u64) -> String {
+    format!(
+        r#","ttlMs":{ttl_ms},"cacheScope":"private","_meta":{{"io.modelcontextprotocol/serverInfo":{{"name":"MokeQL","version":"{}"}}}}}}"#,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// The headers a 2025-11-25 client sends after `initialize`: the version only.
+fn legacy_headers() -> Vec<(&'static str, String)> {
+    vec![("mcp-protocol-version", LEGACY_VERSION.to_owned())]
+}
+
+/// A 2025-11-25 request for `method` with id 1: no `_meta`.
+fn legacy_request(method: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": {} })
+}
+
+/// A 2025-11-25 client's `initialize`.
+fn initialize() -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {
+            "protocolVersion": LEGACY_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "legacy", "version": "1" }
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_modern_request_is_answered_byte_for_byte_as_before() {
+    // server/discover, every byte: it still names 2026-07-28 only.
+    let capabilities = serde_json::to_string(
+        &json!({ "tools": { "listChanged": false }, "resources": { "listChanged": false } }),
+    )
+    .expect("a JSON value");
+    let reply = post_json("server/discover", &request("server/discover")).await;
+    assert_eq!(
+        std::str::from_utf8(&reply.body).expect("UTF-8"),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{capabilities}{}}}"#,
+            modern_suffix(60_000)
+        )
+    );
+    assert!(reply.headers.contains_key("etag"));
+
+    // The lists: `resultType`, the members a legacy list holds, then `ttlMs`,
+    // `cacheScope` and `_meta`, as before; the members are the catalog
+    // snapshots' (`tool_catalog.rs`, `context_resources.rs`).
+    for (method, items) in [
+        ("tools/list", "tools"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ] {
+        let modern = post_json(method, &request(method)).await;
+        let legacy = post(&legacy_headers(), legacy_request(method).to_string()).await;
+        let members = result_text(&legacy)
+            .strip_prefix('{')
+            .and_then(|members| members.strip_suffix('}'))
+            .expect("an object");
+        assert!(members.starts_with(&format!(r#""{items}":["#)), "{members}");
+        assert_eq!(
+            result_text(&modern),
+            format!(
+                r#"{{"resultType":"complete",{members}{}"#,
+                modern_suffix(60_000)
+            ),
+            "{method}"
+        );
+    }
+
+    // A refused tool call: one text block, `resultType` first.
+    let reply = call_tool("admin", "query_album", Some(json!({ "bogus": 1 }))).await;
+    let text = reply.assert_tool_error(&json!(7));
+    assert_eq!(
+        std::str::from_utf8(&reply.body).expect("UTF-8"),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":7,"result":{{"resultType":"complete","content":[{{"type":"text","text":{}}}],"isError":true}}}}"#,
+            serde_json::to_string(&text).expect("a string")
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_initialize_is_answered_statelessly() {
+    let expected = json!({
+        "protocolVersion": LEGACY_VERSION,
+        "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false } },
+        "serverInfo": { "name": "MokeQL", "version": env!("CARGO_PKG_VERSION") },
+    });
+    // No MCP header at all, as a 2025-11-25 client's first request has; a
+    // version header, which `initialize` does not check; and `Mcp-Method:
+    // initialize` with 2026-07-28's headers, which is legacy-era too.
+    for request_headers in [
+        vec![],
+        vec![("mcp-protocol-version", "2025-06-18".to_owned())],
+        headers("initialize"),
+    ] {
+        let reply = post(&request_headers, initialize().to_string()).await;
+        assert_eq!(reply.status, StatusCode::OK, "{request_headers:?}");
+        reply.assert_json_headers();
+        assert!(!reply.headers.contains_key("mcp-session-id"), "stateless");
+        assert!(!reply.headers.contains_key("etag"));
+        let body = reply.json();
+        assert_eq!(body["id"], 0);
+        assert_eq!(body["result"], expected, "{request_headers:?}");
+    }
+
+    // An older client gets 2025-11-25, the one legacy version served.
+    let mut older = initialize();
+    older["params"]["protocolVersion"] = json!("2025-06-18");
+    let reply = post(&[], older.to_string()).await;
+    assert_eq!(reply.json()["result"]["protocolVersion"], LEGACY_VERSION);
+
+    // A role the metadata does not know: only `tools: {}`, as in discover.
+    let reply = send(&fixture().catalog, "nobody", &[], initialize().to_string()).await;
+    assert_eq!(
+        reply.json()["result"]["capabilities"],
+        json!({ "tools": {} })
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_notification_is_accepted_with_no_body() {
+    let body = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    for request_headers in [vec![], legacy_headers()] {
+        let reply = post(&request_headers, body.to_string()).await;
+        assert_eq!(reply.status, StatusCode::ACCEPTED, "{request_headers:?}");
+        assert!(reply.body.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn legacy_results_have_none_of_the_2026_members() {
+    for (method, items) in [
+        ("tools/list", "tools"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ] {
+        for request_headers in [vec![], legacy_headers()] {
+            let reply = post(&request_headers, legacy_request(method).to_string()).await;
+            assert_eq!(reply.status, StatusCode::OK, "{method}");
+            reply.assert_json_headers();
+            assert!(!reply.headers.contains_key("mcp-session-id"));
+            let result = &reply.json()["result"];
+            let members: Vec<&str> = result
+                .as_object()
+                .expect("an object")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(members, [items], "{method}: {result}");
+            assert!(!result[items].as_array().expect("a list").is_empty());
+        }
+    }
+    // They list what the 2026-07-28 lists list, for every role.
+    for role in ["admin", "user_1", "user_2", "nobody"] {
+        let modern = send(
+            &fixture().catalog,
+            role,
+            &headers("tools/list"),
+            request("tools/list").to_string(),
+        )
+        .await;
+        let legacy = send(
+            &fixture().catalog,
+            role,
+            &legacy_headers(),
+            legacy_request("tools/list").to_string(),
+        )
+        .await;
+        assert_eq!(
+            modern.json()["result"]["tools"],
+            legacy.json()["result"]["tools"],
+            "{role}"
+        );
+    }
+
+    // resources/read: the contents alone.
+    let read = json!({
+        "jsonrpc": "2.0", "id": 2, "method": "resources/read",
+        "params": { "uri": "mokeql://schema" }
+    });
+    let reply = post(&legacy_headers(), read.to_string()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let result = &reply.json()["result"];
+    let members: Vec<&str> = result
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(members, ["contents"], "{result}");
+    assert_eq!(result["contents"][0]["uri"], "mokeql://schema");
+
+    // ping: an empty result.
+    let reply = post(&legacy_headers(), legacy_request("ping").to_string()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.json()["result"], json!({}));
+}
+
+#[tokio::test]
+async fn a_legacy_request_is_checked_like_any_request() {
+    // A version header other than 2025-11-25 (and not 2026-07-28's pair):
+    // -32022, naming both eras' versions.
+    let reply = post(
+        &[("mcp-protocol-version", "2025-06-18".to_owned())],
+        legacy_request("tools/list").to_string(),
+    )
+    .await;
+    reply.assert_error(StatusCode::BAD_REQUEST, -32022);
+    assert_eq!(
+        reply.json()["error"]["data"],
+        json!({ "supported": supported(), "requested": "2025-06-18" })
+    );
+    // 2026-07-28's version header without `Mcp-Method` is a 2026-07-28
+    // request missing a header, not a legacy one.
+    let reply = post(
+        &[("mcp-protocol-version", VERSION.to_owned())],
+        legacy_request("tools/list").to_string(),
+    )
+    .await;
+    reply.assert_error(StatusCode::BAD_REQUEST, -32020);
+    // 2025-11-25's version header is legacy even beside an `Mcp-Method`.
+    let mut with_method = legacy_headers();
+    with_method.push(("mcp-method", "tools/list".to_owned()));
+    let reply = post(&with_method, legacy_request("tools/list").to_string()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.json()["result"].get("resultType").is_none());
+    assert!(reply.json()["result"]["tools"].is_array());
+
+    // The envelope's errors are 2026-07-28's.
+    post(&[], "{".to_owned())
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, -32700);
+    post(
+        &[],
+        r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#.to_owned(),
+    )
+    .await
+    .assert_error(StatusCode::BAD_REQUEST, -32600);
+    post(&[], json!({ "id": 1, "method": "ping" }).to_string())
+        .await
+        .assert_error(StatusCode::BAD_REQUEST, -32600);
+    let not_object = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": [1] });
+    assert_eq!(
+        post(&[], not_object.to_string())
+            .await
+            .assert_error(StatusCode::BAD_REQUEST, -32602),
+        1
+    );
+
+    // From dispatch on, `200`: under 2025-11-25 a `404` tells a client its
+    // session expired.
+    for method in [
+        "server/discover",
+        "prompts/list",
+        "logging/setLevel",
+        "no/such/method",
+    ] {
+        let reply = post(&legacy_headers(), legacy_request(method).to_string()).await;
+        assert_eq!(reply.assert_error(StatusCode::OK, -32601), 1, "{method}");
+        assert_eq!(
+            reply.json()["error"]["data"],
+            json!({ "supported": supported() }),
+            "{method}"
+        );
+    }
+    let mut cursor = legacy_request("tools/list");
+    cursor["params"]["cursor"] = json!("x");
+    assert_eq!(
+        post(&legacy_headers(), cursor.to_string())
+            .await
+            .assert_error(StatusCode::OK, -32602),
+        1
+    );
+    let mut read = legacy_request("resources/read");
+    read["params"]["uri"] = json!("mokeql://model/NoSuchModel");
+    assert_eq!(
+        post(&legacy_headers(), read.to_string())
+            .await
+            .assert_error(StatusCode::OK, -32602),
+        1
+    );
+}
+
+/// A 2025-11-25 `tools/call` of `tool`: no `Mcp-Name`, no `_meta`.
+async fn legacy_call(tool: &str, arguments: Option<Value>) -> Reply {
+    let mut params = json!({ "name": tool });
+    if let Some(arguments) = arguments {
+        params["arguments"] = arguments;
+    }
+    let call = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params });
+    post(&legacy_headers(), call.to_string()).await
+}
+
+impl Reply {
+    /// Asserts a 2025-11-25 `CallToolResult` with `isError: true` and one text
+    /// block under `200`, every byte of it, and returns the text.
+    fn assert_legacy_tool_error(&self) -> String {
+        let body = self.json();
+        assert_eq!(self.status, StatusCode::OK, "{body}");
+        self.assert_json_headers();
+        let text = body["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a text block: {body}"))
+            .to_owned();
+        assert_eq!(
+            std::str::from_utf8(&self.body).expect("UTF-8"),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":7,"result":{{"content":[{{"type":"text","text":{}}}],"isError":true}}}}"#,
+                serde_json::to_string(&text).expect("a string")
+            )
+        );
+        text
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_call_is_decoded_from_params_and_refused_as_2025_11_25_does() {
+    // Arguments the tool refuses.
+    let text = legacy_call("query_album", Some(json!({ "bogus": 1 })))
+        .await
+        .assert_legacy_tool_error();
+    assert!(text.contains("unknown argument `bogus`"), "{text}");
+    // Arguments it takes, which the planner then refuses (no permission:
+    // these sessions carry no variables), as for a 2026-07-28 call.
+    let text = legacy_call(
+        "query_album",
+        Some(json!({ "fields": ["AlbumId", "Title"], "limit": 5 })),
+    )
+    .await
+    .assert_legacy_tool_error();
+    assert!(text.contains("no permission"), "{text}");
+    // Missing arguments are an empty object.
+    let text = legacy_call("get_album_by_album_id", None)
+        .await
+        .assert_legacy_tool_error();
+    assert!(text.contains("`album_id` is required"), "{text}");
+    // An unknown tool, or none named, is -32602 at 200.
+    for tool in ["no_such_tool", ""] {
+        assert_eq!(
+            legacy_call(tool, Some(json!({})))
+                .await
+                .assert_error(StatusCode::OK, -32602),
+            7,
+            "{tool}"
+        );
     }
 }

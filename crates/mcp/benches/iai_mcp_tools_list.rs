@@ -8,6 +8,11 @@
 //! tools; the prebuilt body is sent as its own chunk, never copied, so the count
 //! is the MCP layer's fixed cost whatever the list's size.
 //!
+//! `legacy_tools_list` is the same list for a 2025-11-25 client (dual-era, #106):
+//! the era test, the generic envelope without `_meta`, and the 2026-07-28 body's
+//! members sent as a slice. `tools_list` is the gate's check that the
+//! 2026-07-28 path pays nothing for the legacy one.
+//!
 //! `cargo xtask bench-gate` runs every `iai_*` bench target of the workspace on a
 //! pull request's head and on its merge base, and fails on an instruction-count
 //! regression over 3%. Needs Linux, valgrind and `iai-callgrind-runner`
@@ -40,8 +45,26 @@ struct Input {
     body: Bytes,
 }
 
-/// Setup: the catalog and one `tools/list` request, as rmcp sends it.
+/// Setup: the catalog and one 2026-07-28 `tools/list` request, as rmcp sends it.
 fn setup() -> Input {
+    setup_with(
+        "2026-07-28",
+        Some("tools/list"),
+        br#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"rmcp","version":"3.12.1"}}}}"#,
+    )
+}
+
+/// Setup: the same `tools/list` from a 2025-11-25 client, as rmcp sends it
+/// after `initialize` (dual-era, #106): `MCP-Protocol-Version` only, no `_meta`.
+fn setup_legacy() -> Input {
+    setup_with(
+        "2025-11-25",
+        None,
+        br#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    )
+}
+
+fn setup_with(version: &'static str, method: Option<&'static str>, body: &'static [u8]) -> Input {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../jsonapi/tests/static/metadata.json");
     let text = std::fs::read_to_string(path).expect("read the fixture metadata");
     let metadata = open_dds::Metadata::from_json_str(&text).expect("the metadata parses");
@@ -55,14 +78,14 @@ fn setup() -> Input {
     for (name, value) in [
         ("accept", "application/json, text/event-stream"),
         ("content-type", "application/json"),
-        ("mcp-protocol-version", "2026-07-28"),
-        ("mcp-method", "tools/list"),
+        ("mcp-protocol-version", version),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
-    let body = Bytes::from_static(
-        br#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"rmcp","version":"3.12.1"}}}}"#,
-    );
+    if let Some(method) = method {
+        headers.insert("mcp-method", HeaderValue::from_static(method));
+    }
+    let body = Bytes::from_static(body);
     Input {
         metadata,
         http_context: engine_types::HttpContext {
@@ -93,6 +116,7 @@ fn ready<F: Future>(future: F) -> F::Output {
 
 #[library_benchmark]
 #[bench::tools_list(setup())]
+#[bench::legacy_tools_list(setup_legacy())]
 fn tools_list(input: Input) -> (Input, Response) {
     let engine = EngineContext {
         metadata: &input.metadata,

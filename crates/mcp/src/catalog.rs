@@ -16,7 +16,7 @@ use crate::cards::{self, CardCache, ResourceMap, RoleResources};
 use crate::compact;
 use crate::decode::{Decoded, DecodedCall, ToolError};
 use crate::decoded_calls::{CallCache, DecodedCalls};
-use crate::jsonrpc::PROTOCOL_VERSION;
+use crate::jsonrpc::{LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION};
 use crate::settings::{McpSettings, ToolMode};
 use crate::tools::{self, CompiledTool, Ctx, ModelCache, RoleTools};
 use crate::visibility::{role_view, selectable_models};
@@ -277,6 +277,10 @@ pub(crate) struct RoleCatalog {
     pub tools: IndexMap<Box<str>, CompiledTool>,
     /// The catalog's decoded-call cache, as this role keys it.
     pub calls: DecodedCalls,
+    /// The `initialize` result of a legacy-era request (dual-era, #106):
+    /// 2025-11-25, the role's capabilities and `serverInfo`. A legacy list is
+    /// the modern one's members ([`Prebuilt::legacy_members`]).
+    pub legacy_initialize: Bytes,
 }
 
 impl RoleCatalog {
@@ -297,6 +301,11 @@ impl RoleCatalog {
             ("supportedVersions", to_vec(&json!([PROTOCOL_VERSION]))),
             ("capabilities", to_vec(&capabilities)),
         ];
+        let legacy_initialize = legacy_result(&[
+            ("protocolVersion", to_vec(&json!(LEGACY_PROTOCOL_VERSION))),
+            ("capabilities", to_vec(&capabilities)),
+            ("serverInfo", to_vec(&server_info())),
+        ]);
         let (tools, tools_array) = match tools {
             Some(RoleTools { tools, list }) => (tools, list),
             None => (IndexMap::new(), b"[]".to_vec()),
@@ -321,6 +330,7 @@ impl RoleCatalog {
             resources,
             tools,
             calls,
+            legacy_initialize,
         }
     }
 }
@@ -329,6 +339,35 @@ fn to_vec(value: &serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(value).expect("a JSON value serializes")
 }
 
+/// The server's identity: `{"name": "MokeQL", "version": …}`.
+fn server_info() -> serde_json::Value {
+    json!({
+        "name": mokeql_brand::PRODUCT_NAME,
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+/// A 2025-11-25 result: `members` (each a key and its value's JSON) alone, with
+/// none of 2026-07-28's `resultType`, `ttlMs`, `cacheScope` and `_meta`.
+fn legacy_result(members: &[(&str, Vec<u8>)]) -> Bytes {
+    let size: usize = members.iter().map(|(_, value)| value.len() + 32).sum();
+    let mut body = Vec::with_capacity(size + 2);
+    body.push(b'{');
+    for (i, (key, value)) in members.iter().enumerate() {
+        if i > 0 {
+            body.push(b',');
+        }
+        serde_json::to_writer(&mut body, key).expect("writing to a Vec");
+        body.push(b':');
+        body.extend_from_slice(value);
+    }
+    body.push(b'}');
+    Bytes::from(body)
+}
+
+/// What opens every 2026-07-28 result body, before its own members.
+const RESULT_TYPE: &[u8] = br#"{"resultType":"complete""#;
+
 /// A complete `result` object, as bytes, and the `ETag` of those bytes.
 #[derive(Debug, Clone)]
 pub(crate) struct Prebuilt {
@@ -336,6 +375,9 @@ pub(crate) struct Prebuilt {
     pub body: Bytes,
     /// A SHA-256 of `body`: it changes only when what the role sees changes.
     pub etag: HeaderValue,
+    /// Where in `body` the method's own members are: between `resultType`
+    /// and `ttlMs`, without the commas around them.
+    members: std::ops::Range<usize>,
 }
 
 impl Prebuilt {
@@ -347,13 +389,14 @@ impl Prebuilt {
     pub(crate) fn result(members: &[(&str, Vec<u8>)], settings: &McpSettings) -> Self {
         let size: usize = members.iter().map(|(_, value)| value.len() + 32).sum();
         let mut body = Vec::with_capacity(size + 192);
-        body.extend_from_slice(br#"{"resultType":"complete""#);
+        body.extend_from_slice(RESULT_TYPE);
         for (key, value) in members {
             body.push(b',');
             serde_json::to_writer(&mut body, key).expect("writing to a Vec");
             body.push(b':');
             body.extend_from_slice(value);
         }
+        let member_range = (RESULT_TYPE.len() + 1).min(body.len())..body.len();
         write!(
             body,
             r#","ttlMs":{},"cacheScope":"private","_meta":"#,
@@ -362,19 +405,14 @@ impl Prebuilt {
         .expect("writing to a Vec");
         serde_json::to_writer(
             &mut body,
-            &json!({
-                "io.modelcontextprotocol/serverInfo": {
-                    "name": mokeql_brand::PRODUCT_NAME,
-                    "version": env!("CARGO_PKG_VERSION"),
-                }
-            }),
+            &json!({ "io.modelcontextprotocol/serverInfo": server_info() }),
         )
         .expect("writing to a Vec");
         body.push(b'}');
-        Self::new(Bytes::from(body))
+        Self::new(Bytes::from(body), member_range)
     }
 
-    fn new(body: Bytes) -> Self {
+    fn new(body: Bytes, members: std::ops::Range<usize>) -> Self {
         let digest = Sha256::digest(&body);
         let mut etag = String::with_capacity(2 + 2 * digest.len());
         etag.push('"');
@@ -384,7 +422,19 @@ impl Prebuilt {
         }
         etag.push('"');
         let etag = HeaderValue::try_from(etag).expect("a quoted hex string is a header value");
-        Self { body, etag }
+        Self {
+            body,
+            etag,
+            members,
+        }
+    }
+
+    /// The result's own members, as a 2025-11-25 result holds them inside its
+    /// braces: `body` without `resultType`, `ttlMs`, `cacheScope` and `_meta`.
+    /// A slice of `body`, never a copy, so a legacy list costs no memory and
+    /// no build time (dual-era, #106).
+    pub(crate) fn legacy_members(&self) -> Bytes {
+        self.body.slice(self.members.clone())
     }
 }
 
