@@ -1,0 +1,1977 @@
+{
+  "ticket": 181,
+  "command": "cargo xtask load-test -- --over-bound-at 1011 --rounds 3 (latency-harness fleet --workload crates/latency-harness/workloads/fleet.json --bin-dir target/release --over-bound-at 1011 --rounds 3)",
+  "note": "main (4b931a5c) engine, this branch's harness (uncommitted harness change, hence engine_dirty), built and measured on one boat large sandbox; per round one run at exactly the bound and one over it, in the order at, over, over, at, at, over; each step's levels and runs carry the engine's server-side total less the connector round trip, end to end less the root span, and the load generator's send lag (#181)",
+  "report": {
+    "harness": "latency-harness 3.0.0",
+    "workload": {
+      "name": "fleet",
+      "file": "crates/latency-harness/workloads/fleet.json",
+      "endpoint": "/graphql",
+      "requests": [
+        {
+          "name": "album_by_id",
+          "query": "query AlbumById($albumId: Int!) { AlbumByID(AlbumId: $albumId) { AlbumId Title } }",
+          "variables": null,
+          "operation_name": "AlbumById",
+          "headers": {},
+          "draw": {
+            "albumId": {
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "tracks_50",
+          "query": "query Tracks50($offset: Int!) { Track(limit: 50, offset: $offset, order_by: {TrackId_opendd: Asc}) { TrackId_opendd Name AlbumId GenreId } }",
+          "variables": null,
+          "operation_name": "Tracks50",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                50,
+                100
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "albums_artist_50",
+          "query": "query AlbumsArtist50($offset: Int!) { Album(limit: 50, offset: $offset, order_by: {AlbumId: Asc}) { AlbumId Title Artist { ArtistId Name } } }",
+          "variables": null,
+          "operation_name": "AlbumsArtist50",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                50,
+                100
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "artists_albums_tracks",
+          "query": "query ArtistsAlbumsTracks($offset: Int!) { Artist(limit: 10, offset: $offset, order_by: {ArtistId: Asc}) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }",
+          "variables": null,
+          "operation_name": "ArtistsAlbumsTracks",
+          "headers": {},
+          "draw": {
+            "offset": {
+              "values": [
+                0,
+                10,
+                20
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        },
+        {
+          "name": "tracks_by_album",
+          "query": "query TracksByAlbum($albumId: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}}) { TrackId_opendd Name Genre { Name } } }",
+          "variables": null,
+          "operation_name": "TracksByAlbum",
+          "headers": {},
+          "draw": {
+            "albumId": {
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                9,
+                10
+              ],
+              "fresh": {
+                "one_in": 10,
+                "from": 100000
+              }
+            }
+          }
+        }
+      ],
+      "warmup": {
+        "seconds": 5
+      },
+      "measure": {
+        "seconds": 20
+      },
+      "seed": 134,
+      "users": [
+        {
+          "name": "single-user",
+          "role": "artist",
+          "session_variables": {
+            "x-mokeql-artist-id": 1
+          }
+        }
+      ]
+    },
+    "stamp": {
+      "engine_commit": "4b931a5c59ab6102c45e00ab1ec5bba653600393",
+      "engine_dirty": true,
+      "upstream_commit": "4e6f996bbe45c0f7e7497c7b13bbe022c456f1d5",
+      "upstream_origin_rev_id": "cc07047a7edb961dd9d9f2804a91cb4ba9e7b770"
+    },
+    "machine": {
+      "sandbox_type": "large",
+      "cpus": 8,
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "memory_total_bytes": 16768798720,
+    "started_at": "2026-12-10T23:37:50Z",
+    "finished_at": "2026-12-10T23:53:19Z",
+    "elapsed_s": 929.2,
+    "layout": {
+      "nodes": [
+        "0",
+        "1"
+      ],
+      "backend": "2-5",
+      "harness": "6-7"
+    },
+    "connector": "ndc-postgres (docker-compose.yaml service postgres_connector_ndc_v01), its pool at the configuration's default of 50 connections",
+    "database": "Postgres 16 with PostGIS (service postgres), max_connections 1000, fsync off",
+    "settings": {
+      "rounds": 3,
+      "sessions": 50000,
+      "steps": [
+        10,
+        20,
+        30,
+        40,
+        50,
+        60,
+        70,
+        80,
+        90,
+        100
+      ],
+      "step_seconds": 20,
+      "single_sessions": 200,
+      "single_rate": 40.0,
+      "single_seconds": 45,
+      "h6_sessions": 72090,
+      "stages_one_in": 20,
+      "single_stages_one_in": 5,
+      "connection_bound": 65536,
+      "flat_pct": 105.0,
+      "light_pct": 10,
+      "over_bound_at": 1011.0,
+      "h6_at_bound": true
+    },
+    "calibration": null,
+    "runs": [
+      {
+        "kind": "at_bound",
+        "round": 1,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 65536,
+        "stated_rps": 919.1,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 0,
+        "connect_s": 75.2,
+        "memory": {
+          "pid": 20701,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.102,
+            "rss_bytes": 70094848,
+            "tcp": {
+              "inuse": 19,
+              "orphan": 0,
+              "tw": 21,
+              "alloc": 46,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 86.324,
+            "rss_bytes": 263806976,
+            "tcp": {
+              "inuse": 65618,
+              "orphan": 0,
+              "tw": 2,
+              "alloc": 131465,
+              "mem_bytes": 2818048
+            }
+          },
+          "per_session_bytes": 2955.8,
+          "budget_bytes": 16384,
+          "within_budget": true,
+          "idle_after_steps": {
+            "at_s": 132.104,
+            "rss_bytes": 288604160,
+            "tcp": {
+              "inuse": 65621,
+              "orphan": 0,
+              "tw": 4,
+              "alloc": 131468,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 3334.2,
+          "growth_pct": 12.8,
+          "growth_bytes": 378.4
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 91.9,
+            "goodput_rps": 88.3,
+            "requests": 1765,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 65536,
+            "p50_us": 3879.8,
+            "p99_us": 6855.6,
+            "settled_p99_us": 6366.7,
+            "rss_bytes": 261799936,
+            "connector_p50_us": 1887.1,
+            "connector_p99_us": 4177.0,
+            "engine_overhead_p99_us": 3318.6,
+            "server_total_p50_us": 2441.4,
+            "server_total_p99_us": 5381.5,
+            "engine_server_p50_us": 584.4,
+            "engine_server_p99_us": 1204.5,
+            "outside_server_p50_us": 1556.5,
+            "outside_server_p99_us": 2516.5,
+            "send_lag_p50_us": 1055.9,
+            "send_lag_p99_us": 1958.4,
+            "auth_p50_us": 84.9,
+            "auth_p99_us": 215.6,
+            "jwt_claims_p50_us": 64.1,
+            "jwt_claims_p99_us": 170.1,
+            "jwt_claims_must_miss_p50_us": 65.8,
+            "jwt_claims_may_hit_p50_us": 18.1,
+            "tier1_hit_pct": 92.6,
+            "ideal_tier1_hit_pct": 91.0,
+            "ideal_verified_token_hit_pct": 8.8,
+            "traces": 94,
+            "token_cache": {
+              "hits": 148,
+              "misses": 1624,
+              "hit_pct": 8.4,
+              "inserts": 1624,
+              "evicted_size": 0,
+              "evicted_expiry": 12143,
+              "evicted_key_change": 0,
+              "entries": 2944,
+              "weighed_bytes": 4299328,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 919.1,
+            "goodput_rps": 921.8,
+            "requests": 18436,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 65536,
+            "p50_us": 2660.4,
+            "p99_us": 5307.1,
+            "settled_p99_us": 5326.7,
+            "rss_bytes": 294883328,
+            "connector_p50_us": 1158.7,
+            "connector_p99_us": 3312.9,
+            "engine_overhead_p99_us": 3057.9,
+            "server_total_p50_us": 1412.5,
+            "server_total_p99_us": 3847.6,
+            "engine_server_p50_us": 243.5,
+            "engine_server_p99_us": 656.2,
+            "outside_server_p50_us": 1238.2,
+            "outside_server_p99_us": 2684.0,
+            "send_lag_p50_us": 948.3,
+            "send_lag_p99_us": 1924.7,
+            "auth_p50_us": 31.2,
+            "auth_p99_us": 113.0,
+            "jwt_claims_p50_us": 21.0,
+            "jwt_claims_p99_us": 91.1,
+            "jwt_claims_must_miss_p50_us": 22.6,
+            "jwt_claims_may_hit_p50_us": 7.1,
+            "tier1_hit_pct": 93.2,
+            "ideal_tier1_hit_pct": 89.9,
+            "ideal_verified_token_hit_pct": 14.5,
+            "traces": 917,
+            "token_cache": {
+              "hits": 2664,
+              "misses": 15765,
+              "hit_pct": 14.5,
+              "inserts": 15765,
+              "evicted_size": 0,
+              "evicted_expiry": 2022,
+              "evicted_key_change": 0,
+              "entries": 16672,
+              "weighed_bytes": 24354356,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "at_bound-r1-loaded.json"
+        ]
+      },
+      {
+        "kind": "over_bound",
+        "round": 1,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 6554,
+        "connect_s": 89.0,
+        "memory": {
+          "pid": 22876,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.158,
+            "rss_bytes": 67960832,
+            "tcp": {
+              "inuse": 18,
+              "orphan": 0,
+              "tw": 4096,
+              "alloc": 134,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 100.152,
+            "rss_bytes": 268906496,
+            "tcp": {
+              "inuse": 65629,
+              "orphan": 0,
+              "tw": 4096,
+              "alloc": 131515,
+              "mem_bytes": 1802240
+            }
+          },
+          "per_session_bytes": 3066.2,
+          "budget_bytes": 16384,
+          "within_budget": true,
+          "idle_after_steps": {
+            "at_s": 146.019,
+            "rss_bytes": 290263040,
+            "tcp": {
+              "inuse": 65633,
+              "orphan": 0,
+              "tw": 2218,
+              "alloc": 131519,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 3392.1,
+          "growth_pct": 10.6,
+          "growth_bytes": 325.9
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 88.3,
+            "requests": 1765,
+            "errors": 0,
+            "shed": 0,
+            "refused": 175,
+            "reconnects": 175,
+            "connections_open": 65536,
+            "p50_us": 4962.4,
+            "p99_us": 19664.8,
+            "settled_p99_us": 19664.8,
+            "rss_bytes": 262729728,
+            "connector_p50_us": 2558.1,
+            "connector_p99_us": 6357.5,
+            "engine_overhead_p99_us": 39265.7,
+            "server_total_p50_us": 3318.6,
+            "server_total_p99_us": 40404.7,
+            "engine_server_p50_us": 741.9,
+            "engine_server_p99_us": 37656.7,
+            "outside_server_p50_us": 1624.0,
+            "outside_server_p99_us": 14513.1,
+            "send_lag_p50_us": 1110.8,
+            "send_lag_p99_us": 12863.9,
+            "auth_p50_us": 112.1,
+            "auth_p99_us": 36785.3,
+            "jwt_claims_p50_us": 82.9,
+            "jwt_claims_p99_us": 36743.9,
+            "jwt_claims_must_miss_p50_us": 83.0,
+            "jwt_claims_may_hit_p50_us": 11.7,
+            "tier1_hit_pct": 79.7,
+            "ideal_tier1_hit_pct": 90.9,
+            "ideal_verified_token_hit_pct": 1.3,
+            "traces": 79,
+            "token_cache": {
+              "hits": 25,
+              "misses": 1752,
+              "hit_pct": 1.4,
+              "inserts": 1752,
+              "evicted_size": 0,
+              "evicted_expiry": 17692,
+              "evicted_key_change": 0,
+              "entries": 1733,
+              "weighed_bytes": 2527356,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 922.0,
+            "requests": 18439,
+            "errors": 0,
+            "shed": 0,
+            "refused": 1862,
+            "reconnects": 1862,
+            "connections_open": 65536,
+            "p50_us": 4239.9,
+            "p99_us": 37445.6,
+            "settled_p99_us": 28545.0,
+            "rss_bytes": 296681472,
+            "connector_p50_us": 1663.9,
+            "connector_p99_us": 8808.7,
+            "engine_overhead_p99_us": 35254.5,
+            "server_total_p50_us": 1980.4,
+            "server_total_p99_us": 9074.7,
+            "engine_server_p50_us": 267.3,
+            "engine_server_p99_us": 692.3,
+            "outside_server_p50_us": 2138.2,
+            "outside_server_p99_us": 34684.9,
+            "send_lag_p50_us": 1226.8,
+            "send_lag_p99_us": 21267.0,
+            "auth_p50_us": 34.6,
+            "auth_p99_us": 117.4,
+            "jwt_claims_p50_us": 22.7,
+            "jwt_claims_p99_us": 97.2,
+            "jwt_claims_must_miss_p50_us": 24.9,
+            "jwt_claims_may_hit_p50_us": 7.1,
+            "tier1_hit_pct": 89.8,
+            "ideal_tier1_hit_pct": 89.9,
+            "ideal_verified_token_hit_pct": 13.2,
+            "traces": 925,
+            "token_cache": {
+              "hits": 2671,
+              "misses": 15756,
+              "hit_pct": 14.5,
+              "inserts": 15756,
+              "evicted_size": 0,
+              "evicted_expiry": 790,
+              "evicted_key_change": 0,
+              "entries": 16696,
+              "weighed_bytes": 24389032,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r1-loaded.json"
+        ]
+      },
+      {
+        "kind": "over_bound",
+        "round": 2,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 6554,
+        "connect_s": 81.1,
+        "memory": {
+          "pid": 25164,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.085,
+            "rss_bytes": 69013504,
+            "tcp": {
+              "inuse": 17,
+              "orphan": 0,
+              "tw": 3097,
+              "alloc": 133,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 92.145,
+            "rss_bytes": 263831552,
+            "tcp": {
+              "inuse": 65622,
+              "orphan": 0,
+              "tw": 4096,
+              "alloc": 131484,
+              "mem_bytes": 1892352
+            }
+          },
+          "per_session_bytes": 2972.7,
+          "budget_bytes": 16384,
+          "within_budget": true,
+          "idle_after_steps": {
+            "at_s": 138.005,
+            "rss_bytes": 280715264,
+            "tcp": {
+              "inuse": 65623,
+              "orphan": 0,
+              "tw": 2291,
+              "alloc": 131485,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 3230.3,
+          "growth_pct": 8.7,
+          "growth_bytes": 257.6
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 88.2,
+            "requests": 1764,
+            "errors": 0,
+            "shed": 0,
+            "refused": 176,
+            "reconnects": 176,
+            "connections_open": 65536,
+            "p50_us": 2838.4,
+            "p99_us": 10972.9,
+            "settled_p99_us": 11358.1,
+            "rss_bytes": 258297856,
+            "connector_p50_us": 1249.7,
+            "connector_p99_us": 2667.8,
+            "engine_overhead_p99_us": 12283.1,
+            "server_total_p50_us": 1664.3,
+            "server_total_p99_us": 3366.9,
+            "engine_server_p50_us": 425.7,
+            "engine_server_p99_us": 823.8,
+            "outside_server_p50_us": 1308.5,
+            "outside_server_p99_us": 11795.7,
+            "send_lag_p50_us": 1077.8,
+            "send_lag_p99_us": 7243.8,
+            "auth_p50_us": 64.6,
+            "auth_p99_us": 429.9,
+            "jwt_claims_p50_us": 47.6,
+            "jwt_claims_p99_us": 411.5,
+            "jwt_claims_must_miss_p50_us": 48.4,
+            "jwt_claims_may_hit_p50_us": 11.8,
+            "tier1_hit_pct": 86.0,
+            "ideal_tier1_hit_pct": 90.4,
+            "ideal_verified_token_hit_pct": 1.6,
+            "traces": 86,
+            "token_cache": {
+              "hits": 30,
+              "misses": 1744,
+              "hit_pct": 1.7,
+              "inserts": 1744,
+              "evicted_size": 0,
+              "evicted_expiry": 16346,
+              "evicted_key_change": 0,
+              "entries": 1727,
+              "weighed_bytes": 2518640,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 921.7,
+            "requests": 18433,
+            "errors": 0,
+            "shed": 0,
+            "refused": 1868,
+            "reconnects": 1868,
+            "connections_open": 65536,
+            "p50_us": 3180.4,
+            "p99_us": 31628.7,
+            "settled_p99_us": 26791.0,
+            "rss_bytes": 290828288,
+            "connector_p50_us": 1280.4,
+            "connector_p99_us": 5873.5,
+            "engine_overhead_p99_us": 27581.5,
+            "server_total_p50_us": 1527.1,
+            "server_total_p99_us": 6714.8,
+            "engine_server_p50_us": 224.6,
+            "engine_server_p99_us": 583.8,
+            "outside_server_p50_us": 1623.3,
+            "outside_server_p99_us": 27179.0,
+            "send_lag_p50_us": 1141.4,
+            "send_lag_p99_us": 17608.4,
+            "auth_p50_us": 29.0,
+            "auth_p99_us": 107.5,
+            "jwt_claims_p50_us": 19.1,
+            "jwt_claims_p99_us": 89.9,
+            "jwt_claims_must_miss_p50_us": 20.7,
+            "jwt_claims_may_hit_p50_us": 6.5,
+            "tier1_hit_pct": 90.8,
+            "ideal_tier1_hit_pct": 90.0,
+            "ideal_verified_token_hit_pct": 13.2,
+            "traces": 925,
+            "token_cache": {
+              "hits": 2667,
+              "misses": 15756,
+              "hit_pct": 14.5,
+              "inserts": 15756,
+              "evicted_size": 0,
+              "evicted_expiry": 826,
+              "evicted_key_change": 0,
+              "entries": 16656,
+              "weighed_bytes": 24330700,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r2-loaded.json"
+        ]
+      },
+      {
+        "kind": "at_bound",
+        "round": 2,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 65536,
+        "stated_rps": 919.1,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 0,
+        "connect_s": 71.5,
+        "memory": {
+          "pid": 27282,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.091,
+            "rss_bytes": 70098944,
+            "tcp": {
+              "inuse": 15,
+              "orphan": 0,
+              "tw": 2572,
+              "alloc": 131,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 82.614,
+            "rss_bytes": 265904128,
+            "tcp": {
+              "inuse": 65616,
+              "orphan": 0,
+              "tw": 1,
+              "alloc": 131460,
+              "mem_bytes": 2871296
+            }
+          },
+          "per_session_bytes": 2987.8,
+          "budget_bytes": 16384,
+          "within_budget": true,
+          "idle_after_steps": {
+            "at_s": 128.412,
+            "rss_bytes": 281968640,
+            "tcp": {
+              "inuse": 65618,
+              "orphan": 0,
+              "tw": 4,
+              "alloc": 131462,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 3232.9,
+          "growth_pct": 8.2,
+          "growth_bytes": 245.1
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 91.9,
+            "goodput_rps": 88.3,
+            "requests": 1765,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 65536,
+            "p50_us": 2757.6,
+            "p99_us": 5113.7,
+            "settled_p99_us": 4674.0,
+            "rss_bytes": 260694016,
+            "connector_p50_us": 1129.8,
+            "connector_p99_us": 3223.9,
+            "engine_overhead_p99_us": 2570.2,
+            "server_total_p50_us": 1486.3,
+            "server_total_p99_us": 4207.3,
+            "engine_server_p50_us": 333.3,
+            "engine_server_p99_us": 1126.8,
+            "outside_server_p50_us": 1355.4,
+            "outside_server_p99_us": 2024.6,
+            "send_lag_p50_us": 1048.8,
+            "send_lag_p99_us": 1922.8,
+            "auth_p50_us": 46.1,
+            "auth_p99_us": 828.9,
+            "jwt_claims_p50_us": 34.9,
+            "jwt_claims_p99_us": 815.7,
+            "jwt_claims_must_miss_p50_us": 40.7,
+            "jwt_claims_may_hit_p50_us": 10.0,
+            "tier1_hit_pct": 90.3,
+            "ideal_tier1_hit_pct": 90.3,
+            "ideal_verified_token_hit_pct": 9.5,
+            "traces": 93,
+            "token_cache": {
+              "hits": 164,
+              "misses": 1608,
+              "hit_pct": 9.3,
+              "inserts": 1608,
+              "evicted_size": 0,
+              "evicted_expiry": 10768,
+              "evicted_key_change": 0,
+              "entries": 2966,
+              "weighed_bytes": 4332716,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 919.1,
+            "goodput_rps": 921.8,
+            "requests": 18436,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 65536,
+            "p50_us": 2221.0,
+            "p99_us": 4212.4,
+            "settled_p99_us": 4305.8,
+            "rss_bytes": 285622272,
+            "connector_p50_us": 859.8,
+            "connector_p99_us": 2144.1,
+            "engine_overhead_p99_us": 2862.3,
+            "server_total_p50_us": 1046.7,
+            "server_total_p99_us": 2355.6,
+            "engine_server_p50_us": 176.1,
+            "engine_server_p99_us": 503.8,
+            "outside_server_p50_us": 1151.9,
+            "outside_server_p99_us": 2477.0,
+            "send_lag_p50_us": 941.8,
+            "send_lag_p99_us": 1918.6,
+            "auth_p50_us": 23.4,
+            "auth_p99_us": 81.5,
+            "jwt_claims_p50_us": 15.9,
+            "jwt_claims_p99_us": 67.8,
+            "jwt_claims_must_miss_p50_us": 16.8,
+            "jwt_claims_may_hit_p50_us": 5.6,
+            "tier1_hit_pct": 88.5,
+            "ideal_tier1_hit_pct": 90.0,
+            "ideal_verified_token_hit_pct": 14.5,
+            "traces": 918,
+            "token_cache": {
+              "hits": 2661,
+              "misses": 15768,
+              "hit_pct": 14.4,
+              "inserts": 15768,
+              "evicted_size": 0,
+              "evicted_expiry": 2092,
+              "evicted_key_change": 0,
+              "entries": 16625,
+              "weighed_bytes": 24285588,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "at_bound-r2-loaded.json"
+        ]
+      },
+      {
+        "kind": "at_bound",
+        "round": 3,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 65536,
+        "stated_rps": 919.1,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 0,
+        "connect_s": 71.3,
+        "memory": {
+          "pid": 29249,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.092,
+            "rss_bytes": 70234112,
+            "tcp": {
+              "inuse": 16,
+              "orphan": 0,
+              "tw": 4096,
+              "alloc": 132,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 82.441,
+            "rss_bytes": 272216064,
+            "tcp": {
+              "inuse": 65622,
+              "orphan": 0,
+              "tw": 0,
+              "alloc": 131480,
+              "mem_bytes": 2949120
+            }
+          },
+          "per_session_bytes": 3082.0,
+          "budget_bytes": 16384,
+          "within_budget": true,
+          "idle_after_steps": {
+            "at_s": 128.229,
+            "rss_bytes": 292864000,
+            "tcp": {
+              "inuse": 65712,
+              "orphan": 0,
+              "tw": 16,
+              "alloc": 131834,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 3397.1,
+          "growth_pct": 10.2,
+          "growth_bytes": 315.1
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 91.9,
+            "goodput_rps": 88.3,
+            "requests": 1765,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 65536,
+            "p50_us": 4262.8,
+            "p99_us": 9625.8,
+            "settled_p99_us": 9681.1,
+            "rss_bytes": 264060928,
+            "connector_p50_us": 2083.7,
+            "connector_p99_us": 6911.1,
+            "engine_overhead_p99_us": 5583.6,
+            "server_total_p50_us": 2877.0,
+            "server_total_p99_us": 8484.1,
+            "engine_server_p50_us": 666.4,
+            "engine_server_p99_us": 2298.4,
+            "outside_server_p50_us": 1529.1,
+            "outside_server_p99_us": 4601.2,
+            "send_lag_p50_us": 1081.8,
+            "send_lag_p99_us": 1972.6,
+            "auth_p50_us": 96.5,
+            "auth_p99_us": 1579.1,
+            "jwt_claims_p50_us": 72.6,
+            "jwt_claims_p99_us": 1543.9,
+            "jwt_claims_must_miss_p50_us": 74.6,
+            "jwt_claims_may_hit_p50_us": 18.9,
+            "tier1_hit_pct": 86.8,
+            "ideal_tier1_hit_pct": 90.1,
+            "ideal_verified_token_hit_pct": 9.7,
+            "traces": 91,
+            "token_cache": {
+              "hits": 167,
+              "misses": 1610,
+              "hit_pct": 9.4,
+              "inserts": 1610,
+              "evicted_size": 0,
+              "evicted_expiry": 13083,
+              "evicted_key_change": 0,
+              "entries": 2564,
+              "weighed_bytes": 3740776,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 919.1,
+            "goodput_rps": 921.8,
+            "requests": 18436,
+            "errors": 0,
+            "shed": 0,
+            "refused": 0,
+            "reconnects": 0,
+            "connections_open": 65536,
+            "p50_us": 3742.7,
+            "p99_us": 98396.9,
+            "settled_p99_us": 23900.3,
+            "rss_bytes": 296792064,
+            "connector_p50_us": 1806.4,
+            "connector_p99_us": 37907.8,
+            "engine_overhead_p99_us": 40159.8,
+            "server_total_p50_us": 2167.4,
+            "server_total_p99_us": 38333.4,
+            "engine_server_p50_us": 336.7,
+            "engine_server_p99_us": 984.7,
+            "outside_server_p50_us": 1536.3,
+            "outside_server_p99_us": 38533.9,
+            "send_lag_p50_us": 960.7,
+            "send_lag_p99_us": 4762.0,
+            "auth_p50_us": 43.1,
+            "auth_p99_us": 173.2,
+            "jwt_claims_p50_us": 29.6,
+            "jwt_claims_p99_us": 144.5,
+            "jwt_claims_must_miss_p50_us": 32.6,
+            "jwt_claims_may_hit_p50_us": 8.6,
+            "tier1_hit_pct": 88.8,
+            "ideal_tier1_hit_pct": 90.0,
+            "ideal_verified_token_hit_pct": 14.5,
+            "traces": 920,
+            "token_cache": {
+              "hits": 2658,
+              "misses": 15766,
+              "hit_pct": 14.4,
+              "inserts": 15766,
+              "evicted_size": 0,
+              "evicted_expiry": 1607,
+              "evicted_key_change": 0,
+              "entries": 16706,
+              "weighed_bytes": 24403536,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "at_bound-r3-loaded.json"
+        ]
+      },
+      {
+        "kind": "over_bound",
+        "round": 3,
+        "http": "http1",
+        "nodes": 1,
+        "sessions": 72090,
+        "stated_rps": 1011.0,
+        "single_user": null,
+        "single_user_retried": false,
+        "connected": 65536,
+        "connect_errors": 0,
+        "connect_shed": 0,
+        "connect_refused": 6554,
+        "connect_s": 161.4,
+        "memory": {
+          "pid": 31262,
+          "http": "http1",
+          "sessions": 65536,
+          "idle_seconds": 5,
+          "zero_connections": {
+            "at_s": 6.164,
+            "rss_bytes": 66039808,
+            "tcp": {
+              "inuse": 16,
+              "orphan": 0,
+              "tw": 4096,
+              "alloc": 128,
+              "mem_bytes": 0
+            }
+          },
+          "idle_sessions": {
+            "at_s": 172.583,
+            "rss_bytes": 267747328,
+            "tcp": {
+              "inuse": 65620,
+              "orphan": 0,
+              "tw": 4096,
+              "alloc": 131473,
+              "mem_bytes": 3944448
+            }
+          },
+          "per_session_bytes": 3077.8,
+          "budget_bytes": 16384,
+          "within_budget": true,
+          "idle_after_steps": {
+            "at_s": 218.444,
+            "rss_bytes": 316551168,
+            "tcp": {
+              "inuse": 65606,
+              "orphan": 0,
+              "tw": 2047,
+              "alloc": 131408,
+              "mem_bytes": 0
+            }
+          },
+          "per_session_after_bytes": 3822.5,
+          "growth_pct": 24.2,
+          "growth_bytes": 744.7
+        },
+        "role_check_failures": 0,
+        "steps": [
+          {
+            "percent": 10,
+            "offered_rps": 101.1,
+            "goodput_rps": 88.3,
+            "requests": 1765,
+            "errors": 0,
+            "shed": 0,
+            "refused": 175,
+            "reconnects": 175,
+            "connections_open": 65536,
+            "p50_us": 4554.3,
+            "p99_us": 16862.6,
+            "settled_p99_us": 16892.8,
+            "rss_bytes": 282566656,
+            "connector_p50_us": 2288.6,
+            "connector_p99_us": 4845.0,
+            "engine_overhead_p99_us": 15225.9,
+            "server_total_p50_us": 2971.8,
+            "server_total_p99_us": 16438.0,
+            "engine_server_p50_us": 642.6,
+            "engine_server_p99_us": 13207.8,
+            "outside_server_p50_us": 1574.8,
+            "outside_server_p99_us": 14632.1,
+            "send_lag_p50_us": 1120.2,
+            "send_lag_p99_us": 11798.3,
+            "auth_p50_us": 97.6,
+            "auth_p99_us": 12220.0,
+            "jwt_claims_p50_us": 72.6,
+            "jwt_claims_p99_us": 12175.9,
+            "jwt_claims_must_miss_p50_us": 72.7,
+            "jwt_claims_may_hit_p50_us": 10.9,
+            "tier1_hit_pct": 84.5,
+            "ideal_tier1_hit_pct": 90.8,
+            "ideal_verified_token_hit_pct": 1.3,
+            "traces": 97,
+            "token_cache": {
+              "hits": 25,
+              "misses": 1750,
+              "hit_pct": 1.4,
+              "inserts": 1750,
+              "evicted_size": 0,
+              "evicted_expiry": 7704,
+              "evicted_key_change": 0,
+              "entries": 1732,
+              "weighed_bytes": 2525932,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          },
+          {
+            "percent": 100,
+            "offered_rps": 1011.0,
+            "goodput_rps": 921.9,
+            "requests": 18437,
+            "errors": 0,
+            "shed": 0,
+            "refused": 1864,
+            "reconnects": 1864,
+            "connections_open": 65536,
+            "p50_us": 7273.1,
+            "p99_us": 57287.4,
+            "settled_p99_us": 46336.9,
+            "rss_bytes": 316641280,
+            "connector_p50_us": 2419.8,
+            "connector_p99_us": 10932.9,
+            "engine_overhead_p99_us": 49385.1,
+            "server_total_p50_us": 2799.9,
+            "server_total_p99_us": 11530.3,
+            "engine_server_p50_us": 296.5,
+            "engine_server_p99_us": 916.6,
+            "outside_server_p50_us": 4311.5,
+            "outside_server_p99_us": 48985.9,
+            "send_lag_p50_us": 1383.4,
+            "send_lag_p99_us": 28436.9,
+            "auth_p50_us": 36.4,
+            "auth_p99_us": 153.3,
+            "jwt_claims_p50_us": 23.3,
+            "jwt_claims_p99_us": 109.3,
+            "jwt_claims_must_miss_p50_us": 26.1,
+            "jwt_claims_may_hit_p50_us": 7.2,
+            "tier1_hit_pct": 88.1,
+            "ideal_tier1_hit_pct": 89.9,
+            "ideal_verified_token_hit_pct": 13.2,
+            "traces": 908,
+            "token_cache": {
+              "hits": 2669,
+              "misses": 15758,
+              "hit_pct": 14.5,
+              "inserts": 15758,
+              "evicted_size": 0,
+              "evicted_expiry": 749,
+              "evicted_key_change": 0,
+              "entries": 16738,
+              "weighed_bytes": 24450028,
+              "max_bytes": 33554432
+            },
+            "shed_without_retry_after": 0,
+            "admitted_after_wait": 0
+          }
+        ],
+        "files": [
+          "over_bound-r3-loaded.json"
+        ]
+      }
+    ],
+    "levels": {
+      "one_node": [],
+      "one_node_http2": [],
+      "two_nodes": [],
+      "overload": [],
+      "over_bound": [
+        {
+          "percent": 10,
+          "offered_rps": 101.1,
+          "connections": 72090,
+          "goodput_rps": 88.3,
+          "p50_us": 4554.3,
+          "p99_us": 16862.6,
+          "p50_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "p50_vs_at_bound_pct": {
+            "per_round": [
+              127.9,
+              102.9,
+              106.8
+            ],
+            "median": 106.8,
+            "min": 102.9,
+            "max": 127.9,
+            "within": 1
+          },
+          "p99_vs_at_bound_pct": {
+            "per_round": [
+              286.8,
+              214.6,
+              175.2
+            ],
+            "median": 214.6,
+            "min": 175.2,
+            "max": 286.8,
+            "within": 0
+          },
+          "connector_p99_vs_at_bound_pct": {
+            "per_round": [
+              152.2,
+              82.8,
+              70.1
+            ],
+            "median": 82.8,
+            "min": 70.1,
+            "max": 152.2,
+            "within": 2
+          },
+          "engine_server_p50_vs_at_bound_pct": {
+            "per_round": [
+              127.0,
+              127.7,
+              96.4
+            ],
+            "median": 127.0,
+            "min": 96.4,
+            "max": 127.7,
+            "within": 1
+          },
+          "engine_server_p99_vs_at_bound_pct": {
+            "per_round": [
+              3126.3,
+              73.1,
+              574.7
+            ],
+            "median": 574.7,
+            "min": 73.1,
+            "max": 3126.3,
+            "within": 1
+          },
+          "outside_server_p50_vs_at_bound_pct": {
+            "per_round": [
+              104.3,
+              96.5,
+              103.0
+            ],
+            "median": 103.0,
+            "min": 96.5,
+            "max": 104.3,
+            "within": 3
+          },
+          "outside_server_p99_vs_at_bound_pct": {
+            "per_round": [
+              576.7,
+              582.6,
+              318.0
+            ],
+            "median": 576.7,
+            "min": 318.0,
+            "max": 582.6,
+            "within": 0
+          },
+          "send_lag_p50_vs_at_bound_pct": {
+            "per_round": [
+              105.2,
+              102.8,
+              103.5
+            ],
+            "median": 103.5,
+            "min": 102.8,
+            "max": 105.2,
+            "within": 2
+          },
+          "send_lag_p99_vs_at_bound_pct": {
+            "per_round": [
+              656.9,
+              376.7,
+              598.1
+            ],
+            "median": 598.1,
+            "min": 376.7,
+            "max": 656.9,
+            "within": 0
+          },
+          "time_per_round": [
+            {
+              "round": 1,
+              "p50_us": 4962.4,
+              "p99_us": 19664.8,
+              "connector_p50_us": 2558.1,
+              "connector_p99_us": 6357.5,
+              "server_total_p50_us": 3318.6,
+              "server_total_p99_us": 40404.7,
+              "engine_server_p50_us": 741.9,
+              "engine_server_p99_us": 37656.7,
+              "outside_server_p50_us": 1624.0,
+              "outside_server_p99_us": 14513.1,
+              "send_lag_p50_us": 1110.8,
+              "send_lag_p99_us": 12863.9
+            },
+            {
+              "round": 2,
+              "p50_us": 2838.4,
+              "p99_us": 10972.9,
+              "connector_p50_us": 1249.7,
+              "connector_p99_us": 2667.8,
+              "server_total_p50_us": 1664.3,
+              "server_total_p99_us": 3366.9,
+              "engine_server_p50_us": 425.7,
+              "engine_server_p99_us": 823.8,
+              "outside_server_p50_us": 1308.5,
+              "outside_server_p99_us": 11795.7,
+              "send_lag_p50_us": 1077.8,
+              "send_lag_p99_us": 7243.8
+            },
+            {
+              "round": 3,
+              "p50_us": 4554.3,
+              "p99_us": 16862.6,
+              "connector_p50_us": 2288.6,
+              "connector_p99_us": 4845.0,
+              "server_total_p50_us": 2971.8,
+              "server_total_p99_us": 16438.0,
+              "engine_server_p50_us": 642.6,
+              "engine_server_p99_us": 13207.8,
+              "outside_server_p50_us": 1574.8,
+              "outside_server_p99_us": 14632.1,
+              "send_lag_p50_us": 1120.2,
+              "send_lag_p99_us": 11798.3
+            }
+          ],
+          "errors": 0,
+          "shed": 0,
+          "refused": 526,
+          "rss_per_session_bytes": 2701.7,
+          "auth_p50_us": 97.6,
+          "auth_p99_us": 12220.0,
+          "jwt_claims_must_miss_p50_us": 72.7,
+          "jwt_claims_may_hit_p50_us": 11.7,
+          "tier1_hit_pct": 84.5,
+          "ideal_tier1_hit_pct": 90.8,
+          "ideal_verified_token_hit_pct": 1.3,
+          "token_cache": {
+            "hits": 25,
+            "misses": 1750,
+            "hit_pct": 1.4,
+            "inserts": 1750,
+            "evicted_size": 0,
+            "evicted_expiry": 16346,
+            "evicted_key_change": 0,
+            "entries": 1732,
+            "weighed_bytes": 2525932,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "fail"
+        },
+        {
+          "percent": 100,
+          "offered_rps": 1011.0,
+          "connections": 72090,
+          "goodput_rps": 921.9,
+          "p50_us": 4239.9,
+          "p99_us": 37445.6,
+          "p50_vs_light_pct": {
+            "per_round": [
+              85.4,
+              112.0,
+              159.7
+            ],
+            "median": 112.0,
+            "min": 85.4,
+            "max": 159.7,
+            "within": 1
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              190.4,
+              288.2,
+              339.7
+            ],
+            "median": 288.2,
+            "min": 190.4,
+            "max": 339.7,
+            "within": 0
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              138.6,
+              220.2,
+              225.7
+            ],
+            "median": 220.2,
+            "min": 138.6,
+            "max": 225.7,
+            "within": 0
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "p50_vs_at_bound_pct": {
+            "per_round": [
+              159.4,
+              143.2,
+              194.3
+            ],
+            "median": 159.4,
+            "min": 143.2,
+            "max": 194.3,
+            "within": 0
+          },
+          "p99_vs_at_bound_pct": {
+            "per_round": [
+              705.6,
+              750.8,
+              58.2
+            ],
+            "median": 705.6,
+            "min": 58.2,
+            "max": 750.8,
+            "within": 1
+          },
+          "connector_p99_vs_at_bound_pct": {
+            "per_round": [
+              265.9,
+              273.9,
+              28.8
+            ],
+            "median": 265.9,
+            "min": 28.8,
+            "max": 273.9,
+            "within": 1
+          },
+          "engine_server_p50_vs_at_bound_pct": {
+            "per_round": [
+              109.8,
+              127.5,
+              88.1
+            ],
+            "median": 109.8,
+            "min": 88.1,
+            "max": 127.5,
+            "within": 1
+          },
+          "engine_server_p99_vs_at_bound_pct": {
+            "per_round": [
+              105.5,
+              115.9,
+              93.1
+            ],
+            "median": 105.5,
+            "min": 93.1,
+            "max": 115.9,
+            "within": 1
+          },
+          "outside_server_p50_vs_at_bound_pct": {
+            "per_round": [
+              172.7,
+              140.9,
+              280.6
+            ],
+            "median": 172.7,
+            "min": 140.9,
+            "max": 280.6,
+            "within": 0
+          },
+          "outside_server_p99_vs_at_bound_pct": {
+            "per_round": [
+              1292.3,
+              1097.3,
+              127.1
+            ],
+            "median": 1097.3,
+            "min": 127.1,
+            "max": 1292.3,
+            "within": 0
+          },
+          "send_lag_p50_vs_at_bound_pct": {
+            "per_round": [
+              129.4,
+              121.2,
+              144.0
+            ],
+            "median": 129.4,
+            "min": 121.2,
+            "max": 144.0,
+            "within": 0
+          },
+          "send_lag_p99_vs_at_bound_pct": {
+            "per_round": [
+              1105.0,
+              917.8,
+              597.2
+            ],
+            "median": 917.8,
+            "min": 597.2,
+            "max": 1105.0,
+            "within": 0
+          },
+          "time_per_round": [
+            {
+              "round": 1,
+              "p50_us": 4239.9,
+              "p99_us": 37445.6,
+              "connector_p50_us": 1663.9,
+              "connector_p99_us": 8808.7,
+              "server_total_p50_us": 1980.4,
+              "server_total_p99_us": 9074.7,
+              "engine_server_p50_us": 267.3,
+              "engine_server_p99_us": 692.3,
+              "outside_server_p50_us": 2138.2,
+              "outside_server_p99_us": 34684.9,
+              "send_lag_p50_us": 1226.8,
+              "send_lag_p99_us": 21267.0
+            },
+            {
+              "round": 2,
+              "p50_us": 3180.4,
+              "p99_us": 31628.7,
+              "connector_p50_us": 1280.4,
+              "connector_p99_us": 5873.5,
+              "server_total_p50_us": 1527.1,
+              "server_total_p99_us": 6714.8,
+              "engine_server_p50_us": 224.6,
+              "engine_server_p99_us": 583.8,
+              "outside_server_p50_us": 1623.3,
+              "outside_server_p99_us": 27179.0,
+              "send_lag_p50_us": 1141.4,
+              "send_lag_p99_us": 17608.4
+            },
+            {
+              "round": 3,
+              "p50_us": 7273.1,
+              "p99_us": 57287.4,
+              "connector_p50_us": 2419.8,
+              "connector_p99_us": 10932.9,
+              "server_total_p50_us": 2799.9,
+              "server_total_p99_us": 11530.3,
+              "engine_server_p50_us": 296.5,
+              "engine_server_p99_us": 916.6,
+              "outside_server_p50_us": 4311.5,
+              "outside_server_p99_us": 48985.9,
+              "send_lag_p50_us": 1383.4,
+              "send_lag_p99_us": 28436.9
+            }
+          ],
+          "errors": 0,
+          "shed": 0,
+          "refused": 5594,
+          "rss_per_session_bytes": 3172.7,
+          "auth_p50_us": 34.6,
+          "auth_p99_us": 117.4,
+          "jwt_claims_must_miss_p50_us": 24.9,
+          "jwt_claims_may_hit_p50_us": 7.1,
+          "tier1_hit_pct": 89.8,
+          "ideal_tier1_hit_pct": 89.9,
+          "ideal_verified_token_hit_pct": 13.2,
+          "token_cache": {
+            "hits": 2669,
+            "misses": 15756,
+            "hit_pct": 14.5,
+            "inserts": 15756,
+            "evicted_size": 0,
+            "evicted_expiry": 790,
+            "evicted_key_change": 0,
+            "entries": 16696,
+            "weighed_bytes": 24389032,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "backend-bound"
+        }
+      ],
+      "at_bound": [
+        {
+          "percent": 10,
+          "offered_rps": 91.9,
+          "connections": 65536,
+          "goodput_rps": 88.3,
+          "p50_us": 3879.8,
+          "p99_us": 6855.6,
+          "p50_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              100.0,
+              100.0,
+              100.0
+            ],
+            "median": 100.0,
+            "min": 100.0,
+            "max": 100.0,
+            "within": 3
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "time_per_round": [
+            {
+              "round": 1,
+              "p50_us": 3879.8,
+              "p99_us": 6855.6,
+              "connector_p50_us": 1887.1,
+              "connector_p99_us": 4177.0,
+              "server_total_p50_us": 2441.4,
+              "server_total_p99_us": 5381.5,
+              "engine_server_p50_us": 584.4,
+              "engine_server_p99_us": 1204.5,
+              "outside_server_p50_us": 1556.5,
+              "outside_server_p99_us": 2516.5,
+              "send_lag_p50_us": 1055.9,
+              "send_lag_p99_us": 1958.4
+            },
+            {
+              "round": 2,
+              "p50_us": 2757.6,
+              "p99_us": 5113.7,
+              "connector_p50_us": 1129.8,
+              "connector_p99_us": 3223.9,
+              "server_total_p50_us": 1486.3,
+              "server_total_p99_us": 4207.3,
+              "engine_server_p50_us": 333.3,
+              "engine_server_p99_us": 1126.8,
+              "outside_server_p50_us": 1355.4,
+              "outside_server_p99_us": 2024.6,
+              "send_lag_p50_us": 1048.8,
+              "send_lag_p99_us": 1922.8
+            },
+            {
+              "round": 3,
+              "p50_us": 4262.8,
+              "p99_us": 9625.8,
+              "connector_p50_us": 2083.7,
+              "connector_p99_us": 6911.1,
+              "server_total_p50_us": 2877.0,
+              "server_total_p99_us": 8484.1,
+              "engine_server_p50_us": 666.4,
+              "engine_server_p99_us": 2298.4,
+              "outside_server_p50_us": 1529.1,
+              "outside_server_p99_us": 4601.2,
+              "send_lag_p50_us": 1081.8,
+              "send_lag_p99_us": 1972.6
+            }
+          ],
+          "errors": 0,
+          "shed": 0,
+          "refused": 0,
+          "rss_per_session_bytes": 2925.2,
+          "auth_p50_us": 84.9,
+          "auth_p99_us": 828.9,
+          "jwt_claims_must_miss_p50_us": 65.8,
+          "jwt_claims_may_hit_p50_us": 18.1,
+          "tier1_hit_pct": 90.3,
+          "ideal_tier1_hit_pct": 90.3,
+          "ideal_verified_token_hit_pct": 9.5,
+          "token_cache": {
+            "hits": 164,
+            "misses": 1610,
+            "hit_pct": 9.3,
+            "inserts": 1610,
+            "evicted_size": 0,
+            "evicted_expiry": 12143,
+            "evicted_key_change": 0,
+            "entries": 2944,
+            "weighed_bytes": 4299328,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "pass"
+        },
+        {
+          "percent": 100,
+          "offered_rps": 919.1,
+          "connections": 65536,
+          "goodput_rps": 921.8,
+          "p50_us": 2660.4,
+          "p99_us": 5307.1,
+          "p50_vs_light_pct": {
+            "per_round": [
+              68.6,
+              80.5,
+              87.8
+            ],
+            "median": 80.5,
+            "min": 68.6,
+            "max": 87.8,
+            "within": 3
+          },
+          "p99_vs_light_pct": {
+            "per_round": [
+              77.4,
+              82.4,
+              1022.2
+            ],
+            "median": 82.4,
+            "min": 77.4,
+            "max": 1022.2,
+            "within": 2
+          },
+          "connector_p99_vs_light_pct": {
+            "per_round": [
+              79.3,
+              66.5,
+              548.5
+            ],
+            "median": 79.3,
+            "min": 66.5,
+            "max": 548.5,
+            "within": 2
+          },
+          "light_from": "own-step",
+          "p50_vs_single_pct": null,
+          "p99_vs_single_pct": null,
+          "connector_p99_vs_single_pct": null,
+          "time_per_round": [
+            {
+              "round": 1,
+              "p50_us": 2660.4,
+              "p99_us": 5307.1,
+              "connector_p50_us": 1158.7,
+              "connector_p99_us": 3312.9,
+              "server_total_p50_us": 1412.5,
+              "server_total_p99_us": 3847.6,
+              "engine_server_p50_us": 243.5,
+              "engine_server_p99_us": 656.2,
+              "outside_server_p50_us": 1238.2,
+              "outside_server_p99_us": 2684.0,
+              "send_lag_p50_us": 948.3,
+              "send_lag_p99_us": 1924.7
+            },
+            {
+              "round": 2,
+              "p50_us": 2221.0,
+              "p99_us": 4212.4,
+              "connector_p50_us": 859.8,
+              "connector_p99_us": 2144.1,
+              "server_total_p50_us": 1046.7,
+              "server_total_p99_us": 2355.6,
+              "engine_server_p50_us": 176.1,
+              "engine_server_p99_us": 503.8,
+              "outside_server_p50_us": 1151.9,
+              "outside_server_p99_us": 2477.0,
+              "send_lag_p50_us": 941.8,
+              "send_lag_p99_us": 1918.6
+            },
+            {
+              "round": 3,
+              "p50_us": 3742.7,
+              "p99_us": 98396.9,
+              "connector_p50_us": 1806.4,
+              "connector_p99_us": 37907.8,
+              "server_total_p50_us": 2167.4,
+              "server_total_p99_us": 38333.4,
+              "engine_server_p50_us": 336.7,
+              "engine_server_p99_us": 984.7,
+              "outside_server_p50_us": 1536.3,
+              "outside_server_p99_us": 38533.9,
+              "send_lag_p50_us": 960.7,
+              "send_lag_p99_us": 4762.0
+            }
+          ],
+          "errors": 0,
+          "shed": 0,
+          "refused": 0,
+          "rss_per_session_bytes": 3430.0,
+          "auth_p50_us": 31.2,
+          "auth_p99_us": 113.0,
+          "jwt_claims_must_miss_p50_us": 22.6,
+          "jwt_claims_may_hit_p50_us": 7.1,
+          "tier1_hit_pct": 88.8,
+          "ideal_tier1_hit_pct": 90.0,
+          "ideal_verified_token_hit_pct": 14.5,
+          "token_cache": {
+            "hits": 2661,
+            "misses": 15766,
+            "hit_pct": 14.4,
+            "inserts": 15766,
+            "evicted_size": 0,
+            "evicted_expiry": 2022,
+            "evicted_key_change": 0,
+            "entries": 16672,
+            "weighed_bytes": 24354356,
+            "max_bytes": 33554432
+          },
+          "rounds": 3,
+          "status": "fail"
+        }
+      ]
+    },
+    "token_cache_full": [],
+    "targets": [
+      {
+        "target": "H1",
+        "status": "not-measured",
+        "measured": "two nodes, 50000 sessions, at the pair's C_rps n/a: p50 n/a and p99 n/a of the 10 % step (single-user, for reference: n/a and n/a); 500,000 sessions not run on one machine (infrastructure): at 50000 sessions a node, n/a nodes, and at C_rps n/a nodes for 50,000 req/s",
+        "spread": "n/a",
+        "proposed": "p50 and p99 at most 105 % of the run's 10 % step (spec 02: of single-user) with about 500,000 sessions on N nodes"
+      },
+      {
+        "target": "H2",
+        "status": "not-measured",
+        "measured": "C_rps n/a on one node with 50000 sessions",
+        "spread": "n/a",
+        "proposed": "flat (p50 and p99 at most 105 % of the run's 10 % step, spec 02: of single-user; no error, none shed) to C_rps"
+      },
+      {
+        "target": "H2a",
+        "status": "not-measured",
+        "measured": "C_conn n/a, C_rps n/a (a node is one core)",
+        "spread": "n/a",
+        "proposed": "C_conn at least 50,000 and C_rps at least 5,000 req/s per node"
+      },
+      {
+        "target": "H3",
+        "status": "not-measured",
+        "measured": "HTTP/1.1: n/a per session at 0 sessions (median), growth after the steps n/a (n/a of the first figure; at most 1638.4 B); with the verified-token cache full: not measured",
+        "spread": "n/a to n/a B over 0 rounds",
+        "proposed": "at most 16 KiB per idle session on HTTP/1.1, growth at most 10 % of it"
+      },
+      {
+        "target": "H3",
+        "status": "not-measured",
+        "measured": "HTTP/2: n/a per session at 0 sessions (median), growth after the steps n/a (n/a of the first figure; at most 4096 B); with the verified-token cache full: not measured",
+        "spread": "n/a to n/a B over 0 rounds",
+        "proposed": "at most 40 KiB per idle session on HTTP/2, growth at most 10 % of it"
+      },
+      {
+        "target": "H4 (a)",
+        "status": "not-measured",
+        "measured": "",
+        "spread": "",
+        "proposed": "requests waiting at most Q = 512, none waiting longer than W = 10 ms"
+      },
+      {
+        "target": "H4 (b)",
+        "status": "not-measured",
+        "measured": "at 150 % and 200 % of C_rps: 0 answered 503 (0 without Retry-After; reasons: none), 0 failed otherwise (timeouts, resets or other statuses)",
+        "spread": "",
+        "proposed": "every request not admitted gets 503 with Retry-After, never a timeout or reset"
+      },
+      {
+        "target": "H4 (c)",
+        "status": "not-measured",
+        "measured": "0 503s; the time to answer one once shed, p99: n/a (median of the rounds' worse step); with its wait, p99: n/a",
+        "spread": "n/a to n/a µs over 0 rounds, 0 within",
+        "proposed": "a 503 answered in at most 1 ms at p99, server side"
+      },
+      {
+        "target": "H4 (d)",
+        "status": "not-measured",
+        "measured": "admitted p99 at 150 % and 200 % of C_rps exceeds single-user p99 by n/a (median of the rounds' worse step)",
+        "spread": "n/a to n/a µs over 0 rounds, 0 within",
+        "proposed": "admitted p99 at most single-user p99 + W (10 ms)"
+      },
+      {
+        "target": "H4 (e)",
+        "status": "not-measured",
+        "measured": "goodput past C_rps n/a of C_rps (median of the rounds' lower step)",
+        "spread": "n/a to n/a % over 0 rounds, 0 within",
+        "proposed": "goodput at least 95 % of C_rps"
+      },
+      {
+        "target": "H4 (f)",
+        "status": "not-measured",
+        "measured": "RSS past C_rps n/a of RSS at C_rps (median of the rounds)",
+        "spread": "n/a to n/a % over 0 rounds, 0 within",
+        "proposed": "RSS within 110 % of RSS at C_rps"
+      },
+      {
+        "target": "H4 (g)",
+        "status": "not-measured",
+        "measured": "back at 50 % of C_rps, p99 of the requests 5 s or more into the step n/a of the 10 % step (single-user, for reference: n/a)",
+        "spread": "n/a",
+        "proposed": "within 5 s of the load dropping to 50 % of C_rps, p99 back within 105 % of the run's 10 % step (spec 02: H2's 105 %, of single-user)"
+      },
+      {
+        "target": "H5",
+        "status": "not-measured",
+        "measured": "two nodes' C_rps n/a against one node's n/a: n/a times",
+        "spread": "one node: n/a; two nodes: n/a",
+        "proposed": "two nodes' C_rps at least 1.9 times one node's, H1 holding at that load"
+      },
+      {
+        "target": "H6",
+        "status": "backend-bound",
+        "measured": "72090 sessions against a bound of 65536, per run (3 run(s)): 65536, 65536, 65536 connected; 6554, 6554, 6554 refused with 503 (connection_bound); 0, 0, 0 shed; 0, 0, 0 failed; in the steps 2037, 2044, 2039 requests refused; at the bound with no extra sessions, per run (3 run(s)): 65536, 65536, 65536 connected, 0, 0, 0 refused, 0, 0, 0 failed; the connected sessions' p99 at the last step 705.6 % of the same round's run at the bound (1 of 3 rounds within; median 37445.6 us against 5307.1 us), connector p99 265.9 % of it; for reference, against the 10 % step: p99 288.2 %, connector p99 220.2 %",
+        "spread": "p99 at the last step against the run at the bound: 58.2 % to 750.8 % over 3 rounds, 1 within; for reference, against the 10 % step: 190.4 % to 339.7 % over 3 rounds, 0 within",
+        "proposed": "past the bound, a new connection's first request gets 503 and is closed; the connected sessions' p99 at most 105 % of the same node's at the bound with no extra sessions, paired within rounds"
+      }
+    ],
+    "infrastructure_failures": [],
+    "run_notes": []
+  }
+}
