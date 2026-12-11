@@ -208,7 +208,7 @@ The engine uses mimalloc. If its retained pages blur the figure, the result also
 
 ## Tests and measurement
 
-- **The load test** ([#134](https://github.com/pyowell/mokeql/issues/134), the harness; [#135](https://github.com/pyowell/mokeql/issues/135), the test and its first run) checks H1 to H6 on the fleet workload. It runs only on a `perf-full`-labelled pull request, by manual dispatch, or before a release. It never runs on every pull request, and this ADR does not change any workflow.
+- **The load test** ([#134](https://github.com/pyowell/mokeql/issues/134), the harness; [#135](https://github.com/pyowell/mokeql/issues/135), the test and its first run) checks H1 to H6 on the fleet workload. It runs only on a `perf-full`-labelled pull request, by manual dispatch, or before a release. It never runs on every pull request, and this ADR does not change any workflow. Beside the connected sessions' p99, the report gives the load generator's send lag, the engine's root span less the connector round trip, and the connector round trip, each paired the same way. A step whose send lag rose past 105 % of the run at the bound's is **not measured**: the load generator, not the node, fell behind. A step is backend-bound only when the connector's p99 rose and the send lag did not.
 - **Offline tests the build adds:**
   - admission: a test with a stub service that holds permits checks the queue bound, the wait bound, FIFO order, the `503`s and the exempt routes;
   - JWKS: a local HTTP stub checks freshness from `max-age`, the unknown-`kid` refresh and its rate limit, joined refreshes, and serving the last good keys on failure;
@@ -271,3 +271,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: /health answers 503 at the connection bound, and ADR 0020's open questions 4 and 5 resolved (#175)](0020/as-built/175-health-at-the-bound.md)
 - [As built: H6 judged against a run at exactly the connection bound, paired within rounds (#176)](0020/as-built/176-h6-against-the-run-at-the-bound.md)
 - [As built: where H6's over-bound p99 goes, the engine's server-side total beside the connector's (#181)](0020/as-built/181-where-the-over-bound-p99-goes.md)
+- [As built: H6's send-lag rule, the send lag at every step, and the refused sessions in their own process (#183)](0020/as-built/183-send-lag-rule-and-refused-sessions-apart.md)

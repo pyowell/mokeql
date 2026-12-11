@@ -621,20 +621,7 @@ fn summarize_open_loop(open: &open_loop::OpenLoopReport) {
         ));
     }
     for step in &open.steps {
-        let latency = step.latency_us.as_ref().map_or_else(
-            || "no successful requests".to_string(),
-            |l| format!("p50 {} us, p95 {} us, p99 {} us", l.p50, l.p95, l.p99),
-        );
-        say(format!(
-            "step {} % ({} req/s offered): {latency}, {} ok, {} errors, {} shed, goodput {} req/s, {} connections",
-            step.percent,
-            step.offered_rps,
-            step.requests,
-            step.errors,
-            step.shed,
-            step.goodput_rps,
-            step.connections_open
-        ));
+        say(step.summary());
         for error in &step.error_samples {
             say(format!("  error: {error}"));
         }
