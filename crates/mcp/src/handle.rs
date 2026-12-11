@@ -21,11 +21,14 @@ use crate::catalog::{Catalog, Prebuilt, RoleCatalog};
 use crate::decode::{Decoded, ToolError};
 use crate::decoded_calls::DecodedCalls;
 use crate::jsonrpc::{
-    Envelope, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
-    OVERLOADED, PARSE_ERROR, PROTOCOL_VERSION, Params, ParamsRead, RpcError, SUPPORTED_VERSIONS,
-    UNSUPPORTED_PROTOCOL_VERSION, error_bytes, is_valid_id, result_head,
+    Envelope, Era, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
+    LEGACY_PROTOCOL_VERSION, METHOD_NOT_FOUND, OVERLOADED, PARSE_ERROR, PROTOCOL_VERSION, Params,
+    ParamsRead, RpcError, SUPPORTED_VERSIONS, UNSUPPORTED_PROTOCOL_VERSION, error_bytes,
+    is_valid_id, result_head,
 };
 use crate::tools::CompiledTool;
+
+mod legacy;
 
 /// The MCP headers' names, lowercase as `HeaderMap` holds them.
 pub(crate) const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -57,6 +60,26 @@ impl<'h> McpHeaders<'h> {
             slot.get_or_insert(value);
         }
         found
+    }
+
+    /// Whether the request is legacy-era (dual-era, #106), from the request
+    /// itself: an `initialize`, an `MCP-Protocol-Version` of 2025-11-25, or no
+    /// `Mcp-Method` header and a version other than 2026-07-28 (or none). A
+    /// 2025-11-25 client never needs `Mcp-Method`; a 2026-07-28 client always
+    /// sends it, so a 2026-07-28 request missing one header still gets the
+    /// modern `-32020`, and an unknown version with `Mcp-Method` the modern
+    /// `-32022`.
+    #[allow(clippy::inline_always)] // the `tools/list` instruction count
+    #[inline(always)]
+    fn legacy(&self) -> bool {
+        let initialize = |method: &HeaderValue| method.as_bytes() == b"initialize";
+        match self.version {
+            Some(version) if version.as_bytes() == PROTOCOL_VERSION.as_bytes() => {
+                self.method.is_some_and(initialize)
+            }
+            Some(version) if version.as_bytes() == LEGACY_PROTOCOL_VERSION.as_bytes() => true,
+            _ => self.method.is_none_or(initialize),
+        }
     }
 }
 
@@ -102,7 +125,20 @@ pub async fn handle(
         ))
         .await;
     }
-    match read_request(&mcp_headers, &body, envelope) {
+    if mcp_headers.legacy() {
+        // Boxed and out of line, like a call: a 2026-07-28 request pays only
+        // the test above for the legacy era.
+        return Box::pin(legacy::response(
+            catalog,
+            engine,
+            session,
+            headers,
+            &mcp_headers,
+            &body,
+        ))
+        .await;
+    }
+    match read_request::<_, false>(&mcp_headers, &body, envelope) {
         Err(rejection) => error_response(rejection.status, rejection.id, &rejection.error),
         Ok(None) => notification_response(),
         Ok(Some((request, _))) => match dispatch(catalog, engine, session, &request) {
@@ -139,7 +175,7 @@ async fn call_response(
         }
         Ok(Some((request, Some((tool, call))))) => {
             let reply = match call {
-                Err(error) => call::error_result(request.id, error.message()),
+                Err(error) => call::error_result(request.id, error.message(), Era::Modern),
                 Ok(call) => {
                     call::call_tool(
                         engine,
@@ -148,6 +184,7 @@ async fn call_response(
                         request.id,
                         &call,
                         tool.row_bytes(),
+                        Era::Modern,
                     )
                     .await
                 }
@@ -228,6 +265,17 @@ impl<'a> Rejection<'a> {
             error: RpcError::new(HEADER_MISMATCH, message).with_data(supported_versions()),
         }
     }
+
+    /// `-32022`: `MCP-Protocol-Version` names a version this server does not
+    /// serve in the request's era.
+    fn unsupported_version(requested: &str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            id: None,
+            error: RpcError::new(UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version")
+                .with_data(json!({ "supported": SUPPORTED_VERSIONS, "requested": requested })),
+        }
+    }
 }
 
 /// A listed tool and its decoded arguments (or why they were refused).
@@ -256,10 +304,10 @@ fn read_call<'a>(
         .and_then(|name| catalog.tools.get_full(&*name))
         && let Some(call_body) = call::decode_body(body, CallTool { tool, index, calls })
     {
-        let read = read_request(mcp_headers, body, |_| Ok(call_body))?;
+        let read = read_request::<_, false>(mcp_headers, body, |_| Ok(call_body))?;
         return Ok(read.map(|(request, call)| (request, call.map(|call| (tool, call)))));
     }
-    let Some((request, arguments)) = read_request(mcp_headers, body, envelope)? else {
+    let Some((request, arguments)) = read_request::<_, false>(mcp_headers, body, envelope)? else {
         return Ok(None);
     };
     let call = request
@@ -314,6 +362,26 @@ impl Catalog {
     ) -> ToolsCallRead<'a> {
         let catalog = self.role(role);
         ToolsCallRead(read_call(
+            catalog,
+            &catalog.calls,
+            &McpHeaders::find(headers),
+            body,
+        ))
+    }
+
+    /// The `decode` span of a legacy-era `tools/call` for `role` (dual-era,
+    /// #106): the body read by the generic envelope, then the tool `params.name`
+    /// names and its call from the decoded-call cache, or decoded. Open for the
+    /// decode benches; not part of the engine's interface.
+    #[doc(hidden)]
+    pub fn read_legacy_tools_call<'a>(
+        &'a self,
+        role: &Role,
+        headers: &'a HeaderMap,
+        body: &'a [u8],
+    ) -> ToolsCallRead<'a> {
+        let catalog = self.role(role);
+        ToolsCallRead(legacy::read_call(
             catalog,
             &catalog.calls,
             &McpHeaders::find(headers),
@@ -429,31 +497,46 @@ impl<'a> ReadBody<'a> for CallBody<'a> {
 /// Steps 4 to 6: the MCP headers, then the body, then `_meta`. Only borrowed `&str`
 /// and `&RawValue` are kept; nothing allocates except on the error paths (and a
 /// string with escapes, or a base64 `Mcp-Name`). `None` for a notification.
-fn read_request<'a, B: ReadBody<'a>>(
+///
+/// `LEGACY` is the request's era (dual-era, #106), a constant, so the
+/// 2026-07-28 copy of this function has none of the legacy checks: a legacy
+/// request has no 2026-07-28 headers, `_meta` or `Mcp-Name` to check, and its
+/// `MCP-Protocol-Version`, when it sends one on a request other than
+/// `initialize`, must be 2025-11-25.
+fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
     mcp_headers: &McpHeaders<'a>,
     body: &'a [u8],
     read: impl FnOnce(&'a [u8]) -> Result<B, Rejection<'a>>,
 ) -> Result<Option<(Request<'a>, B::Extra)>, Rejection<'a>> {
-    // Step 4: the headers every POST must carry, and the version.
-    // A client of 2025-11-25 or older sends neither header, so these errors name the
-    // supported versions, as 2026-07-28 asks of an answer to its `initialize`.
-    let Some(version) = mcp_headers.version.and_then(|value| value.to_str().ok()) else {
-        return Err(Rejection::missing_header(
-            "Missing or malformed MCP-Protocol-Version header",
-        ));
-    };
-    let Some(method_header) = mcp_headers.method.and_then(|value| value.to_str().ok()) else {
-        return Err(Rejection::missing_header(
-            "Missing or malformed Mcp-Method header",
-        ));
-    };
-    if version != PROTOCOL_VERSION {
-        return Err(Rejection {
-            status: StatusCode::BAD_REQUEST,
-            id: None,
-            error: RpcError::new(UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version")
-                .with_data(json!({ "supported": SUPPORTED_VERSIONS, "requested": version })),
-        });
+    // Step 4: the headers every 2026-07-28 POST must carry, and the version.
+    let mut version = "";
+    let mut method_header = None;
+    if LEGACY {
+        // Only an `initialize` comes here with `Mcp-Method`.
+        if let Some(value) = mcp_headers.method {
+            let Ok(value) = value.to_str() else {
+                return Err(Rejection::missing_header(
+                    "Missing or malformed Mcp-Method header",
+                ));
+            };
+            method_header = Some(value);
+        }
+    } else {
+        let Some(header) = mcp_headers.version.and_then(|value| value.to_str().ok()) else {
+            return Err(Rejection::missing_header(
+                "Missing or malformed MCP-Protocol-Version header",
+            ));
+        };
+        let Some(header_method) = mcp_headers.method.and_then(|value| value.to_str().ok()) else {
+            return Err(Rejection::missing_header(
+                "Missing or malformed Mcp-Method header",
+            ));
+        };
+        if header != PROTOCOL_VERSION {
+            return Err(Rejection::unsupported_version(header));
+        }
+        version = header;
+        method_header = Some(header_method);
     }
 
     // Step 5: one JSON-RPC request or notification.
@@ -489,12 +572,25 @@ fn read_request<'a, B: ReadBody<'a>>(
             "Missing method",
         ));
     };
-    if method != method_header {
+    if let Some(method_header) = method_header
+        && method != method_header
+    {
         return Err(Rejection::bad_request(
             id,
             HEADER_MISMATCH,
             "Mcp-Method does not match the body's method",
         ));
+    }
+    if LEGACY && method != "initialize" {
+        match mcp_headers.version.map(HeaderValue::to_str) {
+            None | Some(Ok(LEGACY_PROTOCOL_VERSION)) => {}
+            Some(Ok(requested)) => return Err(Rejection::unsupported_version(requested)),
+            Some(Err(_)) => {
+                return Err(Rejection::missing_header(
+                    "Missing or malformed MCP-Protocol-Version header",
+                ));
+            }
+        }
     }
 
     // Step 6: a notification is accepted as it is.
@@ -503,6 +599,9 @@ fn read_request<'a, B: ReadBody<'a>>(
     };
 
     let (params, extra) = read.params(id)?;
+    if LEGACY {
+        return Ok(Some((Request { id, method, params }, extra)));
+    }
     let Some(meta) = &params.meta else {
         return Err(Rejection::bad_request(
             Some(id),
@@ -597,7 +696,8 @@ pub(crate) fn dispatch<'c>(
             Some(prebuilt) => Reply::Result(prebuilt),
             None => Reply::Error(RpcError::new(INVALID_PARAMS, "Resource not found")),
         },
-        // `initialize`, `ping` and `subscriptions/listen` among them.
+        // `ping` and `subscriptions/listen` among them. `initialize` is always
+        // legacy-era (`handle/legacy.rs`).
         _ => Reply::Error(
             RpcError::new(METHOD_NOT_FOUND, "Method not found").with_data(supported_versions()),
         ),
@@ -677,12 +777,18 @@ struct PrebuiltReply {
 
 impl PrebuiltReply {
     fn new(head: Vec<u8>, body: Bytes) -> Self {
-        let remaining = (head.len() + body.len() + 1) as u64;
+        Self::with_tail(head, body, b"}")
+    }
+
+    /// `head`, `body`, then `tail`, which closes what `head` opened.
+    #[inline]
+    fn with_tail(head: Vec<u8>, body: Bytes, tail: &'static [u8]) -> Self {
+        let remaining = (head.len() + body.len() + tail.len()) as u64;
         Self {
             chunks: [
                 Some(Bytes::from(head)),
                 Some(body),
-                Some(Bytes::from_static(b"}")),
+                Some(Bytes::from_static(tail)),
             ],
             next: 0,
             remaining,

@@ -38,7 +38,7 @@ use tracing_util::{ErrorVisibility, SpanVisibility, TraceableError};
 use crate::decode::{Decoded, QUERY_ALIAS, QueryOutput, ToolError};
 use crate::decoded_calls::DecodedCalls;
 use crate::handle::{EngineContext, MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION};
-use crate::jsonrpc::{Meta, StrSeed, result_head};
+use crate::jsonrpc::{Era, Meta, StrSeed, result_head};
 use crate::tools::CompiledTool;
 
 /// `tools/call`'s body, read in one pass.
@@ -386,18 +386,23 @@ pub(crate) async fn call_tool(
     id: &RawValue,
     call: &Decoded,
     row_bytes: usize,
+    era: Era,
 ) -> Vec<u8> {
     let (request, outputs) = match call {
-        Decoded::Prebuilt(result) => return prebuilt_result(id, result),
+        Decoded::Prebuilt(result) => return prebuilt_result(id, result, era),
         Decoded::Call(call) => (
             &call.request,
             Outputs::One(&call.shape, &call.process_response_as),
         ),
         Decoded::Queries(queries) => (&queries.request, Outputs::ByAlias(&queries.outputs)),
     };
-    match plan_execute_write(engine, session, headers, id, request, &outputs, row_bytes).await {
+    match plan_execute_write(
+        engine, session, headers, id, request, &outputs, row_bytes, era,
+    )
+    .await
+    {
         Ok(reply) => reply,
-        Err(error) => error_result(id, &error.message(engine.expose_internal_errors)),
+        Err(error) => error_result(id, &error.message(engine.expose_internal_errors), era),
     }
 }
 
@@ -431,6 +436,7 @@ async fn plan_execute_write(
     request: &QueryRequest,
     outputs: &Outputs<'_>,
     row_bytes: usize,
+    era: Era,
 ) -> Result<Vec<u8>, CallError> {
     let tracer = tracing_util::global_tracer();
     let forwarded = forwarded_headers(headers);
@@ -462,9 +468,9 @@ async fn plan_execute_write(
                         (alias.as_str() == QUERY_ALIAS).then_some(response)
                     })
                     .ok_or(CallError::Internal("the tool call's query has no result"))?;
-                write_rows(id, response, shape, row_bytes)
+                write_rows(id, response, shape, row_bytes, era)
             }
-            Outputs::ByAlias(outputs) => write_queries(id, &results, outputs, row_bytes),
+            Outputs::ByAlias(outputs) => write_queries(id, &results, outputs, row_bytes, era),
         },
     )
 }
@@ -530,30 +536,112 @@ const GROUPS_KEY: &[u8] = br#"{"groups":"#;
 /// Closes `structuredContent`, the result and the reply.
 const CALL_RESULT_TAIL: &[u8] = b"}}}";
 
+/// A legacy-era `CallToolResult` (2025-11-25, #106) up to
+/// `structuredContent`'s value: no `resultType`, and its `content` comes after
+/// it, as the text block that copies it.
+const LEGACY_CALL_RESULT_HEAD: &[u8] = br#"{"structuredContent":"#;
+/// Between `structuredContent`, closed, and its copy in the text block.
+const LEGACY_TEXT_HEAD: &[u8] = br#","content":[{"type":"text","text":""#;
+/// Closes the text, its block, `content`, the result and the reply.
+const LEGACY_TEXT_TAIL: &[u8] = br#""}]}}"#;
+
+/// Opens the `CallToolResult` of `era` up to `structuredContent`'s value, and
+/// returns where that value starts in `out`.
+fn open_result(out: &mut Vec<u8>, era: Era) -> usize {
+    out.extend_from_slice(match era {
+        Era::Modern => CALL_RESULT_HEAD,
+        Era::Legacy => LEGACY_CALL_RESULT_HEAD,
+    });
+    out.len()
+}
+
+/// Closes `structuredContent`, whose value starts at `start` and is still
+/// open, the result and the reply. In the legacy era the structured bytes,
+/// already in `out`, are then copied once more, escaped, as one text block
+/// (ADR 0016, "Writing the result"): 2025-11-25 clients may show the model
+/// only `content`.
+fn close_result(out: &mut Vec<u8>, start: usize, era: Era) {
+    match era {
+        Era::Modern => out.extend_from_slice(CALL_RESULT_TAIL),
+        Era::Legacy => {
+            out.push(b'}');
+            let end = out.len();
+            out.extend_from_slice(LEGACY_TEXT_HEAD);
+            push_escaped(out, start, end);
+            out.extend_from_slice(LEGACY_TEXT_TAIL);
+        }
+    }
+}
+
+/// Room for the output in a reply of `era`: twice it, and some escapes, for a
+/// legacy reply's text block.
+fn output_capacity(output: usize, era: Era) -> usize {
+    match era {
+        Era::Modern => output,
+        Era::Legacy => output * 2 + output / 8 + LEGACY_TEXT_HEAD.len() + LEGACY_TEXT_TAIL.len(),
+    }
+}
+
+/// Appends `out[start..end]`, JSON text, as the inside of a JSON string: `"` and
+/// `\` escaped, and any control character, which JSON text holds only as
+/// whitespace between tokens. Runs with nothing to escape are copied whole.
+fn push_escaped(out: &mut Vec<u8>, start: usize, end: usize) {
+    let mut from = start;
+    for at in start..end {
+        let byte = out[at];
+        let short: &[u8] = match byte {
+            b'"' => br#"\""#,
+            b'\\' => br"\\",
+            b'\n' => br"\n",
+            b'\r' => br"\r",
+            b'\t' => br"\t",
+            0x00..=0x1f => b"",
+            _ => continue,
+        };
+        out.extend_from_within(from..at);
+        if short.is_empty() {
+            out.extend_from_slice(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[usize::from(byte >> 4)],
+                HEX[usize::from(byte & 0x0f)],
+            ]);
+        } else {
+            out.extend_from_slice(short);
+        }
+        from = at + 1;
+    }
+    out.extend_from_within(from..end);
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
 /// The reply with the rows: the envelope and the `CallToolResult` up to
 /// `structuredContent`'s member, then the rows written by `rowset-writer`
-/// into the same buffer, then the closing braces. The buffer is sized from
-/// the tool's estimate of a row and the number of rows the connector sent.
-/// On a write error the partial bytes are dropped.
+/// into the same buffer, then the closing braces (and, in the legacy era,
+/// the text block). The buffer is sized from the tool's estimate of a row
+/// and the number of rows the connector sent. On a write error the partial
+/// bytes are dropped.
 fn write_rows(
     id: &RawValue,
     response: &RawResponse,
     shape: &RootShape,
     row_bytes: usize,
+    era: Era,
 ) -> Result<Vec<u8>, CallError> {
     let head = result_head(id);
     let mut out = Vec::with_capacity(
         head.len()
             + CALL_RESULT_HEAD.len()
-            + ROWS_KEY.len()
-            + 2
-            + rows(response).max(1) * row_bytes
+            + output_capacity(ROWS_KEY.len() + 2 + rows(response).max(1) * row_bytes, era)
             + CALL_RESULT_TAIL.len(),
     );
     out.extend_from_slice(&head);
-    out.extend_from_slice(CALL_RESULT_HEAD);
+    let start = open_result(&mut out, era);
     write_output(&mut out, response, shape)?;
-    out.extend_from_slice(CALL_RESULT_TAIL);
+    close_result(&mut out, start, era);
     Ok(out)
 }
 
@@ -565,6 +653,7 @@ fn write_queries(
     results: &[(Alias, RawResponse)],
     outputs: &[(Alias, QueryOutput)],
     row_bytes: usize,
+    era: Era,
 ) -> Result<Vec<u8>, CallError> {
     let head = result_head(id);
     let rows: usize = results
@@ -574,12 +663,11 @@ fn write_queries(
     let mut out = Vec::with_capacity(
         head.len()
             + CALL_RESULT_HEAD.len()
-            + outputs.len() * 64
-            + rows * row_bytes
+            + output_capacity(outputs.len() * 64 + rows * row_bytes, era)
             + CALL_RESULT_TAIL.len(),
     );
     out.extend_from_slice(&head);
-    out.extend_from_slice(CALL_RESULT_HEAD);
+    let start = open_result(&mut out, era);
     out.push(b'{');
     for (i, (alias, output)) in outputs.iter().enumerate() {
         let response = results
@@ -594,7 +682,7 @@ fn write_queries(
         write_output(&mut out, response, &output.shape)?;
         out.push(b'}');
     }
-    out.extend_from_slice(CALL_RESULT_TAIL);
+    close_result(&mut out, start, era);
     Ok(out)
 }
 
@@ -634,22 +722,37 @@ fn write_output(
     Ok(())
 }
 
+/// What opens a 2026-07-28 `CallToolResult` before its own members.
+const RESULT_TYPE_MEMBER: &[u8] = br#"{"resultType":"complete","#;
+
 /// The reply around a prebuilt `CallToolResult` (`list_models`, `describe_model`).
-fn prebuilt_result(id: &RawValue, result: &[u8]) -> Vec<u8> {
+/// Such a result is one text block already; in the legacy era it goes without
+/// its `resultType`.
+fn prebuilt_result(id: &RawValue, result: &[u8], era: Era) -> Vec<u8> {
     let head = result_head(id);
     let mut out = Vec::with_capacity(head.len() + result.len() + 1);
     out.extend_from_slice(&head);
-    out.extend_from_slice(result);
+    match (era, result.strip_prefix(RESULT_TYPE_MEMBER)) {
+        (Era::Legacy, Some(members)) => {
+            out.push(b'{');
+            out.extend_from_slice(members);
+        }
+        _ => out.extend_from_slice(result),
+    }
     out.push(b'}');
     out
 }
 
-/// The reply with an `isError` result and one text block.
-pub(crate) fn error_result(id: &RawValue, message: &str) -> Vec<u8> {
+/// The reply with an `isError` result and one text block (with no
+/// `resultType` in the legacy era).
+pub(crate) fn error_result(id: &RawValue, message: &str, era: Era) -> Vec<u8> {
     let head = result_head(id);
     let mut out = Vec::with_capacity(head.len() + message.len() + 96);
     out.extend_from_slice(&head);
-    out.extend_from_slice(br#"{"resultType":"complete","content":[{"type":"text","text":"#);
+    out.extend_from_slice(match era {
+        Era::Modern => &br#"{"resultType":"complete","content":[{"type":"text","text":"#[..],
+        Era::Legacy => &br#"{"content":[{"type":"text","text":"#[..],
+    });
     serde_json::to_writer(&mut out, message).expect("a string serializes");
     out.extend_from_slice(br#"}],"isError":true}}"#);
     out
@@ -698,5 +801,93 @@ impl TraceableError for CallError {
             CallError::Execute(error) => error.visibility(),
             CallError::Write(_) | CallError::Internal(_) => ErrorVisibility::Internal,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::value::RawValue;
+    use serde_json::{Value, json};
+
+    use super::{Era, close_result, open_result, prebuilt_result, push_escaped};
+    use crate::jsonrpc::result_head;
+
+    /// A reply of `era` whose `structuredContent` is `open`, written as
+    /// `write_output` leaves it: its object's last `}` not yet written.
+    fn reply(era: Era, open: &str) -> String {
+        let id: &RawValue = serde_json::from_str("7").expect("an id");
+        let mut out = result_head(id);
+        let start = open_result(&mut out, era);
+        out.extend_from_slice(open.as_bytes());
+        close_result(&mut out, start, era);
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn a_legacy_result_copies_the_structured_bytes_into_one_text_block() {
+        // Quotes and a backslash in a string, a non-ASCII character, and
+        // whitespace between tokens, which a connector's raw values may carry.
+        let open = "{\"rows\":[{\"Title\":\"say \\\"hi\\\" \\\\ caf\u{e9}\",\"n\":1},\n\t{\"Title\":null,\"n\":2}]";
+        let structured = format!("{open}}}");
+
+        // 2026-07-28: `structuredContent` only, as before.
+        assert_eq!(
+            reply(Era::Modern, open),
+            format!(
+                r#"{{"jsonrpc":"2.0","id":7,"result":{{"resultType":"complete","content":[],"structuredContent":{structured}}}}}"#
+            )
+        );
+
+        // Legacy: no `resultType`; `structuredContent`, then the same bytes as
+        // the one text block's text.
+        let legacy = reply(Era::Legacy, open);
+        let body: Value = serde_json::from_str(&legacy).expect("a JSON reply");
+        let result = body["result"].as_object().expect("a result");
+        let mut members: Vec<&str> = result.keys().map(String::as_str).collect();
+        members.sort_unstable();
+        assert_eq!(members, ["content", "structuredContent"], "{legacy}");
+        assert_eq!(
+            result["structuredContent"],
+            serde_json::from_str::<Value>(&structured).expect("JSON"),
+        );
+        assert_eq!(
+            result["content"],
+            json!([{ "type": "text", "text": structured }]),
+            "{legacy}"
+        );
+        assert_eq!(
+            legacy,
+            format!(
+                r#"{{"jsonrpc":"2.0","id":7,"result":{{"structuredContent":{structured},"content":[{{"type":"text","text":{}}}]}}}}"#,
+                serde_json::to_string(&structured).expect("a string")
+            )
+        );
+    }
+
+    #[test]
+    fn a_control_character_is_escaped_as_a_unicode_escape() {
+        let mut out = b"a\x01\"\\b\x1f".to_vec();
+        let end = out.len();
+        push_escaped(&mut out, 0, end);
+        assert_eq!(&out[end..], br#"a\u0001\"\\b\u001f"#);
+    }
+
+    #[test]
+    fn a_legacy_prebuilt_result_has_no_result_type() {
+        let id: &RawValue = serde_json::from_str("\"x\"").expect("an id");
+        let result = br#"{"resultType":"complete","content":[{"type":"text","text":"t"}]}"#;
+        assert_eq!(
+            prebuilt_result(id, result, Era::Modern),
+            [
+                &br#"{"jsonrpc":"2.0","id":"x","result":"#[..],
+                &result[..],
+                &b"}"[..]
+            ]
+            .concat()
+        );
+        assert_eq!(
+            prebuilt_result(id, result, Era::Legacy),
+            br#"{"jsonrpc":"2.0","id":"x","result":{"content":[{"type":"text","text":"t"}]}}"#
+        );
     }
 }

@@ -11,6 +11,9 @@
 //!   and admitted; `hit`, the call from the cache (#142). The cache holds 63
 //!   other calls first, so neither looks up an empty map (as `iai_tier1`
 //!   does). ADR 0015's keep rule reads `hit` and `miss` against `uncached`.
+//! - `legacy_read_call`: the same call from a 2025-11-25 client (dual-era,
+//!   #106): no `Mcp-Name` and no `_meta`, so the generic envelope reads the body
+//!   and the arguments are its raw `arguments`, then a `hit` of the same cache.
 //!
 //! The catalog is built in the setup, which is not counted; the decoded call
 //! is returned, so freeing it is not counted either.
@@ -113,9 +116,54 @@ fn read_call(input: &'static Read) -> ToolsCallRead<'static> {
     read
 }
 
+/// The reference call as a 2025-11-25 client sends it: the same arguments, no
+/// `_meta`.
+const LEGACY_BODY: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_albums","arguments":{"fields":["AlbumId","Title"],"order_by":[{"field":"AlbumId","direction":"asc"}],"limit":50,"include":{"Artist":{"fields":["ArtistId","Name"]}}}}}"#;
+
+/// The catalog with the 63 other calls and the reference call in its cache,
+/// each read as a 2025-11-25 client sends it: `MCP-Protocol-Version` only.
+fn setup_legacy_read() -> &'static Read {
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        ("content-type", "application/json"),
+        ("accept", "application/json, text/event-stream"),
+        ("mcp-protocol-version", "2025-11-25"),
+    ] {
+        headers.insert(name, http::HeaderValue::from_static(value));
+    }
+    let read: &'static Read = Box::leak(Box::new(Read {
+        catalog: common::chinook_catalog(),
+        role: Role::new(common::ROLE),
+        headers,
+        cached: true,
+    }));
+    let reference = std::str::from_utf8(LEGACY_BODY).expect("UTF-8");
+    for limit in 1..=64 {
+        let body = reference.replace(r#""limit":50"#, &format!(r#""limit":{limit}"#));
+        let other = read
+            .catalog
+            .read_legacy_tools_call(&read.role, &read.headers, body.as_bytes());
+        assert!(other.decoded());
+    }
+    decoded_call_entries(&read.catalog, &read.role);
+    read
+}
+
+#[library_benchmark]
+#[bench::hit(setup_legacy_read())]
+fn legacy_read_call(input: &'static Read) -> ToolsCallRead<'static> {
+    let read = input.catalog.read_legacy_tools_call(
+        black_box(&input.role),
+        black_box(&input.headers),
+        black_box(LEGACY_BODY),
+    );
+    assert!(read.decoded());
+    read
+}
+
 library_benchmark_group!(
     name = mcp_decode;
-    benchmarks = decode, read_call
+    benchmarks = decode, read_call, legacy_read_call
 );
 
 main!(library_benchmark_groups = mcp_decode);

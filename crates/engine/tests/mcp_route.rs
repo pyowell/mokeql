@@ -1,13 +1,16 @@
 //! The `/mcp` route as the `mokeql` binary serves it (`docs/adr/0016-crates-mcp-shape.md`,
 //! "The interface with the engine" and steps 1 to 3 of "The request path, in order"):
 //! `405` for GET and DELETE, the route's own body limit, the `Origin` check before
-//! authentication, and rmcp's 2026-07-28 client (`ClientLifecycleMode::Discover`)
-//! connecting, listing, and reading the context resources through the real route. The status and error rules after
-//! authentication are `crates/mcp/tests/request_path.rs`'s.
+//! authentication, rmcp's 2026-07-28 client (`ClientLifecycleMode::Discover`)
+//! connecting, listing, and reading the context resources through the real route,
+//! and, on the dual-era route (#106), rmcp's `ClientLifecycleMode::Auto` and a
+//! 2025-11-25 client (`ClientLifecycleMode::Initialize`). The status and error
+//! rules after authentication are `crates/mcp/tests/request_path.rs`'s.
 //!
-//! Offline: discover and the lists call no connector. The metadata is the JSON:API
-//! golden tests' (`crates/jsonapi/tests/static`), whose roles are `admin`, `user_1`
-//! and `user_2`, except for rmcp's test, which lists the chinook workload's tools
+//! Offline: discover, the lists and a refused call call no connector. The metadata
+//! is the JSON:API golden tests' (`crates/jsonapi/tests/static`), whose roles are
+//! `admin`, `user_1` and `user_2`, except for rmcp's tests, which list the chinook
+//! workload's tools
 //! (`crates/latency-harness/workloads/chinook.json`).
 
 use std::net::SocketAddr;
@@ -18,7 +21,8 @@ use reqwest::StatusCode;
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt,
     model::{
-        CacheScope, ClientConfig, ProtocolVersion, ReadResourceRequestParams, ResourceContents,
+        CacheScope, CallToolRequestParams, ClientConfig, ProtocolVersion,
+        ReadResourceRequestParams, ResourceContents,
     },
     transport::{
         StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
@@ -332,20 +336,7 @@ async fn rmcp_discovers_lists_and_reads_through_the_route() {
     let tools = client.list_tools(None).await.expect("tools/list");
     // The chinook workload's tools for `admin`, which rmcp parses.
     let names: Vec<&str> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(
-        names,
-        [
-            "query_artist",
-            "get_artist_by_artist_id",
-            "query_albums",
-            "get_albums_by_album_id",
-            "query_tracks",
-            "get_tracks_by_track_id_opendd",
-            "query_genres",
-            "get_genres_by_genre_id",
-        ],
-        "{tools:?}"
-    );
+    assert_eq!(names, CHINOOK_ADMIN_TOOLS, "{tools:?}");
     for tool in &tools.tools {
         let annotations = tool.annotations.as_ref().expect("annotations");
         assert_eq!(annotations.read_only_hint, Some(true), "{}", tool.name);
@@ -429,6 +420,107 @@ async fn rmcp_discovers_lists_and_reads_through_the_route() {
         .read_resource(ReadResourceRequestParams::new("mokeql://model/Nope"))
         .await
         .expect_err("no such card");
+
+    client.cancel().await.expect("close the client");
+}
+
+/// The chinook workload's tools for `admin`, in listing order.
+const CHINOOK_ADMIN_TOOLS: [&str; 8] = [
+    "query_artist",
+    "get_artist_by_artist_id",
+    "query_albums",
+    "get_albums_by_album_id",
+    "query_tracks",
+    "get_tracks_by_track_id_opendd",
+    "query_genres",
+    "get_genres_by_genre_id",
+];
+
+/// rmcp's `ClientLifecycleMode::Auto` (#106): it probes with `server/discover`,
+/// which the dual-era route answers, so it stays on 2026-07-28.
+#[tokio::test]
+async fn rmcp_auto_stays_on_2026_07_28() {
+    let address =
+        start_engine_on(&chinook_metadata(), &noauth_config(), &[], 10 * 1024 * 1024).await;
+    let client = ClientConfig::default()
+        .serve_with_lifecycle(
+            StreamableHttpClientTransport::from_config(
+                StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp")),
+            ),
+            ClientLifecycleMode::Auto {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+                legacy_version: Some(ProtocolVersion::V_2025_11_25),
+            },
+        )
+        .await
+        .expect("rmcp's Auto client connects");
+    let info = client.peer_info().expect("the discover result");
+    assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
+
+    let tools = client.list_tools(None).await.expect("tools/list");
+    let names: Vec<&str> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(names, CHINOOK_ADMIN_TOOLS, "{tools:?}");
+    assert_eq!(tools.cache_scope, Some(CacheScope::Private), "{tools:?}");
+
+    client.cancel().await.expect("close the client");
+}
+
+/// rmcp on 2025-11-25 (`ClientLifecycleMode::Initialize`, as mcpfs and other
+/// legacy clients connect): `initialize`, `notifications/initialized`, then the
+/// lists, a resource and a tool call, with no session id (#106).
+#[tokio::test]
+async fn rmcp_on_2025_11_25_initializes_and_works_statelessly() {
+    let address =
+        start_engine_on(&chinook_metadata(), &noauth_config(), &[], 10 * 1024 * 1024).await;
+    let mut config = ClientConfig::default();
+    config.protocol_version = ProtocolVersion::V_2025_11_25;
+    let client = config
+        .serve_with_lifecycle(
+            StreamableHttpClientTransport::from_config(
+                StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp")),
+            ),
+            ClientLifecycleMode::Initialize,
+        )
+        .await
+        .expect("rmcp's 2025-11-25 client initializes");
+    let info = client.peer_info().expect("the initialize result");
+    assert_eq!(info.protocol_version, ProtocolVersion::V_2025_11_25);
+    assert!(info.capabilities.tools.is_some(), "{info:?}");
+    assert!(info.capabilities.resources.is_some(), "{info:?}");
+    assert!(info.capabilities.prompts.is_none(), "{info:?}");
+    let server = info.server_info.as_ref().expect("serverInfo");
+    assert_eq!(server.name, "MokeQL");
+
+    // The lists, without 2026-07-28's `ttlMs` and `cacheScope`.
+    let tools = client.list_tools(None).await.expect("tools/list");
+    let names: Vec<&str> = tools.tools.iter().map(|tool| tool.name.as_ref()).collect();
+    assert_eq!(names, CHINOOK_ADMIN_TOOLS, "{tools:?}");
+    assert_eq!(tools.ttl_ms, None, "{tools:?}");
+    assert_eq!(tools.cache_scope, None, "{tools:?}");
+    let resources = client.list_resources(None).await.expect("resources/list");
+    assert_eq!(resources.resources.len(), 5, "{resources:?}");
+    assert_eq!(resources.cache_scope, None);
+    let albums = client
+        .read_resource(ReadResourceRequestParams::new("mokeql://model/Albums"))
+        .await
+        .expect("the Albums card");
+    assert_eq!(albums.cache_scope, None);
+    let ResourceContents::TextResourceContents { text, .. } = &albums.contents[0] else {
+        panic!("a text card");
+    };
+    assert!(text.starts_with("# Albums\n"), "{text}");
+
+    // A call the decode refuses: an error result with one text block, which
+    // needs no connector.
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("bogus".to_owned(), json!(1));
+    let result = client
+        .call_tool(CallToolRequestParams::new("query_albums").with_arguments(arguments))
+        .await
+        .expect("tools/call");
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let text = &result.content[0].as_text().expect("a text block").text;
+    assert!(text.contains("unknown argument `bogus`"), "{text}");
 
     client.cancel().await.expect("close the client");
 }
