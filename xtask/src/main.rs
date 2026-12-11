@@ -68,6 +68,18 @@
 //! reads them, e.g.
 //! `.github/boat/run bash -c 'cargo xtask supergraphs && <benchmark>'`.
 //!
+//! `cargo xtask mcpfs` is the mcpfs compatibility test (spec 14, item 5): it
+//! builds mcpfs's FUSE binary at [`MCPFS_COMMIT`], starts the Docker services
+//! the test reads (ndc-postgres on the Chinook data, the custom connector)
+//! and runs the ignored test `crates/engine/tests/mcpfs.rs`, which mounts
+//! `/mcp` for two roles in per-model and compact mode. It needs Linux with
+//! FUSE (`/dev/fuse` and `fusermount3`, which `.github/boat/setup --mcpfs`
+//! installs) and Docker, so `cargo xtask pr` never runs it:
+//!
+//! ```text
+//! .github/boat/run bash -c '.github/boat/setup --mcpfs && cargo xtask mcpfs'
+//! ```
+//!
 //! With `CI` set (boat's `run` and every workflow set it), builds use no
 //! incremental state and line tables only for debuginfo, which a throwaway
 //! machine never reuses and which saves disk and time.
@@ -117,6 +129,10 @@ tasks:
   perf-full               the expensive on-demand measurements (`bench`, `load-test`), each
                           report copied to target/perf-full/; what the Perf workflow runs
                           for the perf-full label, a manual dispatch and a release tag
+  mcpfs                   the mcpfs compatibility test: builds mcpfs at its pinned commit,
+                          starts the Docker services it reads and mounts /mcp for two
+                          roles in each tool mode (Linux, FUSE and Docker:
+                          .github/boat/run bash -c '.github/boat/setup --mcpfs && cargo xtask mcpfs')
   supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
                           models; 1, 10 and 20 roles) to target/synthetic-supergraphs,
                           on boat in the same run as what reads them; --permissions light
@@ -162,6 +178,7 @@ fn main() -> ExitCode {
         Some("load-test") => load_test(&rest),
         Some("perf-full") if rest.is_empty() => perf_full(),
         Some("supergraphs") => supergraphs(&rest),
+        Some("mcpfs") if rest.is_empty() => mcpfs(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -732,6 +749,176 @@ fn gather_report(report: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// mcpfs, the client `cargo xtask mcpfs` mounts `/mcp` with, at a pinned
+/// commit (its first public release, 2026-12-01; its `rmcp` is `=3.6.0`).
+const MCPFS_REPOSITORY: &str = "https://github.com/openai/mcpfs";
+const MCPFS_COMMIT: &str = "48b359f59fb58b7d679594d42dadaa205fd2e62c";
+
+/// The compiler mcpfs is built with: the newest stable on the day of
+/// [`MCPFS_COMMIT`]. mcpfs uses `if let` match guards, which the
+/// workspace's own toolchain (rust-toolchain.toml) rejects.
+const MCPFS_TOOLCHAIN: &str = "1.100.1";
+
+/// Where `cargo xtask mcpfs` checks mcpfs out (`src`) and builds it
+/// (`target`).
+const MCPFS_DIR: &str = "target/mcpfs";
+
+/// The Docker services the mcpfs test reads: ndc-postgres NDC v0.1 on the
+/// Chinook data (per-model mode) and the custom connector (the synthetic
+/// preset, compact mode).
+const MCPFS_SERVICES: [&str; 3] = ["postgres", "postgres_connector_ndc_v01", "custom_connector"];
+
+/// The mcpfs compatibility test (spec 14, item 5): FUSE first, so a machine
+/// without it fails in seconds, then mcpfs, the services and the test.
+fn mcpfs() -> Result<(), String> {
+    let start = Instant::now();
+    check_fuse()?;
+    let fusefs = build_mcpfs()?;
+    let mut compose = vec!["compose", "-f", "docker-compose.yaml", "up", "--wait"];
+    compose.extend(MCPFS_SERVICES);
+    run("docker", &compose)?;
+    let mut test = Command::new("cargo");
+    test.args([
+        "nextest",
+        "run",
+        "--locked",
+        "--no-fail-fast",
+        "--package",
+        "engine",
+        "--test",
+        "mcpfs",
+        "--run-ignored",
+        "only",
+        "--no-capture",
+    ])
+    .env("MCPFS_FUSEFS", &fusefs);
+    let status = run_to_end(&mut test)?;
+    eprintln!(
+        "xtask: cargo xtask mcpfs finished in {} (mcpfs {MCPFS_COMMIT})",
+        minutes(start.elapsed().as_secs())
+    );
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{} ({status})", describe(&test)))
+    }
+}
+
+/// Linux with `/dev/fuse` and `fusermount3`, which mounts without root.
+fn check_fuse() -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Err(
+            "mcpfs mounts through Linux FUSE: run `cargo xtask mcpfs` on boat \
+             (.github/boat/run bash -c '.github/boat/setup --mcpfs && cargo xtask mcpfs')"
+                .to_string(),
+        );
+    }
+    if !Path::new("/dev/fuse").exists() {
+        return Err(
+            "FUSE is not available on this machine: /dev/fuse is missing \
+             (.github/boat/setup --mcpfs loads the fuse module when it can)"
+                .to_string(),
+        );
+    }
+    let found = Command::new("fusermount3")
+        .arg("-V")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if found {
+        Ok(())
+    } else {
+        Err("fusermount3 is not installed (.github/boat/setup --mcpfs installs fuse3)".to_string())
+    }
+}
+
+/// Checks mcpfs out at [`MCPFS_COMMIT`] and builds its FUSE binary, which is
+/// also the helper its tool scripts run; returns the binary's absolute path.
+fn build_mcpfs() -> Result<PathBuf, String> {
+    let dir = env::current_dir()
+        .map_err(|err| format!("the current directory: {err}"))?
+        .join(MCPFS_DIR);
+    let source = dir.join("src");
+    let source_str = source.to_string_lossy().into_owned();
+    if !source.join(".git").exists() {
+        let _ = fs::remove_dir_all(&source);
+        fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+        run(
+            "git",
+            &[
+                "clone",
+                "--quiet",
+                "--no-checkout",
+                MCPFS_REPOSITORY,
+                &source_str,
+            ],
+        )?;
+    }
+    // A clone made before the pin moved may not have the commit yet.
+    let commit = format!("{MCPFS_COMMIT}^{{commit}}");
+    if git(&[
+        "-C",
+        &source_str,
+        "rev-parse",
+        "--quiet",
+        "--verify",
+        &commit,
+    ])
+    .is_err()
+    {
+        run("git", &["-C", &source_str, "fetch", "--quiet", "origin"])?;
+    }
+    run(
+        "git",
+        &[
+            "-C",
+            &source_str,
+            "-c",
+            "advice.detachedHead=false",
+            "checkout",
+            "--quiet",
+            "--force",
+            "--detach",
+            MCPFS_COMMIT,
+        ],
+    )?;
+    let head = git(&["-C", &source_str, "rev-parse", "HEAD"])?;
+    if head != MCPFS_COMMIT {
+        return Err(format!("mcpfs is at {head}, not {MCPFS_COMMIT}"));
+    }
+    let manifest = source.join("Cargo.toml").to_string_lossy().into_owned();
+    run(
+        "rustup",
+        &[
+            "toolchain",
+            "install",
+            MCPFS_TOOLCHAIN,
+            "--profile",
+            "minimal",
+        ],
+    )?;
+    let toolchain = format!("+{MCPFS_TOOLCHAIN}");
+    let target = dir.join("target");
+    let target_str = target.to_string_lossy().into_owned();
+    run(
+        "cargo",
+        &[
+            &toolchain,
+            "build",
+            "--release",
+            "--locked",
+            "--package",
+            "mcpfs-fusefs",
+            "--manifest-path",
+            &manifest,
+            "--target-dir",
+            &target_str,
+        ],
+    )?;
+    Ok(target.join("release").join("mcpfs-fusefs"))
+}
+
 fn supergraphs(extra: &[String]) -> Result<(), String> {
     let mut args = vec![
         "run",
@@ -945,5 +1132,10 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), steps.len());
+    }
+    #[test]
+    fn mcpfs_is_pinned_to_a_full_commit() {
+        assert_eq!(MCPFS_COMMIT.len(), 40);
+        assert!(MCPFS_COMMIT.chars().all(|c| c.is_ascii_hexdigit()));
     }
 }

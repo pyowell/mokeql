@@ -9,11 +9,15 @@
 # With --bench it also installs valgrind and the iai-callgrind-runner of the
 # workspace's iai-callgrind version (a prebuilt binary, checked against its
 # SHA-256), for the instruction-count gate `cargo xtask bench-gate`.
+# With --mcpfs it also installs fuse3 (`fusermount3`) and loads the fuse
+# module if `/dev/fuse` is missing, for the mcpfs compatibility test
+# (`cargo xtask mcpfs`).
 # Safe to run again: it skips what is there.
 #
 #   .github/boat/setup            # `.github/boat/run` does this before the command
 #   .github/boat/setup --audit
 #   .github/boat/setup --bench    # with --audit too, if both are wanted
+#   .github/boat/setup --mcpfs    # before `cargo xtask mcpfs`
 #   .github/boat/setup --audit-only
 #
 # Prebuilt binaries go to ~/.local/bin. On a GitHub Actions runner it adds
@@ -29,13 +33,15 @@ IAI_CALLGRIND_RUNNER_SHA256=436feddb83ec916ddaf401dd1cea45aa329745067e8136a774b2
 
 audit=0
 bench=0
+mcpfs=0
 build=1
 for arg in "$@"; do
   case "$arg" in
     --audit) audit=1 ;;
     --audit-only) audit=1; build=0 ;;
     --bench) bench=1 ;;
-    *) echo "usage: .github/boat/setup [--audit | --audit-only] [--bench]" >&2; exit 2 ;;
+    --mcpfs) mcpfs=1 ;;
+    *) echo "usage: .github/boat/setup [--audit | --audit-only] [--bench] [--mcpfs]" >&2; exit 2 ;;
   esac
 done
 
@@ -53,6 +59,7 @@ if [ "$build" = 1 ]; then
   need=()
   pkgs=(build-essential pkg-config libssl-dev protobuf-compiler curl ca-certificates git jq)
   [ "$bench" = 0 ] || pkgs+=(valgrind)
+  [ "$mcpfs" = 0 ] || pkgs+=(fuse3)
   for pkg in "${pkgs[@]}"; do
     dpkg -s "$pkg" >/dev/null 2>&1 || need+=("$pkg")
   done
@@ -102,6 +109,17 @@ if [ "$bench" = 1 ]; then
     rm -rf "$tmp"
   fi
   echo "iai-callgrind-runner $(cat "$bin/iai-callgrind-runner.version")"
+fi
+
+if [ "$mcpfs" = 1 ]; then
+  # FUSE for mcpfs: the device, and fusermount3 to mount it without root.
+  [ -e /dev/fuse ] || sudo modprobe fuse 2>/dev/null || true
+  if [ -e /dev/fuse ]; then
+    ls -l /dev/fuse
+  else
+    echo "no /dev/fuse: FUSE is not available on this machine" >&2
+  fi
+  fusermount3 -V
 fi
 
 if [ "$audit" = 1 ] && ! cargo-audit --version 2>/dev/null | grep " $AUDIT_VERSION$" >/dev/null; then

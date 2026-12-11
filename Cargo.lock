@@ -2320,6 +2320,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
+ "synthetic-supergraph",
  "thiserror 2.0.18",
  "tier1-cache",
  "tokio",
