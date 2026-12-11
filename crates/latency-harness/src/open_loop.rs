@@ -835,6 +835,9 @@ struct Record {
     ok: Vec<u64>,
     /// The successful requests scheduled [`SETTLE`] or more into the step.
     settled: Vec<u64>,
+    /// How late the successful requests were sent, past their scheduled
+    /// start, in ns ([`StepReport::send_lag_us`]).
+    send_lag: Vec<u64>,
     shed: Vec<u64>,
     /// The `503`s' time in the engine, and that less their wait, in ns.
     shed_server: Vec<u64>,
@@ -1090,6 +1093,12 @@ pub struct StepReport {
     /// The successful requests scheduled [`SETTLE`] or more into the step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_latency_us: Option<Latency>,
+    /// The successful requests, from their scheduled start to when the load
+    /// generator began sending them: its own lateness (a timer fired late on
+    /// a busy core), or the session's previous request still out. Part of
+    /// `latency_us`, and not the engine's (#181).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_lag_us: Option<Latency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ideal_hits: Option<IdealHits>,
     /// The stages of the step's traced requests, with stages on.
@@ -1364,6 +1373,7 @@ pub async fn run(
                 reconnects: record.reconnects,
                 rss,
                 settled_latency_us: latency(record.settled),
+                send_lag_us: latency(record.send_lag),
                 ideal_hits: record.hits.report(),
                 stages,
                 token_cache,
@@ -1690,6 +1700,7 @@ async fn steps_of(
             let node = ctx.node();
             let prepared = ctx.prepare(index, &s, node, true);
             tokio::time::sleep_until(at).await;
+            let send_lag = u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX);
             let token_hit = s.token_hit(node);
             let (result, opened, tier1_hit, trace_id) = match prepared {
                 Ok(p) => {
@@ -1710,6 +1721,7 @@ async fn steps_of(
                     token_hit,
                 });
                 if record.add(ctx.kinds[index], result, latency) {
+                    record.send_lag.push(send_lag);
                     if settled {
                         record.settled.push(ns);
                     }
@@ -2113,6 +2125,10 @@ mod tests {
             assert_eq!(step.errors + step.shed + step.reconnects, 0, "{step:?}");
             assert!(step.requests > 0 && step.latency_us.is_some(), "{step:?}");
             assert!(step.goodput_rps > 0.0);
+            // Each request is sent before it is answered: its lag is part of
+            // its latency.
+            let (lag, latency) = (step.send_lag_us.as_ref(), step.latency_us.as_ref());
+            assert!(lag.unwrap().max <= latency.unwrap().max, "{step:?}");
         }
         let json = serde_json::to_value(&report).unwrap();
         for field in [
@@ -2124,6 +2140,7 @@ mod tests {
             "shed_latency_us",
             "goodput_rps",
             "connections_open",
+            "send_lag_us",
         ] {
             assert!(json["steps"][0].get(field).is_some(), "{field}");
         }

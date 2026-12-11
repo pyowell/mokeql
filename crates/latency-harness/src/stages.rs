@@ -561,6 +561,15 @@ pub struct StepStages {
     /// End to end minus the connector round trip.
     pub engine_overhead_us: Option<Latency>,
     pub server_total_us: Option<Latency>,
+    /// The root span minus the connector round trip, per request: the
+    /// engine's own server-side time ([`ENGINE_OVERHEAD_SERVER`]; #181).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_server_us: Option<Latency>,
+    /// End to end minus the root span, per request: the load generator,
+    /// loopback, and the engine before its root span opens and after it
+    /// closes ([`OUTSIDE_SERVER`]; #181).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_server_us: Option<Latency>,
     /// Complete traces whose `normalize` was a hit ([`TIER1_HIT_BELOW_NS`]).
     pub tier1_hit_pct: Option<f64>,
     /// [`JWT_CLAIMS_SPAN`] of the requests whose token the verified-token
@@ -589,6 +598,8 @@ pub fn step_stages(
     let mut connector = Vec::new();
     let mut overhead = Vec::new();
     let mut server = Vec::new();
+    let mut engine_server = Vec::new();
+    let mut outside_server = Vec::new();
     let mut tier1_hits = 0_u64;
     for request in traced {
         let Some((spans, &shape)) = traces
@@ -623,6 +634,8 @@ pub fn step_stages(
         connector.push(stages.connector());
         overhead.push(request.latency_ns.saturating_sub(stages.connector()));
         server.push(stages.server_total);
+        engine_server.push(stages.server_total.saturating_sub(stages.connector()));
+        outside_server.push(request.latency_ns.saturating_sub(stages.server_total));
     }
     #[allow(clippy::cast_precision_loss, reason = "counts of traces")]
     let pct =
@@ -641,6 +654,8 @@ pub fn step_stages(
         connector_round_trip_us: summary(connector),
         engine_overhead_us: summary(overhead),
         server_total_us: summary(server),
+        engine_server_us: summary(engine_server),
+        outside_server_us: summary(outside_server),
     }
 }
 
@@ -770,6 +785,38 @@ mod tests {
         let none = step_stages(&[], &must_miss, &traces, &[Shape::Graphql], 20);
         assert_eq!((none.complete, none.tier1_hit_pct), (0, None));
         assert!(none.connector_round_trip_us.is_none());
+        assert!(none.engine_server_us.is_none() && none.outside_server_us.is_none());
+    }
+
+    /// A step's traced requests split end to end three ways (#181): the
+    /// connector round trip, the rest of the root span (the engine's own
+    /// server-side time), and the time outside the root span.
+    #[test]
+    fn a_step_s_traces_split_end_to_end_at_the_root_span_and_the_connector() {
+        // Roots of 1,000 and 1,500 µs, each with a 600 µs connector round trip.
+        let mut long = trace();
+        long.retain(|s| s.name != "/graphql");
+        long.push(span("/graphql", 0, 1500));
+        let traces = HashMap::from([(1, trace()), (2, long)]);
+        let traced = [
+            TracedRequest {
+                trace_id: 1,
+                request: 0,
+                latency_ns: 1_100_000,
+            },
+            TracedRequest {
+                trace_id: 2,
+                request: 0,
+                latency_ns: 2_300_000,
+            },
+        ];
+        let step = step_stages(&traced, &HashSet::new(), &traces, &[Shape::Graphql], 20);
+        let span_of = |l: Option<&Latency>| l.map(|l| (l.min, l.max)).unwrap();
+        assert_eq!(span_of(step.server_total_us.as_ref()), (1000.0, 1500.0));
+        assert_eq!(span_of(step.engine_server_us.as_ref()), (400.0, 900.0));
+        assert_eq!(span_of(step.outside_server_us.as_ref()), (100.0, 800.0));
+        // The client's end to end less the connector, for comparison.
+        assert_eq!(span_of(step.engine_overhead_us.as_ref()), (500.0, 1700.0));
     }
 
     #[test]

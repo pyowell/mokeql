@@ -266,6 +266,30 @@ pub struct Point {
     pub connector_p50_us: Option<f64>,
     pub connector_p99_us: Option<f64>,
     pub engine_overhead_p99_us: Option<f64>,
+    /// Where end to end went, beside the connector round trip (#181): the
+    /// engine's root span (`server_total`), that less the connector round
+    /// trip (`engine_server`, the engine's own server-side time), end to end
+    /// less the root span (`outside_server`: the load generator, loopback,
+    /// and the engine before its root span opens), all from the traced
+    /// requests; and the load generator's send lag, from every successful
+    /// request (`open_loop::StepReport::send_lag_us`). `None` in reports
+    /// made before #181.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_total_p50_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_total_p99_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_server_p50_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_server_p99_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_server_p50_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_server_p99_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_lag_p50_us: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_lag_p99_us: Option<f64>,
     /// The JWT stage (`authentication_middleware`).
     pub auth_p50_us: Option<f64>,
     pub auth_p99_us: Option<f64>,
@@ -326,6 +350,14 @@ impl Point {
             connector_p50_us: stage(|s| s.connector_round_trip_us.as_ref(), |l| l.p50),
             connector_p99_us: stage(|s| s.connector_round_trip_us.as_ref(), |l| l.p99),
             engine_overhead_p99_us: stage(|s| s.engine_overhead_us.as_ref(), |l| l.p99),
+            server_total_p50_us: stage(|s| s.server_total_us.as_ref(), |l| l.p50),
+            server_total_p99_us: stage(|s| s.server_total_us.as_ref(), |l| l.p99),
+            engine_server_p50_us: stage(|s| s.engine_server_us.as_ref(), |l| l.p50),
+            engine_server_p99_us: stage(|s| s.engine_server_us.as_ref(), |l| l.p99),
+            outside_server_p50_us: stage(|s| s.outside_server_us.as_ref(), |l| l.p50),
+            outside_server_p99_us: stage(|s| s.outside_server_us.as_ref(), |l| l.p99),
+            send_lag_p50_us: lat(step.send_lag_us.as_ref(), |l| l.p50),
+            send_lag_p99_us: lat(step.send_lag_us.as_ref(), |l| l.p99),
             auth_p50_us: stage(|s| s.auth_us.as_ref(), |l| l.p50),
             auth_p99_us: stage(|s| s.auth_us.as_ref(), |l| l.p99),
             jwt_claims_p50_us: stage(|s| s.jwt_claims_us.as_ref(), |l| l.p50),
@@ -470,6 +502,28 @@ pub struct Level {
     pub p99_vs_at_bound_pct: Option<Paired>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connector_p99_vs_at_bound_pct: Option<Paired>,
+    /// Where the time of a step over the bound went, against the same step
+    /// of the same round's run at the bound (#181): the engine's server-side
+    /// total less the connector round trip, end to end less that total, and
+    /// the load generator's send lag ([`Point`]). Reported beside the judge
+    /// and never judged: [`judge_at_bound`] reads none of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_server_p50_vs_at_bound_pct: Option<Paired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_server_p99_vs_at_bound_pct: Option<Paired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_server_p50_vs_at_bound_pct: Option<Paired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_server_p99_vs_at_bound_pct: Option<Paired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_lag_p50_vs_at_bound_pct: Option<Paired>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_lag_p99_vs_at_bound_pct: Option<Paired>,
+    /// H6's pair (#181): each round's figures at this step, where end to end
+    /// went, in the order of the runs. Empty for every other kind of run,
+    /// and in reports made before #181.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_per_round: Vec<RoundTime>,
     /// Summed over the rounds.
     pub errors: u64,
     pub shed: u64,
@@ -495,6 +549,47 @@ pub struct Level {
     pub token_cache: Option<crate::cache_stats::StepTokenCache>,
     pub rounds: usize,
     pub status: Status,
+}
+
+/// One round's step, split where end to end went (#181), in µs: what the
+/// client saw, the connector round trip, the engine's root span and that
+/// less the connector, end to end less the root span, and the load
+/// generator's send lag ([`Point`]).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoundTime {
+    pub round: usize,
+    pub p50_us: Option<f64>,
+    pub p99_us: Option<f64>,
+    pub connector_p50_us: Option<f64>,
+    pub connector_p99_us: Option<f64>,
+    pub server_total_p50_us: Option<f64>,
+    pub server_total_p99_us: Option<f64>,
+    pub engine_server_p50_us: Option<f64>,
+    pub engine_server_p99_us: Option<f64>,
+    pub outside_server_p50_us: Option<f64>,
+    pub outside_server_p99_us: Option<f64>,
+    pub send_lag_p50_us: Option<f64>,
+    pub send_lag_p99_us: Option<f64>,
+}
+
+impl RoundTime {
+    fn of(round: usize, p: &Point) -> Self {
+        Self {
+            round,
+            p50_us: p.p50_us,
+            p99_us: p.p99_us,
+            connector_p50_us: p.connector_p50_us,
+            connector_p99_us: p.connector_p99_us,
+            server_total_p50_us: p.server_total_p50_us,
+            server_total_p99_us: p.server_total_p99_us,
+            engine_server_p50_us: p.engine_server_p50_us,
+            engine_server_p99_us: p.engine_server_p99_us,
+            outside_server_p50_us: p.outside_server_p50_us,
+            outside_server_p99_us: p.outside_server_p99_us,
+            send_lag_p50_us: p.send_lag_p50_us,
+            send_lag_p99_us: p.send_lag_p99_us,
+        }
+    }
 }
 
 /// Where a run's light step comes from ([`light_step`]).
@@ -647,6 +742,22 @@ fn level(
         p50_vs_at_bound_pct: against(at_bound, |p| p.p50_us),
         p99_vs_at_bound_pct: against(at_bound, |p| p.p99_us),
         connector_p99_vs_at_bound_pct: against(at_bound, |p| p.connector_p99_us),
+        engine_server_p50_vs_at_bound_pct: against(at_bound, |p| p.engine_server_p50_us),
+        engine_server_p99_vs_at_bound_pct: against(at_bound, |p| p.engine_server_p99_us),
+        outside_server_p50_vs_at_bound_pct: against(at_bound, |p| p.outside_server_p50_us),
+        outside_server_p99_vs_at_bound_pct: against(at_bound, |p| p.outside_server_p99_us),
+        send_lag_p50_vs_at_bound_pct: against(at_bound, |p| p.send_lag_p50_us),
+        send_lag_p99_vs_at_bound_pct: against(at_bound, |p| p.send_lag_p99_us),
+        time_per_round: if matches!(runs[0].kind, RunKind::AtBound | RunKind::OverBound)
+            && runs.iter().any(|r| {
+                r.steps[k].engine_server_p99_us.is_some() || r.steps[k].send_lag_p99_us.is_some()
+            }) {
+            runs.iter()
+                .map(|r| RoundTime::of(r.round, &r.steps[k]))
+                .collect()
+        } else {
+            Vec::new()
+        },
         errors: runs.iter().map(|r| r.steps[k].errors).sum(),
         shed: runs.iter().map(|r| r.steps[k].shed).sum(),
         refused: runs.iter().map(|r| r.steps[k].refused).sum(),
@@ -2548,11 +2659,19 @@ pub fn summarize(report: &FleetReport) {
                 .map_or_else(String::new, |p99| {
                     format!(
                         "against the run at the bound (the judge): p50 {}, p99 {} ({} rounds \
-                         within), connector p99 {}; {} refused; ",
+                         within), connector p99 {}; not judged: server total less connector p50 {}, \
+                         p99 {}, outside the server p50 {}, p99 {}, send lag p50 {}, p99 {}; \
+                         {} refused; ",
                         pct(l.p50_vs_at_bound_pct.as_ref()),
                         pct(Some(p99)),
                         within(Some(p99)),
                         pct(l.connector_p99_vs_at_bound_pct.as_ref()),
+                        pct(l.engine_server_p50_vs_at_bound_pct.as_ref()),
+                        pct(l.engine_server_p99_vs_at_bound_pct.as_ref()),
+                        pct(l.outside_server_p50_vs_at_bound_pct.as_ref()),
+                        pct(l.outside_server_p99_vs_at_bound_pct.as_ref()),
+                        pct(l.send_lag_p50_vs_at_bound_pct.as_ref()),
+                        pct(l.send_lag_p99_vs_at_bound_pct.as_ref()),
                         l.refused,
                     )
                 });
@@ -2587,6 +2706,28 @@ pub fn summarize(report: &FleetReport) {
                 show(l.ideal_verified_token_hit_pct, " %"),
                 l.status
             ));
+            // H6's pair, round by round: where end to end went (#181).
+            for t in &l.time_per_round {
+                say(format!(
+                    "  {name} {} % round {}, p50 / p99: end to end {} / {}, connector {} / \
+                     {}, server total {} / {}, server total less connector {} / {}, outside the \
+                     server {} / {}, send lag {} / {}",
+                    l.percent,
+                    t.round,
+                    show(t.p50_us, " us"),
+                    show(t.p99_us, " us"),
+                    show(t.connector_p50_us, " us"),
+                    show(t.connector_p99_us, " us"),
+                    show(t.server_total_p50_us, " us"),
+                    show(t.server_total_p99_us, " us"),
+                    show(t.engine_server_p50_us, " us"),
+                    show(t.engine_server_p99_us, " us"),
+                    show(t.outside_server_p50_us, " us"),
+                    show(t.outside_server_p99_us, " us"),
+                    show(t.send_lag_p50_us, " us"),
+                    show(t.send_lag_p99_us, " us"),
+                ));
+            }
         }
     }
     for d in &report.token_cache_full {
@@ -3053,6 +3194,232 @@ mod tests {
         }
         let at_only: Vec<&RunRecord> = runs.iter().filter(|r| r.kind == RunKind::AtBound).collect();
         assert_eq!(h6_status(&at_only, Some(&pass)), Status::NotMeasured);
+    }
+
+    /// Where end to end went at one step (#181), p50 and p99 in µs.
+    #[derive(Clone, Copy)]
+    struct Split {
+        engine_server: (f64, f64),
+        outside_server: (f64, f64),
+        send_lag: (f64, f64),
+    }
+
+    /// Sets the 100 % step of each run of `runs` to `at` for the runs at the
+    /// bound and `over` for the others; the root span is the engine's time
+    /// plus a 1,000 µs connector round trip.
+    fn split_at_100(runs: &mut [RunRecord], at: Split, over: Split) {
+        for r in runs {
+            let split = if r.kind == RunKind::AtBound { at } else { over };
+            let step = &mut r.steps[1];
+            (step.engine_server_p50_us, step.engine_server_p99_us) =
+                (Some(split.engine_server.0), Some(split.engine_server.1));
+            step.server_total_p99_us = Some(split.engine_server.1 + 1_000.0);
+            (step.outside_server_p50_us, step.outside_server_p99_us) =
+                (Some(split.outside_server.0), Some(split.outside_server.1));
+            (step.send_lag_p50_us, step.send_lag_p99_us) =
+                (Some(split.send_lag.0), Some(split.send_lag.1));
+        }
+    }
+
+    /// The engine's server-side total less the connector round trip, end to
+    /// end less that total and the send lag are paired with the run at the
+    /// bound like the connector's p99, per round (#181), and judge nothing:
+    /// the levels' statuses and H6's verdict are those of the same runs
+    /// without them.
+    #[test]
+    fn the_split_of_end_to_end_is_paired_with_the_run_at_the_bound_and_never_judged() {
+        for (at_100, over_100) in [
+            ((40_000.0, 8_000.0), (41_000.0, 8_080.0)),
+            ((40_000.0, 8_000.0), (48_000.0, 8_080.0)),
+            ((40_000.0, 8_000.0), (48_000.0, 9_000.0)),
+        ] {
+            let plain = bound_rounds(at_100, over_100);
+            let mut split = plain.clone();
+            split_at_100(
+                &mut split,
+                Split {
+                    engine_server: (500.0, 1_000.0),
+                    outside_server: (2_000.0, 30_000.0),
+                    send_lag: (20.0, 50.0),
+                },
+                Split {
+                    engine_server: (600.0, 4_000.0),
+                    outside_server: (2_100.0, 36_000.0),
+                    send_lag: (30.0, 75.0),
+                },
+            );
+            let ((plain_levels, plain_h6), (levels, h6)) =
+                (bound_judged(&plain), bound_judged(&split));
+            let statuses =
+                |l: &Levels| -> Vec<Status> { l.over_bound.iter().map(|l| l.status).collect() };
+            assert_eq!(statuses(&levels), statuses(&plain_levels));
+            assert_eq!(
+                (h6.status, &h6.measured, &h6.spread),
+                (plain_h6.status, &plain_h6.measured, &plain_h6.spread)
+            );
+
+            let last = levels.over_bound.last().unwrap();
+            let ratio = |p: Option<&Paired>| p.map(|p| (p.per_round.clone(), p.median));
+            assert_eq!(
+                ratio(last.engine_server_p50_vs_at_bound_pct.as_ref()),
+                Some((vec![120.0; 3], 120.0))
+            );
+            assert_eq!(
+                ratio(last.engine_server_p99_vs_at_bound_pct.as_ref()),
+                Some((vec![400.0; 3], 400.0))
+            );
+            assert_eq!(
+                ratio(last.outside_server_p99_vs_at_bound_pct.as_ref()),
+                Some((vec![120.0; 3], 120.0))
+            );
+            assert_eq!(
+                ratio(last.send_lag_p99_vs_at_bound_pct.as_ref()),
+                Some((vec![150.0; 3], 150.0))
+            );
+            assert_eq!(
+                ratio(last.outside_server_p50_vs_at_bound_pct.as_ref()),
+                Some((vec![105.0; 3], 105.0))
+            );
+            assert_eq!(
+                ratio(last.send_lag_p50_vs_at_bound_pct.as_ref()),
+                Some((vec![150.0; 3], 150.0))
+            );
+            // Each round's figures, in the order of the runs, at and over.
+            let rounds: Vec<(usize, Option<f64>, Option<f64>)> = last
+                .time_per_round
+                .iter()
+                .map(|t| (t.round, t.engine_server_p99_us, t.server_total_p99_us))
+                .collect();
+            assert_eq!(
+                rounds,
+                [1_usize, 2, 3].map(|r| (r, Some(4_000.0), Some(5_000.0)))
+            );
+            assert_eq!(last.time_per_round[0].p99_us, Some(over_100.0));
+            assert_eq!(last.time_per_round[0].connector_p99_us, Some(over_100.1));
+            let at_last = levels.at_bound.last().unwrap();
+            assert_eq!(at_last.time_per_round.len(), 3);
+            assert_eq!(
+                at_last.time_per_round[2].engine_server_p99_us,
+                Some(1_000.0)
+            );
+            assert!(at_last.engine_server_p99_vs_at_bound_pct.is_none());
+            // The 10 % steps had no such figures.
+            assert!(levels.over_bound[0].time_per_round.is_empty());
+            assert!(
+                levels.over_bound[0]
+                    .engine_server_p99_vs_at_bound_pct
+                    .is_none()
+            );
+        }
+    }
+
+    /// Only H6's pair keeps each round's split (#181); the other runs' levels
+    /// do not, though their steps have it.
+    #[test]
+    fn only_the_runs_at_and_over_the_bound_keep_each_round_s_split() {
+        let mut steps = vec![at(10, 1.0, 1.0, 1.0)];
+        steps[0].engine_server_p99_us = Some(500.0);
+        steps[0].send_lag_p99_us = Some(50.0);
+        let one_node = record(point(1.0, 1.0, 1.0), steps.clone());
+        assert!(levels(&[&one_node], &[])[0].time_per_round.is_empty());
+        let at_bound = RunRecord {
+            kind: RunKind::AtBound,
+            ..record(point(1.0, 1.0, 1.0), steps)
+        };
+        assert_eq!(levels(&[&at_bound], &[])[0].time_per_round.len(), 1);
+    }
+
+    /// A step's split of end to end (#181) comes from its stages and its
+    /// send lag, and a step with no stages has none.
+    #[test]
+    fn a_point_carries_where_its_step_s_time_went() {
+        let latency = |p50: f64, p99: f64| {
+            serde_json::json!({
+                "min": 1.0, "mean": p50, "p50": p50, "p95": p99, "p99": p99, "p99_9": p99,
+                "max": p99,
+            })
+        };
+        let step = |stages: bool| -> StepReport {
+            let mut json = serde_json::json!({
+                "percent": 100, "offered_rps": 10.0, "seconds": 1, "scheduled": 10,
+                "requests": 10, "errors": 0, "error_samples": [], "shed": 0,
+                "latency_us": latency(3_000.0, 9_000.0), "goodput_rps": 10.0,
+                "connections_open": 1, "reconnects": 0,
+                "send_lag_us": latency(20.0, 90.0),
+            });
+            if stages {
+                json["stages"] = serde_json::json!({
+                    "one_in": 1, "traced": 10, "complete": 10,
+                    "connector_round_trip_us": latency(1_000.0, 2_000.0),
+                    "engine_overhead_us": latency(2_000.0, 7_000.0),
+                    "server_total_us": latency(1_500.0, 4_000.0),
+                    "engine_server_us": latency(500.0, 2_000.0),
+                    "outside_server_us": latency(1_500.0, 5_000.0),
+                });
+            }
+            serde_json::from_value(json).unwrap()
+        };
+        let p = Point::of(&step(true));
+        assert_eq!(
+            (p.server_total_p50_us, p.server_total_p99_us),
+            (Some(1_500.0), Some(4_000.0))
+        );
+        assert_eq!(
+            (p.engine_server_p50_us, p.engine_server_p99_us),
+            (Some(500.0), Some(2_000.0))
+        );
+        assert_eq!(
+            (p.outside_server_p50_us, p.outside_server_p99_us),
+            (Some(1_500.0), Some(5_000.0))
+        );
+        assert_eq!(
+            (p.send_lag_p50_us, p.send_lag_p99_us),
+            (Some(20.0), Some(90.0))
+        );
+        let p = Point::of(&step(false));
+        assert_eq!(
+            (p.engine_server_p99_us, p.server_total_p99_us),
+            (None, None)
+        );
+        assert_eq!(p.send_lag_p99_us, Some(90.0));
+    }
+
+    /// #176's report, made before the split of end to end (#181), judged
+    /// again: every level and target keeps its verdict, and its levels have
+    /// no split.
+    #[test]
+    fn the_h6_report_of_176_is_judged_again_to_the_same_verdicts() {
+        let text = include_str!(
+            "../../../docs/adr/0020/as-built/176-h6-against-the-run-at-the-bound.json"
+        );
+        let file: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut report: FleetReport = serde_json::from_value(file["report"].clone()).unwrap();
+        let (old_levels, old_targets) = (report.levels.clone(), report.targets.clone());
+        judge_runs(&mut report);
+        let changes = verdict_changes(&old_levels, &old_targets, &report.levels, &report.targets);
+        assert!(!changes.is_empty());
+        assert!(
+            changes.iter().all(|c| c.ends_with("(same)")),
+            "{changes:#?}"
+        );
+        let h6 = report.targets.iter().find(|v| v.target == "H6").unwrap();
+        assert_eq!(h6.status, Status::BackendBound);
+        let old_h6 = old_targets.iter().find(|v| v.target == "H6").unwrap();
+        assert_eq!(h6.measured, old_h6.measured);
+        for l in report
+            .levels
+            .over_bound
+            .iter()
+            .chain(&report.levels.at_bound)
+        {
+            assert!(l.time_per_round.is_empty());
+            assert!(l.engine_server_p99_vs_at_bound_pct.is_none());
+        }
+        let last = report.levels.over_bound.last().unwrap();
+        assert_eq!(
+            last.p99_vs_at_bound_pct.as_ref().map(|p| p.median),
+            Some(1_223.6)
+        );
     }
 
     /// #165's reports, made before the run at the bound, judged again: H6
