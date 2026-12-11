@@ -413,6 +413,7 @@ mod tests {
             connected: 1_000,
             connect_errors: 0,
             connect_error_samples: Vec::new(),
+            load_generator: Default::default(),
             connect_shed: 0,
             connect_refused: 0,
             connect_s: 1.0,
