@@ -9,6 +9,21 @@ Heavy work for MokeQL runs on throwaway [boat](https://docs.boat.dev/llms.txt) s
 | `starts-left` | Prints the sandbox starts left (`boat limits --json`). `--min N --wait S` waits for at least N, then gives up (exit 8). It needs a boat login, so it runs on a developer's machine, not in CI. |
 | `wait-for-restore` | Waits until boat has restored the disk of a machine started from a snapshot, so nothing heavy runs before that. On a fresh machine it does nothing. |
 
+### What `run`'s exit status means
+
+| Exit | Meaning |
+| --- | --- |
+| the command's | The command ran and ended: boat's `exit` frame brought its exit code (0 when it passed). A boat error frame before it does not change that. |
+| 2 | Usage, a bad setting, or `jq` missing. |
+| 3 | The worktree holds a file that looks secret or real; nothing was sent. |
+| 4 | **Infrastructure, not a product failure:** boat started no sandbox. `run` prints what `boat new` printed (boat's reason) and deletes any sandbox it names. Retry in a few minutes. |
+| 6 | The sandbox has less than `BOAT_MIN_FREE_GB` free on `/home/user`; the command did not run. |
+| 8 | Too few sandbox starts left after `BOAT_STARTS_WAIT` (`starts-left`). |
+| 75 | **Infrastructure, not a product failure:** boat failed after the sandbox started: `boat push` failed, or instead of the command's exit code boat sent an `error` frame (`box_direct_failed`, `box_unresponsive`, ...) or an `exit` frame without one (status `lost`). Rerun on the same commit; record it on its `flaky:` issue. A command that itself exits 75 keeps 75, without the message. |
+| 130 | Interrupted. |
+
+After every run, `run` deletes the sandbox and checks with `boat list` that it is gone, three tries at most. When it is still listed, or the list cannot be read (during a boat outage), it prints two lines starting `!!!` with the command to delete it by hand; the exit status stays the command's.
+
 ## The one command
 
 `cargo xtask pr` (`xtask/src/main.rs`) is what to run before pushing, and what the Checks and Main workflows run:
