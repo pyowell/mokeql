@@ -127,6 +127,8 @@ struct ServerOptions {
     admission: engine::AdmissionSettings,
 }
 
+mod mcp_stdio;
+
 /// What the command line asks for: run the engine (no subcommand), or one of
 /// MokeQL's subcommands.
 enum CommandLine {
@@ -134,6 +136,7 @@ enum CommandLine {
     /// `mokeql migrate`: convert metadata written for the upstream engine
     /// (ADR 0011).
     Migrate(mokeql_migrate::Args),
+    McpStdio(mcp_stdio::Args),
 }
 
 /// Parses the command line. The engine's options are required only without
@@ -141,10 +144,14 @@ enum CommandLine {
 fn parse_command_line() -> CommandLine {
     let mut command = ServerOptions::command()
         .subcommand(mokeql_migrate::Args::command())
+        .subcommand(mcp_stdio::Args::command())
         .subcommand_negates_reqs(true)
         .disable_help_subcommand(true);
     let matches = command.get_matches_mut();
     let parsed = match matches.subcommand() {
+        Some(("mcp-stdio", args)) => {
+            mcp_stdio::Args::from_arg_matches(args).map(CommandLine::McpStdio)
+        }
         Some((_, migrate)) => {
             mokeql_migrate::Args::from_arg_matches(migrate).map(CommandLine::Migrate)
         }
@@ -159,6 +166,7 @@ async fn main() {
     let server_options = match parse_command_line() {
         CommandLine::Serve(server_options) => server_options,
         CommandLine::Migrate(args) => std::process::exit(mokeql_migrate::main(&args)),
+        CommandLine::McpStdio(args) => return mcp_stdio::run(args).await,
     };
     let export_traces_stdout = if server_options.export_traces_stdout {
         tracing_util::ExportTracesStdout::Enable

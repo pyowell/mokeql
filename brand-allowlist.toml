@@ -85,6 +85,7 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/engine/Cargo.toml" = 8
 "crates/engine/benches/execute.rs" = 1
 "crates/engine/benches/iai_execute.rs" = 1
+"crates/engine/bin/engine/mcp_stdio.rs" = 3
 "crates/engine/src/mcp_route.rs" = 2
 "crates/engine/src/middleware.rs" = 3
 "crates/engine/src/routes.rs" = 2

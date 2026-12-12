@@ -29,6 +29,7 @@ use crate::jsonrpc::{
 use crate::tools::CompiledTool;
 
 mod legacy;
+pub(crate) mod stdio;
 
 /// The MCP headers' names, lowercase as `HeaderMap` holds them.
 pub(crate) const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -141,10 +142,9 @@ pub async fn handle(
     match read_request::<_, false>(&mcp_headers, &body, envelope) {
         Err(rejection) => error_response(rejection.status, rejection.id, &rejection.error),
         Ok(None) => notification_response(),
-        Ok(Some((request, _))) => match dispatch(catalog, engine, session, &request) {
-            Reply::Result(prebuilt) => prebuilt_response(request.id, prebuilt),
-            Reply::Error(error) => reply_error(request.id, &error),
-        },
+        Ok(Some((request, _))) => {
+            dispatch(catalog, engine, session, &request).into_response(request.id)
+        }
     }
 }
 
@@ -665,7 +665,7 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
 }
 
 /// Step 7: the answer from the role's catalog. Only JSON-RPC: the HTTP adapter
-/// (and, from phase 4, stdio) turns it into a response. `tools/call` never gets
+/// (and stdio) turns it into a response. `tools/call` never gets
 /// here: `call_response` answers it.
 pub(crate) fn dispatch<'c>(
     catalog: &'c RoleCatalog,
@@ -708,6 +708,16 @@ pub(crate) fn dispatch<'c>(
 pub(crate) enum Reply<'c> {
     Result(&'c Prebuilt),
     Error(RpcError),
+}
+
+impl Reply<'_> {
+    #[inline]
+    fn into_response(self, id: &RawValue) -> Response {
+        match self {
+            Self::Result(prebuilt) => prebuilt_response(id, prebuilt),
+            Self::Error(error) => reply_error(id, &error),
+        }
+    }
 }
 
 /// `{"supported": [...]}`, the versions this server serves.

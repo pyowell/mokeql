@@ -10,4 +10,4 @@ Spec: [07 Rust only](../spec/07-rust-only.md), [10 MCP frontend design](../spec/
 
 ## Notes as built
 
-None yet.
+- [As built: MCP over stdio](0007/as-built/207-mcp-stdio.md)

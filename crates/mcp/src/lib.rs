@@ -1,4 +1,4 @@
-//! MokeQL's MCP frontend at `/mcp`: one deep module behind four functions
+//! MokeQL's MCP frontend for HTTP and stdio: one deep module
 //! (`docs/adr/0016-crates-mcp-shape.md`).
 //!
 //! - [`Catalog::new`], built at startup beside the JSON:API catalog: per role, the
@@ -16,10 +16,11 @@
 //! - [`check_origin`], run before authentication: a present, invalid `Origin` is `403`.
 //! - [`handle`], which answers one POST for an already resolved session: the MCP
 //!   2026-07-28 header and `_meta` checks, JSON-RPC, and the reply.
+//! - [`handle_stdio`], which answers a single JSON-RPC line for a local session.
 //! - [`middleware_error_response`], which shapes the auth layers' errors.
 //!
 //! Behind them, `handle` checks HTTP things and calls the private `dispatch`, which
-//! knows only JSON-RPC; `mokeql mcp-stdio` (phase 4) is its second adapter.
+//! knows only JSON-RPC. Both adapters share dispatch and tool execution.
 //!
 //! The request path, in order (ADR 0016; the engine's route file does 1 to 3):
 //!
@@ -76,6 +77,7 @@ pub use catalog::{Catalog, Warning};
 pub use decode::{DecodedCall, ToolError};
 #[doc(hidden)]
 pub use decoded_calls::{decoded_call_entries, decoded_call_weight};
+pub use handle::stdio::handle_stdio;
 pub use handle::{
     EngineContext, ToolsCallRead, handle, middleware_error_response, overloaded_response,
 };
