@@ -11,7 +11,7 @@ Decided Nov 9, 2026 (spec v0.5). Spec: [08 Rebranding](../spec/08-rebranding.md)
 ## Consequences
 
 - Clients and metadata written for Hasura do not work unchanged. Existing metadata is converted once by `mokeql migrate` ([ADR 0011](0011-one-time-hasura-metadata-converter.md)); the engine still accepts no old names.
-- The JWT claims namespace and the JSON Schema `$id` base need a MokeQL-owned domain. Paul does not own one yet ([#33](https://github.com/pyowell/mokeql/issues/33), open), so they use `mokeql.example`, marked `PLACEHOLDER: domain not chosen, see #33` wherever it is used.
+- The JWT claims namespace and the JSON Schema `$id` base use `mokeql.com` (Paul, Dec 12, 2026, [#33](https://github.com/pyowell/mokeql/issues/33)).
 
 ## Notes as built
 

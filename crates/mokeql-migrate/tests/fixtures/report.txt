@@ -1,4 +1,4 @@
-tests/fixtures/upstream/auth_config.json: /definition/mode/jwt/claimsConfig/namespace/location: "/claims.jwt.hasura.io" -> "/claims.jwt.mokeql.example"
+tests/fixtures/upstream/auth_config.json: /definition/mode/jwt/claimsConfig/namespace/location: "/claims.jwt.hasura.io" -> "/claims.jwt.mokeql.com"
 tests/fixtures/upstream/auth_config.json: /definition/alternativeModes/0/config/jwt/claimsConfig/locations/x-hasura-default-role: "x-hasura-default-role" -> "x-mokeql-default-role"
 tests/fixtures/upstream/auth_config.json: /definition/alternativeModes/0/config/jwt/claimsConfig/locations/x-hasura-allowed-roles: "x-hasura-allowed-roles" -> "x-mokeql-allowed-roles"
 tests/fixtures/upstream/auth_config.json: /definition/alternativeModes/0/config/jwt/claimsConfig/locations/x-hasura-user-id: "x-hasura-user-id" -> "x-mokeql-user-id"
@@ -17,7 +17,7 @@ tests/fixtures/upstream/metadata.json: /subgraphs/0/objects/10/definition/permis
 tests/fixtures/upstream/metadata.json: /subgraphs/0/objects/11/definition/config/request/headers/additional/hasura-m-auth: "hasura-m-auth" -> "mokeql-plugin-auth"
 tests/fixtures/upstream/metadata.json: /subgraphs/0/objects/1/definition/permissions/0/select/filter/and/1/not/fieldComparison/value/literal: left as is: "x-hasura-hidden"
 tests/fixtures/upstream/metadata.json: /subgraphs/0/objects/8/definition/headers/x-hasura-dev-token: left as is: "x-hasura-dev-token"
-tests/fixtures/upstream/schema_refs.json: /$id: "https://hasura.io/jsonschemas/metadata/TeamConventions" -> "https://mokeql.example/jsonschemas/metadata/TeamConventions"
-tests/fixtures/upstream/schema_refs.json: /properties/model/$ref: "https://hasura.io/jsonschemas/metadata/Model" -> "https://mokeql.example/jsonschemas/metadata/Model"
-tests/fixtures/upstream/schema_refs.json: /properties/url/$ref: "https://hasura.io/jsonschemas/EnvironmentValue" -> "https://mokeql.example/jsonschemas/EnvironmentValue"
+tests/fixtures/upstream/schema_refs.json: /$id: "https://hasura.io/jsonschemas/metadata/TeamConventions" -> "https://mokeql.com/jsonschemas/metadata/TeamConventions"
+tests/fixtures/upstream/schema_refs.json: /properties/model/$ref: "https://hasura.io/jsonschemas/metadata/Model" -> "https://mokeql.com/jsonschemas/metadata/Model"
+tests/fixtures/upstream/schema_refs.json: /properties/url/$ref: "https://hasura.io/jsonschemas/EnvironmentValue" -> "https://mokeql.com/jsonschemas/EnvironmentValue"
 3 files: 18 changes, 4 names left as is; nothing written (pass --output or --in-place to write).

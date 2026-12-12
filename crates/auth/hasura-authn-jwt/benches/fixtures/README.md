@@ -16,7 +16,8 @@ send a worktree that holds a `.pem` file.
 
 ## How they were made
 
-Once, on 2026-12-08, with OpenSSL 3.6:
+Regenerated on 2026-12-12 with OpenSSL 3.6 for the `mokeql.com` namespace (#33).
+The equivalent OpenSSL commands are shown below.
 
 1. `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:<bits> -pkeyopt rsa_keygen_pubexp:65537`
    for 2048 and 3072 bits, then `openssl pkey -pubout` for the public half.
@@ -28,11 +29,11 @@ Once, on 2026-12-08, with OpenSSL 3.6:
    ```json
    {"alg":"RS256","typ":"JWT"}
    {"sub":"bench-user-0001","iss":"https://issuer.example.test","iat":1796688000,"exp":4102444800,
-    "claims.jwt.mokeql.example":{"x-mokeql-default-role":"user","x-mokeql-allowed-roles":["user"],"x-mokeql-user-id":"1"}}
+    "claims.jwt.mokeql.com":{"x-mokeql-default-role":"user","x-mokeql-allowed-roles":["user"],"x-mokeql-user-id":"1"}}
    ```
 
    `exp` is 2100-01-01, so the tokens do not expire under the benches. The
    claims sit in the default claims namespace (`mokeql_brand::JWT_DEFAULT_NAMESPACE`).
 3. Each signature was checked with `openssl dgst -sha256 -verify` against the
-   public key, and the private keys were deleted. They were never committed;
-   new tokens need a new key pair.
+   public key. The private keys existed only in memory and were discarded.
+   New tokens need a new key pair.

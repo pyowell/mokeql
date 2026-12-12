@@ -6,7 +6,7 @@
         "claimsConfig": {
           "namespace": {
             "claimsFormat": "Json",
-            "location": "/claims.jwt.mokeql.example"
+            "location": "/claims.jwt.mokeql.com"
           }
         },
         "tokenLocation": {

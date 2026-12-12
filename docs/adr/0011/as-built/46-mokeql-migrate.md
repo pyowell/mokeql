@@ -13,7 +13,7 @@ Below, "the old prefix" is upstream's `x-` prefix that `mokeql_brand::UPSTREAM_N
 | a `sessionVariable` string, anywhere: permissions, presets, authorization rules, relationship mappings, connector argument presets, trace attribute mappings | old prefix to `x-mokeql-`, the rest of the name kept |
 | each string of a `forward` list (headers a connector link, webhook or hook forwards) | old prefix to `x-mokeql-` |
 | keys of `sessionVariables` (noAuth) and of `claimsConfig.locations` (JWT claim mappings, including the default and allowed role claims) | old prefix to `x-mokeql-` |
-| `claimsConfig.namespace.location` | upstream's default claims namespace token to `mokeql_brand::JWT_DEFAULT_NAMESPACE` (today the `mokeql.example` placeholder, #33) |
+| `claimsConfig.namespace.location` | upstream's default claims namespace token to `mokeql_brand::JWT_DEFAULT_NAMESPACE` (`claims.jwt.mokeql.com`, #33) |
 | `$schema`, `$id`, `$ref` | upstream's metadata schema URLs to `SCHEMA_ID_BASE` and `ENVIRONMENT_VALUE_SCHEMA_ID` |
 | keys of `additional` (headers a hook, link or webhook adds) | upstream's plugin example header to `mokeql_brand::PLUGIN_AUTH_HEADER`, `mokeql-plugin-auth` (new constant) |
 
