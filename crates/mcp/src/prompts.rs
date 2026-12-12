@@ -5,11 +5,12 @@ use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use serde_json::value::RawValue;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::cards::RoleResources;
-use crate::catalog::{Prebuilt, server_info};
+use crate::catalog::{Prebuilt, Warning, server_info};
 use crate::jsonrpc::{Era, INVALID_PARAMS, RpcError, result_head};
 use crate::names::cut;
 use crate::schema::Object;
@@ -182,6 +183,7 @@ impl RolePrompts {
         role: &Role,
         settings: &McpSettings,
         resources: &mut RoleResources,
+        warnings: &mut BTreeSet<Warning>,
     ) -> Option<Box<Self>> {
         let allowed: BTreeMap<_, _> = settings
             .prompts
@@ -189,12 +191,17 @@ impl RolePrompts {
             .iter()
             .filter(|p| p.roles.contains(role))
             .map(|p| {
+                let description = cut(&p.description, settings.max_description_chars);
+                if matches!(description, Cow::Owned(_)) {
+                    warnings.insert(Warning::PromptDescriptionCut {
+                        role: role.clone(),
+                        prompt: p.name.clone(),
+                    });
+                }
                 (
                     Box::<str>::from(p.name.as_str()),
                     RolePrompt {
-                        description: cut(&p.description, settings.max_description_chars)
-                            .into_owned()
-                            .into_boxed_str(),
+                        description: description.into_owned().into_boxed_str(),
                         template: Arc::clone(&p.template),
                     },
                 )

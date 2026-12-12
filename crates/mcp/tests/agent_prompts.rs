@@ -928,3 +928,32 @@ async fn a_role_description_limit_applies_to_every_prompt_and_skill_descriptor()
         assert_eq!(file["description"], description);
     }
 }
+
+#[test]
+fn catalog_warns_when_a_role_gets_a_shorter_prompt_description() {
+    let state = load(&graph(&[])).unwrap();
+    let role = open_dds::permissions::Role::new("editor");
+    let mut settings = mcp::McpSettings {
+        max_description_chars: 3,
+        ..mcp::McpSettings::default()
+    };
+    std::sync::Arc::make_mut(&mut settings.prompts)
+        .compile(
+            "guide".into(),
+            "Four".into(),
+            std::iter::empty(),
+            "Read.",
+            [role].into(),
+        )
+        .unwrap();
+    let (_, warnings) = mcp::Catalog::new(&state.resolved_metadata, &settings);
+    let cuts: Vec<_> = warnings
+        .iter()
+        .map(ToString::to_string)
+        .filter(|message| message.contains("prompt guide"))
+        .collect();
+    assert_eq!(
+        cuts,
+        ["role editor: the description of prompt guide was cut"]
+    );
+}

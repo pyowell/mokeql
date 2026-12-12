@@ -54,6 +54,8 @@ pub enum Warning {
     },
     /// A description longer than `max_description_chars`, cut there.
     DescriptionCut { tool: String, what: String },
+    /// A role's prompt and skill descriptors use a shortened description.
+    PromptDescriptionCut { role: Role, prompt: String },
     /// Free text screened from an otherwise visible context or glossary.
     ContextWithheld { role: Role, location: String },
     /// Two models a role sees, of different subgraphs, share a name, so their
@@ -91,6 +93,9 @@ impl fmt::Display for Warning {
             ),
             Warning::DescriptionCut { tool, what } => {
                 write!(f, "tool {tool}: the {what} is cut to the maximum length")
+            }
+            Warning::PromptDescriptionCut { role, prompt } => {
+                write!(f, "role {role}: the description of prompt {prompt} was cut")
             }
             Warning::ContextWithheld { role, location } => write!(
                 f,
@@ -140,6 +145,7 @@ impl Warning {
                 resource,
             },
             Warning::ContextWithheld { .. }
+            | Warning::PromptDescriptionCut { .. }
             | Warning::DescriptionCut { .. }
             | Warning::ResourceDescriptionCut { .. }
             | Warning::AuthorizationNotForwarded { .. } => self,
@@ -194,6 +200,7 @@ impl Catalog {
                     &context_types,
                 );
                 let mut resources = cards::build(settings, role, &view, &mut cards, &mut warnings);
+                let prompts = RolePrompts::build(role, settings, &mut resources, &mut warnings);
                 let describe = std::mem::take(&mut resources.describe);
                 let ctx = &mut Ctx {
                     metadata,
@@ -210,7 +217,11 @@ impl Catalog {
                     role.clone(),
                     RoleCatalog::new(
                         settings,
-                        MetadataRole::Known(role, resources),
+                        MetadataRole::Known {
+                            role,
+                            resources,
+                            prompts,
+                        },
                         Some(tools),
                         calls.for_role(u32::try_from(index).unwrap_or(u32::MAX)),
                     ),
@@ -300,7 +311,11 @@ fn authorization_presets(metadata: &metadata_resolve::Metadata, warnings: &mut B
 /// Whether a catalog is for a role of the metadata, with its context
 /// resources, or the one a role it does not know gets.
 enum MetadataRole<'a> {
-    Known(&'a Role, RoleResources),
+    Known {
+        role: &'a Role,
+        resources: RoleResources,
+        prompts: Option<Box<RolePrompts>>,
+    },
     Unknown,
 }
 
@@ -327,22 +342,35 @@ pub(crate) struct RoleCatalog {
 impl RoleCatalog {
     fn new(
         settings: &McpSettings,
-        mut role: MetadataRole<'_>,
+        role: MetadataRole<'_>,
         tools: Option<RoleTools>,
         calls: DecodedCalls,
     ) -> Self {
-        let (name, prompts) = match &mut role {
-            MetadataRole::Known(name, resources) => {
-                (Some(*name), RolePrompts::build(name, settings, resources))
-            }
-            MetadataRole::Unknown => (None, None),
-        };
-        let mut capabilities = match &role {
-            MetadataRole::Known(..) => json!({
-                "tools": { "listChanged": false },
-                "resources": { "listChanged": false },
-            }),
-            MetadataRole::Unknown => json!({ "tools": {} }),
+        let (name, prompts, resources, mut capabilities) = match role {
+            MetadataRole::Known {
+                role,
+                prompts,
+                resources,
+            } => (
+                Some(role),
+                prompts,
+                resources,
+                json!({
+                    "tools": { "listChanged": false },
+                    "resources": { "listChanged": false },
+                }),
+            ),
+            MetadataRole::Unknown => (
+                None,
+                None,
+                RoleResources {
+                    list: b"[]".to_vec(),
+                    templates: b"[]".to_vec(),
+                    read: ResourceMap::default(),
+                    describe: IndexMap::new(),
+                },
+                json!({ "tools": {} }),
+            ),
         };
         if prompts.is_some() {
             capabilities["prompts"] = json!({"listChanged": false});
@@ -365,18 +393,6 @@ impl RoleCatalog {
             Some(RoleTools { tools, list }) => (tools, list),
             None => (IndexMap::new(), b"[]".to_vec()),
         };
-        let (resources, resources_array, templates_array) = match role {
-            MetadataRole::Known(
-                _,
-                RoleResources {
-                    list,
-                    templates,
-                    read,
-                    ..
-                },
-            ) => (read, list, templates),
-            MetadataRole::Unknown => (ResourceMap::default(), b"[]".to_vec(), b"[]".to_vec()),
-        };
         RoleCatalog {
             discover: Prebuilt::scoped_result(
                 &discover,
@@ -386,15 +402,15 @@ impl RoleCatalog {
             prompts,
             tools_list: Prebuilt::result(&[("tools", tools_array)], settings),
             resources_list: Prebuilt::scoped_result(
-                &[("resources", resources_array)],
+                &[("resources", resources.list)],
                 settings,
                 name.filter(|_| has_skills),
             ),
             resource_templates: Prebuilt::result(
-                &[("resourceTemplates", templates_array)],
+                &[("resourceTemplates", resources.templates)],
                 settings,
             ),
-            resources,
+            resources: resources.read,
             tools,
             calls,
             legacy_initialize,

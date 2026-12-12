@@ -254,6 +254,14 @@ struct View {
     resources: BTreeMap<String, String>,
 }
 
+impl View {
+    fn schema_and_models(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.resources.iter().filter(|(uri, _)| {
+            uri.as_str() == "mokeql://schema" || uri.starts_with("mokeql://model/")
+        })
+    }
+}
+
 /// One mode's engine, the request log in front of it and the mcpfs binary
 /// that mounts it.
 struct Stack {
@@ -314,6 +322,11 @@ fn run_mode(mode: &'static str, metadata: &str, model: &str, roles: &[RoleCase])
                 view != first,
                 format!("{role} sees its own catalog through the mount, not {first_role}'s"),
             );
+            // The admin-only guide alone would distinguish the two views.
+            report.check(
+                view.schema_and_models().ne(first.schema_and_models()),
+                format!("{role} and {first_role} have different schema or model files"),
+            );
             report.check(
                 view.tools.is_subset(&first.tools),
                 format!("{role}'s tools are a subset of {first_role}'s"),
@@ -351,7 +364,7 @@ fn check_role(
     );
     stack.log.lock().expect("the request log").clear();
 
-    let mount = match Mount::new(
+    let mut mount = match Mount::new(
         &stack.fusefs,
         Server::Http {
             address: stack.address,
@@ -370,7 +383,7 @@ fn check_role(
         true,
         format!("{role}: mcpfs mounts /mcp with a bearer JWT in {BEARER_TOKEN_ENV}"),
     );
-    let view = check_mount(&mount, case, &reference, model, report);
+    let view = check_mount(&mut mount, case, &reference, model, report);
     drop(mount);
     report_requests(role, &stack.log, report);
 
@@ -379,9 +392,9 @@ fn check_role(
         Server::Stdio { metadata, role },
         &format!("{}-{role}-stdio", stack.mode),
     ) {
-        Ok(mount) => {
+        Ok(mut mount) => {
             report.check(true, format!("{role}: mcpfs mounts mcp-stdio"));
-            let stdio = check_mount(&mount, case, &reference, model, report);
+            let stdio = check_mount(&mut mount, case, &reference, model, report);
             report.check(
                 stdio == view,
                 format!("{role}: stdio and HTTP mounts match"),
@@ -394,7 +407,7 @@ fn check_role(
 
 // Both transports must match the same rmcp reference, including call results.
 fn check_mount(
-    mount: &Mount,
+    mount: &mut Mount,
     case: &RoleCase,
     reference: &Reference,
     model: &str,
@@ -554,6 +567,18 @@ fn check_mount(
         );
     }
 
+    // Diagnose a daemon killed during the reads before Drop unmounts it.
+    if let Some(status) = mount
+        .child
+        .try_wait()
+        .expect("infrastructure failure checking the FUSE process")
+    {
+        check_process_status("mcpfs-fusefs", status);
+        report.check(
+            false,
+            format!("{role}: mcpfs-fusefs exited during the mount ({status})"),
+        );
+    }
     View {
         tools: mounted_tools,
         resources,
@@ -1002,11 +1027,12 @@ impl Mount {
     fn new(fusefs: &Path, server: Server<'_>, name: &str) -> Result<Self, String> {
         let base = std::env::temp_dir().join(format!("mokeql-mcpfs-{}-{name}", std::process::id()));
         let root = base.join("mnt");
-        fs::create_dir_all(&root).map_err(|error| format!("create {}: {error}", root.display()))?;
+        fs::create_dir_all(&root).expect("infrastructure failure creating the mount point");
         let log = base.join("mcpfs.log");
-        let output =
-            fs::File::create(&log).map_err(|error| format!("create {}: {error}", log.display()))?;
-        let errors = output.try_clone().map_err(|error| error.to_string())?;
+        let output = fs::File::create(&log).expect("infrastructure failure creating the mount log");
+        let errors = output
+            .try_clone()
+            .expect("infrastructure failure opening the mount log");
         let mut command = Command::new(fusefs);
         command.arg("mount");
         match server {
@@ -1019,7 +1045,8 @@ impl Mount {
             Server::Stdio { metadata, role } => {
                 let path = base.join("metadata.json");
                 let auth = base.join("auth.json");
-                fs::write(&path, metadata).map_err(|e| e.to_string())?;
+                fs::write(&path, metadata)
+                    .expect("infrastructure failure writing fixture metadata");
                 fs::write(
                     &auth,
                     json!({
@@ -1028,7 +1055,7 @@ impl Mount {
                     })
                     .to_string(),
                 )
-                .map_err(|e| e.to_string())?;
+                .expect("infrastructure failure writing fixture auth config");
                 command
                     .arg("stdio://")
                     .arg(&root)
@@ -1059,7 +1086,11 @@ impl Mount {
                 println!("{name}: mounted in {} ms", started.elapsed().as_millis());
                 return Ok(mount);
             }
-            if let Ok(Some(status)) = mount.child.try_wait() {
+            if let Some(status) = mount
+                .child
+                .try_wait()
+                .expect("infrastructure failure checking the FUSE process")
+            {
                 check_process_status("mcpfs-fusefs", status);
                 return Err(format!(
                     "mcpfs-fusefs exited with {status} before mounting: {}",

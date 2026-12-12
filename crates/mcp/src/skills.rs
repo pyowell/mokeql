@@ -44,47 +44,55 @@ impl RoleSkills {
         let result = |key, bytes| Prebuilt::scoped_result(&[(key, bytes)], settings, Some(role));
         let mut manifests = Vec::new();
         let mut by_uri = BTreeMap::new();
-        // cards::build always emits an array with at least the schema entry.
-        // Append without reparsing the full model catalog.
-        assert_eq!(resources.list.pop(), Some(b']'));
         for (name, prompt) in eligible {
             let uri = format!("skill://{name}/SKILL.md");
             let text = &prompt.template.text;
             let size = text.len();
             let digest = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
             let manifest = json!({
-                "uri":uri,
-                "frontmatter":{"name":name, "description":prompt.description},
-                "resources":[{"uri":uri, "size":size, "digest":digest}]
+                "uri": uri,
+                "frontmatter": {"name": name, "description": prompt.description},
+                "resources": [{"uri": uri, "size": size, "digest": digest}]
             });
             let bytes = serde_json::to_vec(&manifest).expect("skill manifest serializes");
             by_uri.insert(Box::from(uri.as_str()), result("skill", bytes));
             manifests.push(manifest);
 
-            resources.list.push(b',');
-            serde_json::to_writer(
-                &mut resources.list,
-                &json!({
-                    "uri":uri, "name":name, "description":prompt.description,
-                    "mimeType":MIME_TYPE, "size":size
-                }),
-            )
-            .expect("skill descriptor serializes");
             let file = File {
                 uri: &uri,
                 mime_type: MIME_TYPE,
                 text,
             };
             let bytes = serde_json::to_vec(&[file]).expect("skill file serializes");
-            resources
-                .read
-                .insert(uri.into_boxed_str(), result("contents", bytes));
+            resources.add_skill_file(name, prompt, uri, result("contents", bytes));
         }
-        resources.list.push(b']');
         let bytes = serde_json::to_vec(&manifests).expect("skill manifests serialize");
         Some(Self {
             list: result("skills", bytes),
             by_uri,
         })
+    }
+}
+
+impl RoleResources {
+    /// Extend both indexes without reparsing the serialized model catalog.
+    fn add_skill_file(&mut self, name: &str, prompt: &RolePrompt, uri: String, read: Prebuilt) {
+        assert_eq!(self.list.pop(), Some(b']'));
+        if self.list.len() > 1 {
+            self.list.push(b',');
+        }
+        serde_json::to_writer(
+            &mut self.list,
+            &json!({
+                "uri": uri,
+                "name": name,
+                "description": prompt.description,
+                "mimeType": MIME_TYPE,
+                "size": prompt.template.text.len()
+            }),
+        )
+        .expect("skill descriptor serializes");
+        self.list.push(b']');
+        self.read.insert(uri.into_boxed_str(), read);
     }
 }
