@@ -53,6 +53,8 @@ pub enum Warning {
     },
     /// A description longer than `max_description_chars`, cut there.
     DescriptionCut { tool: String, what: String },
+    /// Free text screened from an otherwise visible context or glossary.
+    ContextWithheld { role: Role, location: String },
     /// Two models a role sees, of different subgraphs, share a name, so their
     /// cards would share a URI: the later one has no card.
     ResourceNameClash { role: Role, resource: String },
@@ -89,6 +91,10 @@ impl fmt::Display for Warning {
             Warning::DescriptionCut { tool, what } => {
                 write!(f, "tool {tool}: the {what} is cut to the maximum length")
             }
+            Warning::ContextWithheld { role, location } => write!(
+                f,
+                "role {role}: {location} withheld because it mentions a hidden identifier"
+            ),
             Warning::ResourceNameClash { role, resource } => {
                 write!(
                     f,
@@ -132,7 +138,8 @@ impl Warning {
                 role: role.clone(),
                 resource,
             },
-            Warning::DescriptionCut { .. }
+            Warning::ContextWithheld { .. }
+            | Warning::DescriptionCut { .. }
             | Warning::ResourceDescriptionCut { .. }
             | Warning::AuthorizationNotForwarded { .. } => self,
         }
@@ -159,6 +166,7 @@ impl Catalog {
         let mut cache = ModelCache::new();
         let mut cards = CardCache::new();
         let calls = CallCache::new();
+        let context_types = std::cell::OnceCell::new();
         let roles = metadata
             .roles
             .iter()
@@ -176,7 +184,14 @@ impl Catalog {
                 };
                 // Every role's view is built: its context resources need it in
                 // either tool mode.
-                let view = role_view(metadata, role, selectable, settings, override_index);
+                let view = role_view(
+                    metadata,
+                    role,
+                    selectable,
+                    settings,
+                    override_index,
+                    &context_types,
+                );
                 let mut resources = cards::build(settings, role, &view, &mut cards, &mut warnings);
                 let describe = std::mem::take(&mut resources.describe);
                 let ctx = &mut Ctx {
@@ -210,7 +225,18 @@ impl Catalog {
                 DecodedCalls::uncached(),
             ),
         };
-        (catalog, warnings.into_iter().collect())
+        // The engine currently discards the returned MCP warnings. Surface
+        // withheld context once per source and role during catalog construction.
+        let warnings = warnings
+            .into_iter()
+            .inspect(|warning| {
+                if matches!(warning, Warning::ContextWithheld { .. }) {
+                    // A closed diagnostic stream must not abort startup.
+                    let _ = writeln!(std::io::stderr().lock(), "Warning: {warning}");
+                }
+            })
+            .collect();
+        (catalog, warnings)
     }
 
     /// The catalog of `role`, or the empty one when metadata does not know the role.

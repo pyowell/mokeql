@@ -1,16 +1,22 @@
 //! Load MokeQL kinds alongside OpenDD metadata (ADR 0023).
 
+mod agent_context;
+mod glossary;
+
 use anyhow::{Result, ensure};
 use mcp::McpSettings;
+use open_dds::identifier::SubgraphName;
 use open_dds::permissions::Role;
 use open_dds::traits::OpenDd;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
 pub struct Extensions {
     mcp: Option<McpConfig>,
+    contexts: Vec<Located<agent_context::Definition>>,
+    glossaries: Vec<Located<glossary::Definition>>,
 }
 
 /// Effective catalog settings. A role without an override uses the defaults.
@@ -37,6 +43,37 @@ impl Extensions {
                     .map_err(|error| anyhow::anyhow!("role '{name}': {error}"))?;
                 resolved.roles.insert(role, settings);
             }
+        }
+        if self.contexts.is_empty() && self.glossaries.is_empty() {
+            return Ok(resolved);
+        }
+        // Keep the common, globally unique case to one pass over model names.
+        let mut ambiguous = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        if metadata.models.keys().any(|key| !names.insert(&key.name)) {
+            for role in &metadata.roles {
+                let settings = resolved.roles.get(role).unwrap_or(&resolved.defaults);
+                ambiguous.extend(settings.ambiguous_models(metadata, role));
+            }
+        }
+        for item in self.contexts {
+            item.definition
+                .resolve(
+                    metadata,
+                    &mut resolved,
+                    &item.subgraph,
+                    &item.at,
+                    &ambiguous,
+                )
+                .map_err(|err| anyhow::anyhow!("{}: {err}", item.at))?;
+        }
+        for item in self.glossaries {
+            item.definition
+                .resolve(metadata, &mut resolved.defaults, &item.subgraph, &ambiguous)
+                .map_err(|err| anyhow::anyhow!("{}: {err}", item.at))?;
+        }
+        for settings in resolved.roles.values_mut() {
+            settings.context = resolved.defaults.context.clone();
         }
         Ok(resolved)
     }
@@ -194,36 +231,130 @@ impl Exposure {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(
-    tag = "version",
-    content = "definition",
-    rename_all = "lowercase",
-    deny_unknown_fields
-)]
-enum McpConfigVersion {
-    V1(McpConfig),
+#[derive(Debug)]
+struct Located<T> {
+    at: String,
+    subgraph: SubgraphName,
+    definition: T,
+}
+
+struct Kind {
+    name: &'static str,
+    register: fn(&mut Extensions, &str, &str, Value) -> Result<()>,
+}
+
+const SUPERGRAPH: &[Kind] = &[Kind {
+    name: "McpConfig",
+    register: |extensions, _, _, value| {
+        ensure!(extensions.mcp.is_none(), "duplicate McpConfig");
+        extensions.mcp = Some(serde_json::from_value(value)?);
+        Ok(())
+    },
+}];
+const SUBGRAPH: &[Kind] = &[
+    Kind {
+        name: "AgentContext",
+        register: |extensions, at, graph, value| {
+            extensions.contexts.push(located(at, graph, value)?);
+            Ok(())
+        },
+    },
+    Kind {
+        name: "Glossary",
+        register: |extensions, at, graph, value| {
+            extensions.glossaries.push(located(at, graph, value)?);
+            Ok(())
+        },
+    },
+];
+
+fn located<T: serde::de::DeserializeOwned>(
+    at: &str,
+    graph: &str,
+    value: Value,
+) -> Result<Located<T>> {
+    Ok(Located {
+        at: at.to_owned(),
+        subgraph: SubgraphName::new_without_validation(graph),
+        definition: serde_json::from_value(value)?,
+    })
+}
+
+fn split(
+    extensions: &mut Extensions,
+    objects: &mut Value,
+    path: &str,
+    graph: &str,
+    registry: &[Kind],
+) -> Result<()> {
+    let Some(objects) = objects.as_array_mut() else {
+        return Ok(());
+    };
+    let mut keep = Vec::with_capacity(objects.len());
+    for (index, mut item) in std::mem::take(objects).into_iter().enumerate() {
+        let Some(kind) = registry.iter().find(|k| item["kind"] == k.name) else {
+            keep.push(item);
+            continue;
+        };
+        let at = format!("{} at {path}[{index}]", kind.name);
+        let object = item.as_object_mut().expect("registered object");
+        object.remove("kind");
+        let version = object.remove("version").unwrap_or_default();
+        ensure!(version == "v1", "{at}.version: unsupported {version}");
+        let definition = object.remove("definition").unwrap_or_default();
+        if let Some(key) = object.keys().next() {
+            anyhow::bail!("{at}: unexpected key {key}");
+        }
+        ensure!(
+            definition.is_object(),
+            "{at}.definition: expected an object"
+        );
+        (kind.register)(extensions, &at, graph, definition)
+            .map_err(|err| anyhow::anyhow!("{at}.definition: {err}"))?;
+    }
+    *objects = keep;
+    Ok(())
 }
 
 /// Split only registered kinds. OpenDD still diagnoses every other object.
 pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
     let mut json: Value = serde_json::from_str(input)?;
     let mut extensions = Extensions::default();
-    if let Some(objects) = json
-        .pointer_mut("/supergraph/objects")
-        .and_then(Value::as_array_mut)
-    {
-        for index in (0..objects.len()).rev() {
-            if objects[index]["kind"] == "McpConfig" {
-                let at = format!("McpConfig at $.supergraph.objects[{index}]");
-                ensure!(extensions.mcp.is_none(), "duplicate {at}");
-                let Value::Object(mut object) = objects.remove(index) else {
-                    anyhow::bail!("{at} must be an object");
-                };
-                object.remove("kind");
-                let McpConfigVersion::V1(config) = serde_json::from_value(Value::Object(object))
-                    .map_err(|error| anyhow::anyhow!("{at}: {error}"))?;
-                extensions.mcp = Some(config);
+    if let Some(objects) = json.pointer_mut("/supergraph/objects") {
+        split(
+            &mut extensions,
+            objects,
+            "$.supergraph.objects",
+            "",
+            SUPERGRAPH,
+        )?;
+    }
+    if json.is_array() {
+        split(
+            &mut extensions,
+            &mut json,
+            "$",
+            "__unknown_namespace",
+            SUBGRAPH,
+        )?;
+    } else {
+        let key = if json["version"] == "v1" {
+            "namespaces"
+        } else {
+            "subgraphs"
+        };
+        if let Some(graphs) = json.get_mut(key).and_then(Value::as_array_mut) {
+            for (i, graph) in graphs.iter_mut().enumerate() {
+                let name = graph["name"].as_str().unwrap_or_default().to_owned();
+                if let Some(objects) = graph.get_mut("objects") {
+                    split(
+                        &mut extensions,
+                        objects,
+                        &format!("$.{key}[{i}].objects"),
+                        &name,
+                        SUBGRAPH,
+                    )?;
+                }
             }
         }
     }
@@ -354,6 +485,22 @@ mod tests {
             let error = parse(&input.to_string()).unwrap_err().to_string();
             assert!(error.contains("McpConfg"), "{version}: {error}");
         }
+    }
+
+    // OpenDD diagnoses its own object array, with extension objects removed.
+    // Putting the extension last preserves the original OpenDD indexes.
+    #[test]
+    fn opendd_error_indexes_are_relative_to_the_split_array() {
+        let context = serde_json::json!({"kind":"AgentContext","version":"v1","definition":{"target":{"model":"Notes"}}});
+        let bad = serde_json::json!({"kind":"UnknownObject","version":"v1","definition":{}});
+        let error = |objects: Value| {
+            let input = serde_json::json!({"version":"v2","subgraphs":[{"name":"default","objects":objects}]});
+            parse(&input.to_string()).unwrap_err().to_string()
+        };
+        let alone = error(serde_json::json!([bad]));
+        assert!(alone.contains("objects[0]"), "{alone}");
+        assert_eq!(error(serde_json::json!([context, bad])), alone);
+        assert_eq!(error(serde_json::json!([bad, context])), alone);
     }
 
     #[test]
