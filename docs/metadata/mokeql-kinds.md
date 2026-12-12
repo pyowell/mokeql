@@ -61,7 +61,8 @@ follow relationships the catalog can verify. A relationship inside a
 nested field or argument without a known source model is refused.
 
 Numeric values must be nonnegative integers. Row limits fit in 32 unsigned
-bits and the effective default must be at most the maximum. Set both if
+bits. The maximum must be at least 1 for single-row key lookups, and the
+effective default must be at most the maximum. Set both if
 lowering the maximum below the inherited default. Limits apply to row
 queries, array includes and groups. An ungrouped aggregate still uses all
 matching rows unless given a limit. Command results have no row limit.

@@ -1,6 +1,7 @@
 // MokeQL modified this upstream file: builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext
 use crate::{EngineState, StartupError};
 use engine_types::{ExposeInternalErrors, HttpContext};
+use hasura_authn::ResolvedAuthConfig;
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -40,7 +41,7 @@ pub fn resolve_metadata(
     opendd_metadata_json: &str,
     raw_auth_config: &str,
     metadata_resolve_configuration: &metadata_resolve::configuration::Configuration,
-) -> Result<(metadata_resolve::Metadata, hasura_authn::ResolvedAuthConfig), anyhow::Error> {
+) -> Result<(metadata_resolve::Metadata, ResolvedAuthConfig), anyhow::Error> {
     resolve(
         open_dds::Metadata::from_json_str(opendd_metadata_json)?,
         opendd_metadata_json,
@@ -54,7 +55,7 @@ fn resolve(
     opendd_metadata_json: &str,
     raw_auth_config: &str,
     metadata_resolve_configuration: &metadata_resolve::configuration::Configuration,
-) -> anyhow::Result<(metadata_resolve::Metadata, hasura_authn::ResolvedAuthConfig)> {
+) -> anyhow::Result<(metadata_resolve::Metadata, ResolvedAuthConfig)> {
     let flags = metadata.get_flags();
 
     // Auth Config
@@ -88,7 +89,7 @@ fn resolve(
 /// Build the engine state - include auth, metadata, and jsonapi context.
 pub fn build_state(
     expose_internal_errors: ExposeInternalErrors,
-    auth_config: hasura_authn::ResolvedAuthConfig,
+    auth_config: ResolvedAuthConfig,
     resolved_metadata: metadata_resolve::Metadata,
     auth_mode_header: String,
     ndc_response_size_limit: usize,
@@ -105,7 +106,7 @@ pub fn build_state(
 
 fn build_state_with_settings(
     expose_internal_errors: ExposeInternalErrors,
-    auth_config: hasura_authn::ResolvedAuthConfig,
+    auth_config: ResolvedAuthConfig,
     resolved_metadata: metadata_resolve::Metadata,
     auth_mode_header: String,
     ndc_response_size_limit: usize,

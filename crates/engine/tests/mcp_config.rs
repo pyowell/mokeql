@@ -168,6 +168,10 @@ fn invalid_references_stop_startup_and_name_the_object_and_reference() {
         ),
         (json!({"roles":{"missing_role":{}}}), "missing_role"),
         (
+            json!({"roles":{"admin":{"limits":{"defaultRowLimit":0,"maxRowLimit":0}}}}),
+            "maxRowLimit",
+        ),
+        (
             json!({"limits":{"defaultRowLimit":10,"maxRowLimit":9}}),
             "maxRowLimit",
         ),

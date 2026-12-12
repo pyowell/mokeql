@@ -597,23 +597,19 @@ impl QueryTables {
     // A nested field or argument has no model in the catalog. In that
     // context a relationship cannot be established as exposed.
     fn check_operand(&self, model: Option<&CompactModel>, operand: &Operand) -> Result<(), String> {
+        let related =
+            |target| self.relationship(model.ok_or("no exposed model for relationship")?, target);
         let (nested, context) = match operand {
             Operand::Field(field) => {
                 self.check_arguments(&field.target.arguments)?;
                 (field.nested.as_deref(), None)
             }
             Operand::Relationship(rel) => {
-                let (_, target) = self.relationship(
-                    model.ok_or("no exposed model for relationship")?,
-                    &rel.target,
-                )?;
+                let (_, target) = related(&rel.target)?;
                 (rel.nested.as_deref(), Some(target))
             }
             Operand::RelationshipAggregate(rel) => {
-                let (_, target) = self.relationship(
-                    model.ok_or("no exposed model for relationship")?,
-                    &rel.target,
-                )?;
+                let (_, target) = related(&rel.target)?;
                 (rel.aggregate.operand.as_ref(), Some(target))
             }
         };

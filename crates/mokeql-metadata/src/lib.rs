@@ -59,16 +59,25 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
+// Serde also accepts positional arrays for structs, including an empty
+// array when all fields have defaults. Require named settings.
+fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let fields = serde_json::Map::deserialize(deserializer)?;
+    serde_json::from_value(Value::Object(fields)).map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Options {
     #[serde(default, deserialize_with = "present")]
     compact_threshold: Option<usize>,
-    #[serde(default, deserialize_with = "present")]
-    exposure: Option<Exposure>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "object")]
+    exposure: Exposure,
+    #[serde(default, deserialize_with = "object")]
     limits: Limits,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "object")]
     response: Response,
 }
 
@@ -78,8 +87,8 @@ impl Options {
         metadata: &metadata_resolve::Metadata,
         settings: &mut McpSettings,
     ) -> Result<()> {
-        if let Some(exposure) = self.exposure {
-            exposure.apply(metadata, settings)?;
+        if self.exposure.include.is_some() || !self.exposure.exclude.is_empty() {
+            self.exposure.apply(metadata, settings)?;
         }
         settings.compact_threshold = self.compact_threshold.unwrap_or(settings.compact_threshold);
         settings.max_description_chars = self
@@ -91,6 +100,10 @@ impl Options {
             .default_row_limit
             .unwrap_or(settings.default_limit);
         settings.max_limit = self.limits.max_row_limit.unwrap_or(settings.max_limit);
+        ensure!(
+            settings.max_limit > 0,
+            "McpConfig: maxRowLimit must be positive"
+        );
         ensure!(
             settings.default_limit <= settings.max_limit,
             "McpConfig: defaultRowLimit must not exceed maxRowLimit"
@@ -115,7 +128,7 @@ struct Limits {
     max_row_limit: Option<u32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Exposure {
     #[serde(default, deserialize_with = "present")]
@@ -130,15 +143,20 @@ impl Exposure {
         metadata: &metadata_resolve::Metadata,
         settings: &mut McpSettings,
     ) -> Result<()> {
-        let models = metadata
+        let models: Vec<_> = metadata
             .models
             .keys()
-            .map(|key| format!("{}:{}", key.subgraph, key.name));
-        let commands = metadata
+            .map(|key| (key, format!("{}:{}", key.subgraph, key.name)))
+            .collect();
+        let commands: Vec<_> = metadata
             .commands
             .keys()
-            .map(|key| format!("{}:{}", key.subgraph, key.name));
-        let names: Vec<_> = models.chain(commands).collect();
+            .map(|key| (key, format!("{}:{}", key.subgraph, key.name)))
+            .collect();
+        let names = models
+            .iter()
+            .map(|(_, name)| name)
+            .chain(commands.iter().map(|(_, name)| name));
         let patterns = |selectors: Vec<String>| -> Result<Vec<glob::Pattern>> {
             selectors
                 .into_iter()
@@ -147,7 +165,7 @@ impl Exposure {
                         anyhow::anyhow!("McpConfig exposure '{selector}': {error}")
                     })?;
                     ensure!(
-                        names.iter().any(|name| pattern.matches(name)),
+                        names.clone().any(|name| pattern.matches(name)),
                         "McpConfig exposure: no model or command matches '{selector}'"
                     );
                     Ok(pattern)
@@ -162,14 +180,13 @@ impl Exposure {
                 .is_some_and(|list| !list.iter().any(|p| p.matches(name)))
                 || exclude.iter().any(|p| p.matches(name))
         };
-        let (models, commands) = names.split_at(metadata.models.len());
-        for (model, name) in metadata.models.keys().zip(models) {
-            if hidden(name) {
+        for (model, name) in models {
+            if hidden(&name) {
                 settings.excluded_models.insert(model.clone());
             }
         }
-        for (command, name) in metadata.commands.keys().zip(commands) {
-            if hidden(name) {
+        for (command, name) in commands {
+            if hidden(&name) {
                 settings.excluded_commands.insert(command.clone());
             }
         }
@@ -212,7 +229,7 @@ pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
     }
     // Only v2 has an OpenDD supergraph. In v1 and v3 the loader owns
     // this wrapper and must not swallow other objects or unexpected keys.
-    if matches!(json["version"].as_str(), Some("v1" | "v3")) && extensions.mcp.is_some() {
+    if matches!(json["version"].as_str(), Some("v1" | "v3")) {
         if let Some(other) = json["supergraph"]["objects"]
             .as_array()
             .and_then(|items| items.first())
@@ -223,7 +240,8 @@ pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
                 json["version"]
             );
         }
-        if let Some(root) = json.as_object_mut()
+        if extensions.mcp.is_some()
+            && let Some(root) = json.as_object_mut()
             && root["supergraph"]
                 .as_object()
                 .is_some_and(|fields| fields.len() == 1)
@@ -323,6 +341,25 @@ mod tests {
     fn a_null_include_cannot_accidentally_expose_everything() {
         let input = r#"{"version":"v2","supergraph":{"objects":[
             {"kind":"McpConfig","version":"v1","definition":{"exposure":{"include":null}}}
+        ]}}"#;
+        assert!(parse(input).is_err());
+    }
+
+    #[test]
+    fn unknown_supergraph_kinds_are_named_without_a_valid_config() {
+        for version in ["v1", "v2", "v3"] {
+            let input = serde_json::json!({"version":version,"supergraph":{"objects":[
+                {"kind":"McpConfg","version":"v1","definition":{}}
+            ]}});
+            let error = parse(&input.to_string()).unwrap_err().to_string();
+            assert!(error.contains("McpConfg"), "{version}: {error}");
+        }
+    }
+
+    #[test]
+    fn exposure_must_be_an_object() {
+        let input = r#"{"version":"v2","supergraph":{"objects":[
+            {"kind":"McpConfig","version":"v1","definition":{"exposure":[]}}
         ]}}"#;
         assert!(parse(input).is_err());
     }
