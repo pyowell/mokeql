@@ -21,6 +21,7 @@ use crate::tools::{
     AggregateTool, ArgTable, CommandTool, CompiledTool, Ctx, FieldTable, IncludeTable, Limits,
     ModelTables, ModelTool, ValueType,
 };
+use crate::visibility::Filtered;
 
 /// The annotations of every tool.
 pub(crate) const ANNOTATIONS: &[u8] = br#"{"readOnlyHint":true,"openWorldHint":false}"#;
@@ -32,6 +33,7 @@ pub(crate) fn write_tool(
     name: &str,
     tool: &CompiledTool,
     description: Option<&str>,
+    context: Option<&Filtered>,
 ) {
     let (title, generated) = match tool {
         CompiledTool::Query(model) => {
@@ -67,7 +69,8 @@ pub(crate) fn write_tool(
             unreachable!("compact mode's tools are written by compact.rs")
         }
     };
-    let description = match description {
+    let combined = crate::visibility::description(description, context.map(|c| c.summary.as_str()));
+    let description = match combined.as_deref() {
         Some(text) => ctx.describe(name, "description", text),
         None => Cow::Owned(generated),
     };
@@ -76,7 +79,11 @@ pub(crate) fn write_tool(
     entry.str("name", name);
     entry.str("title", &title);
     entry.str("description", &description);
-    let mut schema = Schema::new(entry.key("inputSchema"));
+    let mut schema = Schema::new(
+        entry.key("inputSchema"),
+        context,
+        ctx.settings.max_description_chars,
+    );
     match tool {
         CompiledTool::Query(model) => query_schema(&mut schema, ctx, name, model),
         CompiledTool::GetByKey(model, key) => get_schema(&mut schema, ctx, name, model, *key),
@@ -112,7 +119,24 @@ fn where_property(schema: &mut Schema<'_>, model: &ModelTool) {
         } else {
             "Filter by model fields using operators on the model card."
         };
-        property.str("description", description);
+        if tables.limits.required_filters.is_empty() {
+            property.str("description", description);
+        } else {
+            let names = tables
+                .limits
+                .required_filters
+                .iter()
+                .map(|i| tables.fields.name(i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            property.str(
+                "description",
+                &crate::names::cut(
+                    &format!("Required root filters: {names}. {description}"),
+                    schema.max,
+                ),
+            );
+        }
         property.end();
     }
 }
@@ -121,7 +145,7 @@ const ROW_OFFSET: &str = "Rows to skip.";
 
 fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
     let tables = &*model.tables;
-    fields_property(&mut schema.properties, &tables.fields);
+    fields_property(schema, &tables.fields);
     where_property(schema, model);
     order_by_property(
         &mut schema.properties,
@@ -161,7 +185,7 @@ fn get_schema(
         property.end();
         schema.required.push(argument.to_string());
     }
-    fields_property(&mut schema.properties, &tables.fields);
+    fields_property(schema, &tables.fields);
     include_property(&mut schema.properties, &mut schema.defs, &model.includes);
     model_args_property(schema, ctx, tool, model);
 }
@@ -316,14 +340,27 @@ fn command_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, comman
     if command.fields_argument
         && let Some(fields) = &command.output_fields
     {
-        fields_property(&mut schema.properties, fields);
+        fields_property(schema, fields);
     }
 }
 
 /// `fields`: which fields to return, from the role-visible ones.
-fn fields_property(properties: &mut Object<'_>, fields: &FieldTable) {
-    if let Some(mut property) = fields_array(properties, fields) {
-        property.str("description", "Fields to return; default all.");
+fn fields_property(schema: &mut Schema<'_>, fields: &FieldTable) {
+    if let Some(mut property) = fields_array(&mut schema.properties, fields) {
+        let help = "Fields to return; default all.";
+        if let Some(context) = schema.context.filter(|c| !c.fields.is_empty()) {
+            let mut text = help.to_owned();
+            for (field, note) in &context.fields {
+                use std::fmt::Write as _;
+                let _ = write!(text, " {field}: {note}");
+                if text.len() >= schema.max.saturating_mul(4) {
+                    break;
+                }
+            }
+            property.str("description", &crate::names::cut(&text, schema.max));
+        } else {
+            property.str("description", help);
+        }
         property.end();
     }
 }
@@ -573,16 +610,20 @@ fn type_name(type_reference: &QualifiedTypeReference) -> String {
 
 /// An input schema being written: properties now, `required` and `$defs` at the end.
 struct Schema<'o> {
+    context: Option<&'o Filtered>,
+    max: usize,
     properties: Object<'o>,
     required: Vec<String>,
     defs: Defs,
 }
 
 impl<'o> Schema<'o> {
-    fn new(out: &'o mut Vec<u8>) -> Self {
+    fn new(out: &'o mut Vec<u8>, context: Option<&'o Filtered>, max: usize) -> Self {
         out.extend_from_slice(br#"{"type":"object","properties":"#);
         out.push(b'{');
         Schema {
+            context,
+            max,
             properties: Object { out, empty: true },
             required: Vec::new(),
             defs: Defs::default(),
@@ -594,6 +635,7 @@ impl<'o> Schema<'o> {
             properties,
             required,
             defs,
+            ..
         } = self;
         let out = properties.out;
         out.push(b'}');

@@ -2,8 +2,99 @@
 //! The loader resolves McpConfig against OpenDD at startup.
 
 use metadata_resolve::Qualified;
+use open_dds::{
+    arguments::ArgumentName,
+    relationships::RelationshipName,
+    types::{CustomTypeName, FieldName},
+};
 use open_dds::{commands::CommandName, models::ModelName};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Context {
+    pub models: BTreeMap<Qualified<ModelName>, Guidance>,
+    pub types: BTreeMap<Qualified<CustomTypeName>, Guidance>,
+    pub relationships: BTreeMap<(Qualified<CustomTypeName>, RelationshipName), Guidance>,
+    pub commands: BTreeMap<Qualified<CommandName>, Guidance>,
+    pub glossaries: BTreeMap<String, Vec<Term>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Guidance {
+    pub summary: Option<String>,
+    pub when_to_use: Option<String>,
+    pub when_not_to_use: Option<String>,
+    pub business_rules: Vec<String>,
+    pub arguments: BTreeMap<ArgumentName, String>,
+    pub fields: BTreeMap<FieldName, String>,
+    pub documents: Vec<Document>,
+    pub max_rows: Option<u32>,
+    pub required: Vec<FieldName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    pub title: String,
+    pub url: String,
+    pub description: Option<String>,
+    /// Empty only for a document explicitly marked global.
+    pub scope: Scope,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Scope {
+    pub models: Vec<Link>,
+    pub commands: Vec<Qualified<CommandName>>,
+    pub types: Vec<Qualified<CustomTypeName>>,
+    pub relationships: Vec<(Qualified<CustomTypeName>, RelationshipName)>,
+}
+
+impl Guidance {
+    pub fn add_document(
+        &mut self,
+        title: String,
+        url: String,
+        description: Option<String>,
+    ) -> &mut Scope {
+        self.documents.push(Document {
+            title,
+            url,
+            description,
+            scope: Scope::default(),
+        });
+        &mut self.documents.last_mut().expect("just inserted").scope
+    }
+}
+
+pub type Link = (Qualified<ModelName>, Option<FieldName>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Term {
+    pub term: String,
+    pub definition: String,
+    pub links: Vec<Link>,
+}
+
+impl Context {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.models.is_empty()
+            && self.types.is_empty()
+            && self.commands.is_empty()
+            && self.relationships.is_empty()
+            && self.glossaries.is_empty()
+    }
+    pub fn add_term(&mut self, glossary: &str, term: String, definition: String, links: Vec<Link>) {
+        self.glossaries
+            .entry(glossary.to_owned())
+            .or_default()
+            .push(Term {
+                term,
+                definition,
+                links,
+            });
+    }
+}
 
 /// How a role's tools are discovered (spec 10, "Tools generated from metadata").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +111,8 @@ pub enum ToolMode {
 /// What `Catalog::new` builds with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpSettings {
+    /// Resolved once, shared by all role overrides.
+    pub context: Arc<Context>,
     /// Per-model tools or compact mode.
     pub tool_mode: ToolMode,
     /// The number of models a role sees above which `ToolMode::Auto` gives compact mode.
@@ -50,6 +143,7 @@ impl McpSettings {
 impl Default for McpSettings {
     fn default() -> Self {
         Self {
+            context: Arc::default(),
             excluded_models: BTreeSet::new(),
             excluded_commands: BTreeSet::new(),
             tool_mode: Self::DEFAULT_TOOL_MODE,
