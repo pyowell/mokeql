@@ -85,7 +85,7 @@ fn config<'a>(url: &'a reqwest::Url, client: &reqwest::Client) -> Configuration<
     Configuration {
         base_path: url,
         client: client.clone(),
-        headers: Default::default(),
+        headers: std::borrow::Cow::default(),
         response_size_limit: None,
         flights: None,
     }

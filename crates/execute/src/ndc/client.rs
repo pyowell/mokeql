@@ -730,13 +730,13 @@ struct Prepared<'a> {
     builder: reqwest::RequestBuilder,
 }
 
-fn construct_request<'a>(
-    configuration: Configuration<'a>,
+fn construct_request(
+    configuration: Configuration<'_>,
     ndc_version: NdcVersion,
     method: reqwest::Method,
     url: reqwest::Url,
     modify: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
-) -> Prepared<'a> {
+) -> Prepared<'_> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span(
