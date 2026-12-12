@@ -51,6 +51,8 @@ reason = "Third-party dependencies (spec 08): git dependencies and container ima
 "crates/plan-types/src/ndc_function_ir_value.rs" = 1
 # Two third-party ndc-postgres images, and the dev host local.hasura.dev (phase B).
 "docker-compose.yaml" = 3
+# SQL Server connector source URLs, registry references and image name (#206).
+"docs/research/0206-sql-server-connectors.md" = 34
 # Links to a hosted mock and its repository under the upstream organisation, where they live (#22).
 "rfcs/aggregations.md" = 3
 "rfcs/open-dd-boolean-expression-types.md" = 1
