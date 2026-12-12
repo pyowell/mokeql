@@ -2,6 +2,7 @@ MokeQL
 Copyright 2026 The MokeQL contributors
 
 MokeQL is derived from Hasura v3 (https://github.com/hasura/graphql-engine),
+Copyright Hasura Technologies Private Limited
 Copyright Hasura, Inc., licensed under the Apache License, Version 2.0. This
 project's files are modified from the original; modifications are tracked in
 the git history.
