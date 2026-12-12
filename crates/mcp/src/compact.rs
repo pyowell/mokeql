@@ -32,10 +32,10 @@ use open_dds::relationships::RelationshipName;
 use open_dds::types::FieldName;
 use serde_json::json;
 
-use crate::cards::{one_line, type_name};
+use crate::cards::{first_line, type_name};
 use crate::catalog::Warning;
 use crate::schema::ANNOTATIONS;
-use crate::tools::{CommandTool, CompiledTool, Ctx, FieldSet, Limits, RoleTools, command_tool};
+use crate::tools::{CommandTool, CompiledTool, Ctx, Limits, RoleTools, command_tool};
 use crate::visibility::{RoleView, is_array};
 
 pub(crate) const LIST_MODELS: &str = "list_models";
@@ -139,18 +139,13 @@ pub(crate) fn compile(
         ),
     );
 
-    let limits = Arc::new(Limits {
-        default_limit: ctx.settings.default_limit,
-        max_limit: ctx.settings.max_limit,
-        required_filters: FieldSet::default(),
-    });
     out.push(
         QUERY,
-        CompiledTool::CompactQuery(Arc::new(query_tables(view, &limits, !ctx.settings.excluded_models.is_empty()))),
+        CompiledTool::CompactQuery(Arc::new(query_tables(view, !ctx.settings.excluded_models.is_empty()))),
         &entry(
             QUERY,
             "Query",
-            &query_description(ctx),
+            &query_description(ctx,view),
             &json!({ "request": {
                 "type": "object",
                 "description": "An OpenDD QueryRequest: {\"version\": \"v1\", \"queries\": {<alias>: <query>}}.",
@@ -249,13 +244,20 @@ fn entry(
 
 /// `query`'s description: what a `QueryRequest` looks like, with an example,
 /// and the row limits.
-fn query_description(ctx: &Ctx<'_>) -> String {
+fn query_description(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
+    let limits = if view.guarded {
+        "Each alias must satisfy the model's required root filters. See describe_model for row and group limits, including array targets. An ungrouped aggregate uses all matching rows unless limited.".to_owned()
+    } else {
+        format!(
+            "Rows per model or array relationship: {} unless `limit` says otherwise, at most {}.",
+            ctx.settings.default_limit, ctx.settings.max_limit
+        )
+    };
     format!(
         "Reads models with an OpenDD QueryRequest and returns {{\"<alias>\": {{\"rows\" | \
          \"aggregates\" | \"groups\": ...}}}}. Each query names its model by subgraph and \
          name, with the fields, filter operators and relationships describe_model gives; \
-         relationships nest to any depth. Rows per model or array relationship: {} unless \
-         `limit` says otherwise, at most {}. Commands go through call_command. Example: \
+         relationships nest to any depth. {limits} Commands go through call_command. Example: \
          {{\"version\":\"v1\",\"queries\":{{\"albums\":{{\"model\":{{\"subgraph\":\"app\",\
          \"modelName\":\"Albums\",\"filter\":{{\"comparison\":{{\"operand\":{{\"field\":\
          {{\"fieldName\":\"ArtistId\"}}}},\"operator\":\"_eq\",\"argument\":{{\"literal\":1}}}}}},\
@@ -264,12 +266,11 @@ fn query_description(ctx: &Ctx<'_>) -> String {
          \"Title\"}}}},\"Artist\":{{\"relationship\":{{\"relationshipName\":\"Artist\",\
          \"selection\":{{\"Name\":{{\"field\":{{\"fieldName\":\"Name\"}}}}}}}}}}}}}}}}}}}}. \
          A query may also be {{\"modelAggregate\": ...}} or {{\"modelGroups\": ...}}.",
-        ctx.settings.default_limit, ctx.settings.max_limit,
     )
 }
 
 /// The tables of every model the role sees.
-fn query_tables(view: &RoleView<'_>, limits: &Arc<Limits>, check_exposure: bool) -> QueryTables {
+fn query_tables(view: &RoleView<'_>, check_exposure: bool) -> QueryTables {
     QueryTables {
         check_exposure,
         models: view
@@ -301,7 +302,7 @@ fn query_tables(view: &RoleView<'_>, limits: &Arc<Limits>, check_exposure: bool)
                             )
                         })
                         .collect(),
-                    limits: limits.clone(),
+                    limits: model.limits.clone(),
                 };
                 (name, compact)
             })
@@ -311,8 +312,11 @@ fn query_tables(view: &RoleView<'_>, limits: &Arc<Limits>, check_exposure: bool)
 
 /// `list_models`' text: the models, one line each, then the functions with
 /// their arguments and results.
-fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
-    let max = ctx.settings.max_description_chars;
+fn list_models(ctx: &mut Ctx<'_>, view: &RoleView<'_>) -> String {
+    let mut summary = |text: &str, base: Option<&str>| {
+        let line = ctx.describe(LIST_MODELS, "summary", first_line(text));
+        crate::cards::markdown_summary(&line, base).into_owned()
+    };
     let mut out = String::with_capacity(64 * view.models.len() + 512);
     out.push_str(
         "# Models\n\nThe models this role can read. describe_model gives a model's fields, \
@@ -341,8 +345,15 @@ fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
         if one_subgraph.is_none() {
             let _ = write!(out, " (subgraph `{}`)", name.subgraph);
         }
-        if let Some(description) = &model.model.description {
-            let _ = write!(out, ": {}", one_line(description, max));
+        if let Some(description) = crate::visibility::description(
+            model.model.description.as_deref(),
+            model.context.as_ref().map(|c| c.summary.as_str()),
+        ) {
+            let _ = write!(
+                out,
+                ": {}",
+                summary(&description, model.model.description.as_deref())
+            );
         }
         out.push('\n');
     }
@@ -366,6 +377,11 @@ fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
                 );
             }
             let _ = write!(out, ") returns {}", type_name(&command.output_type));
+            if let Some(context) = &function.context {
+                for (name, help) in &context.arguments {
+                    let _ = write!(out, "; `{name}`: {}", crate::cards::escape(help));
+                }
+            }
             if let Some(fields) = &function.output_fields {
                 out.push_str(" with fields ");
                 for (i, field) in fields.iter().enumerate() {
@@ -373,10 +389,24 @@ fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
                         out.push_str(", ");
                     }
                     let _ = write!(out, "`{}`", field.name);
+                    if let Some(note) = function
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.fields.get(field.name))
+                    {
+                        let _ = write!(out, " ({})", summary(note, None));
+                    }
                 }
             }
-            if let Some(description) = &command.description {
-                let _ = write!(out, ": {}", one_line(description, max));
+            if let Some(description) = crate::visibility::description(
+                command.description.as_deref(),
+                function.context.as_ref().map(|c| c.summary.as_str()),
+            ) {
+                let _ = write!(
+                    out,
+                    ": {}",
+                    summary(&description, command.description.as_deref())
+                );
             }
             out.push('\n');
         }

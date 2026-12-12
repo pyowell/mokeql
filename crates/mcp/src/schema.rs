@@ -21,6 +21,7 @@ use crate::tools::{
     AggregateTool, ArgTable, CommandTool, CompiledTool, Ctx, FieldTable, IncludeTable, Limits,
     ModelTables, ModelTool, ValueType,
 };
+use crate::visibility::Filtered;
 
 /// The annotations of every tool.
 pub(crate) const ANNOTATIONS: &[u8] = br#"{"readOnlyHint":true,"openWorldHint":false}"#;
@@ -32,6 +33,7 @@ pub(crate) fn write_tool(
     name: &str,
     tool: &CompiledTool,
     description: Option<&str>,
+    context: Option<&Filtered>,
 ) {
     let (title, generated) = match tool {
         CompiledTool::Query(model) => {
@@ -67,7 +69,8 @@ pub(crate) fn write_tool(
             unreachable!("compact mode's tools are written by compact.rs")
         }
     };
-    let description = match description {
+    let combined = crate::visibility::description(description, context.map(|c| c.summary.as_str()));
+    let description = match combined.as_deref() {
         Some(text) => ctx.describe(name, "description", text),
         None => Cow::Owned(generated),
     };
@@ -76,7 +79,7 @@ pub(crate) fn write_tool(
     entry.str("name", name);
     entry.str("title", &title);
     entry.str("description", &description);
-    let mut schema = Schema::new(entry.key("inputSchema"));
+    let mut schema = Schema::new(entry.key("inputSchema"), context);
     match tool {
         CompiledTool::Query(model) => query_schema(&mut schema, ctx, name, model),
         CompiledTool::GetByKey(model, key) => get_schema(&mut schema, ctx, name, model, *key),
@@ -102,7 +105,7 @@ fn key_fields(model: &ModelTool, key: usize) -> Vec<&str> {
 
 /// The top-level filter of a query or aggregate. Keep the help beside the
 /// reference so clients can describe the option without expanding `$defs`.
-fn where_property(schema: &mut Schema<'_>, model: &ModelTool) {
+fn where_property(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
     let tables = &*model.tables;
     if where_def(&mut schema.defs, tables, "where", Some(model)) {
         let mut property = schema.properties.object("where");
@@ -112,7 +115,25 @@ fn where_property(schema: &mut Schema<'_>, model: &ModelTool) {
         } else {
             "Filter by model fields using operators on the model card."
         };
-        property.str("description", description);
+        if tables.limits.required_filters.is_empty() {
+            property.str("description", description);
+        } else {
+            let names = tables
+                .limits
+                .required_filters
+                .iter()
+                .map(|i| tables.fields.name(i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            property.str(
+                "description",
+                &ctx.describe(
+                    tool,
+                    "where",
+                    &format!("Required root filters: {names}. {description}"),
+                ),
+            );
+        }
         property.end();
     }
 }
@@ -121,8 +142,8 @@ const ROW_OFFSET: &str = "Rows to skip.";
 
 fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
     let tables = &*model.tables;
-    fields_property(&mut schema.properties, &tables.fields);
-    where_property(schema, model);
+    fields_property(schema, ctx, tool, &tables.fields);
+    where_property(schema, ctx, tool, model);
     order_by_property(
         &mut schema.properties,
         tables,
@@ -134,7 +155,7 @@ fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &
         Some("Max rows to return."),
     );
     offset_property(&mut schema.properties, Some(ROW_OFFSET));
-    include_property(&mut schema.properties, &mut schema.defs, &model.includes);
+    include_property(schema, ctx, tool, &model.includes);
     model_args_property(schema, ctx, tool, model);
     for (argument, field) in &model.flat_args.0 {
         let name = tables.fields.name(*field);
@@ -161,8 +182,8 @@ fn get_schema(
         property.end();
         schema.required.push(argument.to_string());
     }
-    fields_property(&mut schema.properties, &tables.fields);
-    include_property(&mut schema.properties, &mut schema.defs, &model.includes);
+    fields_property(schema, ctx, tool, &tables.fields);
+    include_property(schema, ctx, tool, &model.includes);
     model_args_property(schema, ctx, tool, model);
 }
 
@@ -260,7 +281,7 @@ fn aggregate_schema(
     }
     aggregates.end();
 
-    where_property(schema, &aggregate.model);
+    where_property(schema, ctx, tool, &aggregate.model);
     if aggregate.group_by && !tables.fields.0.is_empty() {
         let mut group_by = schema.properties.object("group_by");
         group_by.raw("type", br#""array""#);
@@ -316,14 +337,31 @@ fn command_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, comman
     if command.fields_argument
         && let Some(fields) = &command.output_fields
     {
-        fields_property(&mut schema.properties, fields);
+        fields_property(schema, ctx, tool, fields);
     }
 }
 
 /// `fields`: which fields to return, from the role-visible ones.
-fn fields_property(properties: &mut Object<'_>, fields: &FieldTable) {
-    if let Some(mut property) = fields_array(properties, fields) {
-        property.str("description", "Fields to return; default all.");
+fn fields_property(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, fields: &FieldTable) {
+    if let Some(mut property) = fields_array(&mut schema.properties, fields) {
+        let help = "Fields to return; default all.";
+        if let Some(context) = schema.context.filter(|c| !c.fields.is_empty()) {
+            // Keep one extra character so describe can report a real cut.
+            let notes = context.fields.iter().flat_map(|(field, note)| {
+                " ".chars()
+                    .chain(field.as_str().chars())
+                    .chain(": ".chars())
+                    .chain(note.chars())
+            });
+            let text: String = help
+                .chars()
+                .chain(notes)
+                .take(ctx.settings.max_description_chars.saturating_add(1))
+                .collect();
+            property.str("description", &ctx.describe(tool, "fields", &text));
+        } else {
+            property.str("description", help);
+        }
         property.end();
     }
 }
@@ -399,17 +437,26 @@ fn offset_property(properties: &mut Object<'_>, description: Option<&'static str
 }
 
 /// `include`: one `$defs` entry per relationship, one level deep.
-fn include_property(properties: &mut Object<'_>, defs: &mut Defs, includes: &IncludeTable) {
+fn include_property(
+    schema: &mut Schema<'_>,
+    ctx: &mut Ctx<'_>,
+    tool: &str,
+    includes: &IncludeTable,
+) {
     if includes.0.is_empty() {
         return;
     }
-    let mut property = properties.object("include");
+    let defs = &mut schema.defs;
+    let mut property = schema.properties.object("include");
     property.raw("type", br#""object""#);
     let mut relationships = property.object("properties");
     // Each selection is written in place: a tool names a relationship once.
     for (name, include) in &includes.0 {
         let mut selection = relationships.object(name.as_str());
         selection.raw("type", br#""object""#);
+        if let Some(note) = schema.context.and_then(|c| c.relationships.get(name)) {
+            selection.str("description", &ctx.describe(tool, "include", note));
+        }
         let mut fields = selection.object("properties");
         fields_list(&mut fields, &include.tables.fields);
         if include.array {
@@ -573,16 +620,18 @@ fn type_name(type_reference: &QualifiedTypeReference) -> String {
 
 /// An input schema being written: properties now, `required` and `$defs` at the end.
 struct Schema<'o> {
+    context: Option<&'o Filtered>,
     properties: Object<'o>,
     required: Vec<String>,
     defs: Defs,
 }
 
 impl<'o> Schema<'o> {
-    fn new(out: &'o mut Vec<u8>) -> Self {
+    fn new(out: &'o mut Vec<u8>, context: Option<&'o Filtered>) -> Self {
         out.extend_from_slice(br#"{"type":"object","properties":"#);
         out.push(b'{');
         Schema {
+            context,
             properties: Object { out, empty: true },
             required: Vec::new(),
             defs: Defs::default(),
@@ -594,6 +643,7 @@ impl<'o> Schema<'o> {
             properties,
             required,
             defs,
+            ..
         } = self;
         let out = properties.out;
         out.push(b'}');

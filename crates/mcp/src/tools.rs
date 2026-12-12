@@ -380,7 +380,7 @@ pub(crate) struct Include {
 pub(crate) struct Limits {
     pub default_limit: u32,
     pub max_limit: u32,
-    /// Fields a top-level conjunct must compare. None before phase 4.
+    /// Fields a top-level conjunct must compare.
     pub required_filters: FieldSet,
 }
 
@@ -561,12 +561,13 @@ pub(crate) struct BuiltModel {
 }
 
 /// [`BuiltModel`]s by the view they were built from ([`model_key`]).
-pub(crate) type ModelCache = HashMap<String, BuiltModel>;
+pub(crate) type ModelCache = HashMap<ModelKey, BuiltModel>;
+pub(crate) type ModelKey = (String, Option<Arc<crate::visibility::Filtered>>);
 
 /// Everything of a role's view that a model's tools are built from: the
 /// model, its visible fields, its relationships with each target's visible
 /// fields, and its unpreset arguments.
-pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> String {
+pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> ModelKey {
     use std::fmt::Write;
     let mut key = String::with_capacity(256);
     let _ = write!(key, "{}", model.model.model.name);
@@ -577,6 +578,16 @@ pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> String {
         let _ = write!(key, "\u{5}{index}");
     }
     let fields = |key: &mut String, model: &ModelView<'_>| {
+        if model.context.as_ref().is_some_and(|c| c.guarded) {
+            let _ = write!(
+                key,
+                "\u{7}{},{}",
+                model.limits.default_limit, model.limits.max_limit
+            );
+            for index in model.limits.required_filters.iter() {
+                let _ = write!(key, ",{index}");
+            }
+        }
         for field in &model.fields {
             key.push('\u{1}');
             key.push_str(field.name.as_str());
@@ -596,18 +607,13 @@ pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> String {
         key.push('\u{4}');
         key.push_str(argument.name.as_str());
     }
-    key
+    (key, model.context.clone())
 }
 
 /// Compiles every per-model tool the role's view allows, and writes the
 /// `tools` array of its `tools/list` result. A model whose view another role
 /// already had reuses that role's tools from `cache`.
 pub(crate) fn compile(ctx: &mut Ctx<'_>, view: &RoleView<'_>, cache: &mut ModelCache) -> RoleTools {
-    let limits = Limits {
-        default_limit: ctx.settings.default_limit,
-        max_limit: ctx.settings.max_limit,
-        required_filters: FieldSet::default(),
-    };
     let mut tables: Vec<Option<Arc<ModelTables>>> = vec![None; view.models.len()];
 
     let mut out = RoleTools {
@@ -617,7 +623,7 @@ pub(crate) fn compile(ctx: &mut Ctx<'_>, view: &RoleView<'_>, cache: &mut ModelC
     for (index, model) in view.models.iter().enumerate() {
         let built = cache
             .entry(model_key(view, model))
-            .or_insert_with(|| build_model(ctx, view, index, &mut tables, &limits));
+            .or_insert_with(|| build_model(ctx, view, index, &mut tables));
         for warning in &built.warnings {
             ctx.warnings.insert(warning.clone().for_role(ctx.role));
         }
@@ -633,7 +639,14 @@ pub(crate) fn compile(ctx: &mut Ctx<'_>, view: &RoleView<'_>, cache: &mut ModelC
         if out.admit(ctx, &name) {
             let tool = CompiledTool::Command(Arc::new(command_tool(ctx, function)));
             let mut json = Vec::with_capacity(1024);
-            schema::write_tool(&mut json, ctx, &name, &tool, command.description.as_deref());
+            schema::write_tool(
+                &mut json,
+                ctx,
+                &name,
+                &tool,
+                command.description.as_deref(),
+                function.context.as_deref(),
+            );
             out.push(&name, tool, &json);
         }
     }
@@ -650,10 +663,9 @@ fn tables_of(
     view: &RoleView<'_>,
     tables: &mut [Option<Arc<ModelTables>>],
     index: usize,
-    limits: &Limits,
 ) -> Arc<ModelTables> {
     tables[index]
-        .get_or_insert_with(|| Arc::new(model_tables(metadata, &view.models[index], limits)))
+        .get_or_insert_with(|| Arc::new(model_tables(metadata, &view.models[index])))
         .clone()
 }
 
@@ -663,7 +675,6 @@ fn build_model(
     view: &RoleView<'_>,
     index: usize,
     tables: &mut [Option<Arc<ModelTables>>],
-    limits: &Limits,
 ) -> BuiltModel {
     let mut warnings = BTreeSet::new();
     let ctx = &mut Ctx {
@@ -673,19 +684,11 @@ fn build_model(
         warnings: &mut warnings,
     };
     let model = &view.models[index];
-    let own = tables_of(ctx.metadata, view, tables, index, limits);
+    let own = tables_of(ctx.metadata, view, tables, index);
     let targets: Vec<Arc<ModelTables>> = model
         .relationships
         .iter()
-        .map(|relationship| {
-            tables_of(
-                ctx.metadata,
-                view,
-                tables,
-                relationship.target_model,
-                limits,
-            )
-        })
+        .map(|relationship| tables_of(ctx.metadata, view, tables, relationship.target_model))
         .collect();
     let snake = snake_case(model.model.model.name.name.as_str());
     let tool = Arc::new(model_tool(ctx, model, &own, &targets, &snake));
@@ -723,7 +726,14 @@ fn build_model(
         .into_iter()
         .map(|(name, tool, description)| {
             let mut json = Vec::with_capacity(2048);
-            schema::write_tool(&mut json, ctx, &name, &tool, description);
+            schema::write_tool(
+                &mut json,
+                ctx,
+                &name,
+                &tool,
+                description,
+                model.context.as_deref(),
+            );
             (name, tool, json)
         })
         .collect();
@@ -733,11 +743,7 @@ fn build_model(
     }
 }
 
-fn model_tables(
-    metadata: &metadata_resolve::Metadata,
-    model: &ModelView<'_>,
-    limits: &Limits,
-) -> ModelTables {
+fn model_tables(metadata: &metadata_resolve::Metadata, model: &ModelView<'_>) -> ModelTables {
     let data_connector = &model.source.data_connector.name;
     let mut filters = FilterTable {
         fields: Vec::new(),
@@ -779,7 +785,7 @@ fn model_tables(
             .collect(),
         filters,
         order_fields,
-        limits: limits.clone(),
+        limits: (*model.limits).clone(),
     }
 }
 
@@ -895,7 +901,12 @@ fn model_tool(
         relationship_filters,
         flat_args,
         includes,
-        args: arg_table(ctx.metadata, &model.arguments, &own.data_connector),
+        args: arg_table(
+            ctx.metadata,
+            &model.arguments,
+            model.context.as_deref(),
+            &own.data_connector,
+        ),
         keys,
         default_rows: Arc::new(RootShape::Rows {
             shape: shape.clone(),
@@ -925,6 +936,7 @@ pub(crate) fn fields_shape(fields: &FieldTable) -> OutputShape {
 fn arg_table(
     metadata: &metadata_resolve::Metadata,
     arguments: &[ArgumentView<'_>],
+    context: Option<&crate::visibility::Filtered>,
     data_connector: &Qualified<DataConnectorName>,
 ) -> ArgTable {
     ArgTable(
@@ -934,7 +946,13 @@ fn arg_table(
                 name: argument.name.clone(),
                 argument_type: argument.argument_type.clone(),
                 value_type: ValueType::of(metadata, argument.argument_type, data_connector),
-                description: argument.description.map(ToOwned::to_owned),
+                description: crate::visibility::description(
+                    argument.description,
+                    context
+                        .and_then(|c| c.arguments.get(argument.name))
+                        .map(String::as_str),
+                )
+                .map(std::borrow::Cow::into_owned),
             })
             .collect(),
     )
@@ -1033,6 +1051,7 @@ pub(crate) fn command_tool(ctx: &mut Ctx<'_>, function: &FunctionView<'_>) -> Co
         args: arg_table(
             ctx.metadata,
             &function.arguments,
+            function.context.as_deref(),
             &source.data_connector.name,
         ),
         output_fields,
