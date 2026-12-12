@@ -245,11 +245,7 @@ fn entry(
 /// `query`'s description: what a `QueryRequest` looks like, with an example,
 /// and the row limits.
 fn query_description(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
-    let limits = if view
-        .models
-        .iter()
-        .any(|m| m.context.as_ref().is_some_and(|c| c.guarded))
-    {
+    let limits = if view.guarded {
         "Each alias must satisfy the model's required root filters. See describe_model for row and group limits, including array targets. An ungrouped aggregate uses all matching rows unless limited.".to_owned()
     } else {
         format!(

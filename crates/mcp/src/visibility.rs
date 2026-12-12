@@ -33,6 +33,7 @@ pub(crate) struct RoleView<'m> {
     pub models: Vec<ModelView<'m>>,
     pub functions: Vec<FunctionView<'m>>,
     pub warnings: Vec<crate::Warning>,
+    pub guarded: bool,
     pub glossaries: BTreeMap<String, Vec<Arc<Entry>>>,
     pub override_index: Option<usize>,
 }
@@ -179,6 +180,7 @@ pub(crate) fn role_view<'m>(
     selectable: Selectable<'m>,
     settings: &McpSettings,
     override_index: Option<usize>,
+    context_types: &std::cell::OnceCell<ContextTypes<'m>>,
 ) -> RoleView<'m> {
     let selectable = selectable.0;
     let index: HashMap<&Qualified<ModelName>, usize> = selectable
@@ -219,10 +221,12 @@ pub(crate) fn role_view<'m>(
         functions,
         override_index,
         warnings: Vec::new(),
+        guarded: false,
         glossaries: BTreeMap::new(),
     };
     if !settings.context.is_empty() {
-        view.apply_context(metadata, role, settings, &index);
+        let bound = context_types.get_or_init(|| context_types_for(metadata));
+        view.apply_context(metadata, role, settings, &index, bound);
     }
     view
 }
@@ -518,10 +522,26 @@ impl RoleView<'_> {
         role: &Role,
         settings: &McpSettings,
         index: &HashMap<&Qualified<ModelName>, usize>,
+        bound: &ContextTypes<'_>,
     ) {
         let data = &settings.context;
+        let functions = self
+            .functions
+            .iter()
+            .map(|f| &f.command.command.name)
+            .collect::<HashSet<_>>();
+        let types = self
+            .models
+            .iter()
+            .map(|m| &m.model.model.data_type)
+            .chain(
+                self.functions
+                    .iter()
+                    .filter_map(|f| object_type_name(&f.command.command.output_type)),
+            )
+            .collect::<HashSet<_>>();
         let mut screen = Screen {
-            hidden: hidden_names(metadata, self),
+            hidden: hidden_names(metadata, self, bound, &functions),
             word: String::new(),
             role,
             warnings: Vec::new(),
@@ -594,22 +614,6 @@ impl RoleView<'_> {
                 });
             }
         }
-        let functions = self
-            .functions
-            .iter()
-            .map(|f| f.command.command.name.clone())
-            .collect::<HashSet<_>>();
-        let types = self
-            .models
-            .iter()
-            .map(|m| &m.model.model.data_type)
-            .chain(
-                self.functions
-                    .iter()
-                    .filter_map(|f| object_type_name(&f.command.command.output_type)),
-            )
-            .cloned()
-            .collect::<HashSet<_>>();
         let guidance = |screen: &mut Screen<'_>, g: &Guidance, include_summary: bool| {
             let mut lines = Vec::new();
             for (key, label, text) in [
@@ -774,6 +778,7 @@ impl RoleView<'_> {
             if let Some(g) = data.models.get(&model.model.model.name)
                 && (g.max_rows.is_some() || !g.required.is_empty())
             {
+                self.guarded = true;
                 context.guarded = true;
                 let limits = Arc::make_mut(&mut model.limits);
                 if let Some(max) = g.max_rows {
@@ -832,18 +837,43 @@ impl Screen<'_> {
     }
 }
 
+pub(crate) type ContextTypes<'m> = HashSet<&'m Qualified<CustomTypeName>>;
+
+fn context_types_for(metadata: &Metadata) -> ContextTypes<'_> {
+    // Nested types and procedure-only results never supply MCP columns.
+    // Only screen types bound to models or read-only functions.
+    metadata
+        .models
+        .values()
+        .filter(|m| m.model.source.is_some())
+        .map(|m| &m.model.data_type)
+        .chain(
+            metadata
+                .commands
+                .values()
+                .filter(|c| {
+                    c.command
+                        .source
+                        .as_deref()
+                        .is_some_and(|src| matches!(src.source, DataConnectorCommand::Function(_)))
+                })
+                .filter_map(|c| object_type_name(&c.command.output_type)),
+        )
+        .collect()
+}
+
 /// Decide visibility by qualified identity first. A visible name on one
 /// object must never remove a hidden name on another from the prose filter.
-fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> HashSet<String> {
+fn hidden_names(
+    metadata: &Metadata,
+    view: &RoleView<'_>,
+    bound: &ContextTypes<'_>,
+    commands: &HashSet<&Qualified<open_dds::commands::CommandName>>,
+) -> HashSet<String> {
     let models = view
         .models
         .iter()
         .map(|m| &m.model.model.name)
-        .collect::<HashSet<_>>();
-    let commands = view
-        .functions
-        .iter()
-        .map(|f| &f.command.command.name)
         .collect::<HashSet<_>>();
     let mut fields = HashMap::new();
     let mut relationships = HashSet::new();
@@ -870,27 +900,7 @@ fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> HashSet<String> {
     {
         hidden.insert(command.name.as_str().to_ascii_lowercase());
     }
-    // Nested types and procedure-only results never supply MCP columns.
-    // Only screen types bound to models or read-only functions.
-    let bound = metadata
-        .models
-        .values()
-        .filter(|m| m.model.source.is_some())
-        .map(|m| &m.model.data_type)
-        .chain(
-            metadata
-                .commands
-                .values()
-                .filter(|c| {
-                    c.command
-                        .source
-                        .as_deref()
-                        .is_some_and(|src| matches!(src.source, DataConnectorCommand::Function(_)))
-                })
-                .filter_map(|c| object_type_name(&c.command.output_type)),
-        )
-        .collect::<HashSet<_>>();
-    for ty in bound {
+    for &ty in bound {
         let Some(object) = metadata.object_types.get(ty) else {
             continue;
         };

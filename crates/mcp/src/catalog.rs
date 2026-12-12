@@ -166,6 +166,7 @@ impl Catalog {
         let mut cache = ModelCache::new();
         let mut cards = CardCache::new();
         let calls = CallCache::new();
+        let context_types = std::cell::OnceCell::new();
         let roles = metadata
             .roles
             .iter()
@@ -183,7 +184,14 @@ impl Catalog {
                 };
                 // Every role's view is built: its context resources need it in
                 // either tool mode.
-                let view = role_view(metadata, role, selectable, settings, override_index);
+                let view = role_view(
+                    metadata,
+                    role,
+                    selectable,
+                    settings,
+                    override_index,
+                    &context_types,
+                );
                 let mut resources = cards::build(settings, role, &view, &mut cards, &mut warnings);
                 let describe = std::mem::take(&mut resources.describe);
                 let ctx = &mut Ctx {
@@ -217,7 +225,18 @@ impl Catalog {
                 DecodedCalls::uncached(),
             ),
         };
-        (catalog, warnings.into_iter().collect())
+        // The engine currently discards the returned MCP warnings. Surface
+        // withheld context once per source and role during catalog construction.
+        let warnings = warnings
+            .into_iter()
+            .inspect(|warning| {
+                if matches!(warning, Warning::ContextWithheld { .. }) {
+                    // A closed diagnostic stream must not abort startup.
+                    let _ = writeln!(std::io::stderr().lock(), "Warning: {warning}");
+                }
+            })
+            .collect();
+        (catalog, warnings)
     }
 
     /// The catalog of `role`, or the empty one when metadata does not know the role.
