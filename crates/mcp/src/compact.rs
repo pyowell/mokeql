@@ -32,7 +32,7 @@ use open_dds::relationships::RelationshipName;
 use open_dds::types::FieldName;
 use serde_json::json;
 
-use crate::cards::{one_line, type_name};
+use crate::cards::{first_line, type_name};
 use crate::catalog::Warning;
 use crate::schema::ANNOTATIONS;
 use crate::tools::{CommandTool, CompiledTool, Ctx, Limits, RoleTools, command_tool};
@@ -309,14 +309,13 @@ fn query_tables(view: &RoleView<'_>, check_exposure: bool) -> QueryTables {
 
 /// `list_models`' text: the models, one line each, then the functions with
 /// their arguments and results.
-fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
-    let max = ctx.settings.max_description_chars;
-    let summary = |text: &str| {
-        let line = one_line(text, max);
+fn list_models(ctx: &mut Ctx<'_>, view: &RoleView<'_>) -> String {
+    let mut summary = |text: &str| {
+        let line = ctx.describe(LIST_MODELS, "summary", first_line(text));
         if view.has_context {
             crate::cards::escape(&line)
         } else {
-            line
+            line.into_owned()
         }
     };
     let mut out = String::with_capacity(64 * view.models.len() + 512);

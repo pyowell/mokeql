@@ -569,11 +569,11 @@ async fn exposure_removes_linked_prose_and_command_scoped_documents() {
             } else {
                 client.send("tools/list", json!({})).await.0
             };
-            if !compact {
-                assert_eq!(tools.to_string().contains("Credited writer"), allow);
-            } else {
+            if compact {
                 let summary = tools["result"]["content"][0]["text"].as_str().unwrap();
                 assert_eq!(summary.contains(r"Story \*headline\*"), allow, "{summary}");
+            } else {
+                assert_eq!(tools.to_string().contains("Credited writer"), allow);
             }
             for needle in ["Find a story", "Story number"] {
                 assert_eq!(tools.to_string().contains(needle), allow, "{tools}");
@@ -706,4 +706,73 @@ fn clipping_a_visible_glossary_definition_warns() {
     );
     let (_, warnings) = mcp::Catalog::new(&metadata, &settings);
     assert!(warnings.iter().any(|w| matches!(w, mcp::Warning::ResourceDescriptionCut {resource,..} if resource=="mokeql://glossary/writing")));
+}
+
+#[test]
+fn a_combined_summary_warns_even_when_its_parts_fit() {
+    let mut graph: Value = serde_json::from_str(include_str!(
+        "../../engine/tests/mokeql_names/metadata.json"
+    ))
+    .unwrap();
+    let notes = graph["subgraphs"][0]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|o| o["kind"] == "Model" && o["definition"]["name"] == "Notes")
+        .unwrap();
+    notes["definition"]["description"] = json!("Public text");
+    let graph = open_dds::Metadata::from_json_str(&graph.to_string()).unwrap();
+    let (metadata, _) = metadata_resolve::resolve(
+        graph,
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .unwrap();
+    let mut settings = mcp::McpSettings {
+        tool_mode: mcp::ToolMode::Compact,
+        max_description_chars: 15,
+        ..Default::default()
+    };
+    let name = metadata
+        .models
+        .keys()
+        .find(|n| n.name.as_str() == "Notes")
+        .unwrap();
+    std::sync::Arc::make_mut(&mut settings.context)
+        .models
+        .entry(name.clone())
+        .or_default()
+        .summary = Some("Brief text".into());
+    let (_, warnings) = mcp::Catalog::new(&metadata, &settings);
+    assert!(warnings.iter().any(|w| matches!(w, mcp::Warning::ResourceDescriptionCut {resource, what} if resource=="mokeql://model/Notes" && what=="summary")), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn compact_function_summary_trims_before_applying_the_cap() {
+    let mut graph: Value =
+        serde_json::from_str(include_str!("../../jsonapi/tests/static/metadata.json")).unwrap();
+    let command = graph["subgraphs"][0]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|o| o["kind"] == "Command" && o["definition"]["name"] == "get_article_by_id")
+        .unwrap();
+    command["definition"]["description"] = json!("  Hello world");
+    let state = build(
+        graph,
+        vec![],
+        json!({"compactThreshold":0,"response":{"maxDescriptionChars":5}}),
+    );
+    let client = Client {
+        state: &state,
+        role: "admin",
+        modern: true,
+    };
+    let models = client.call("list_models", json!({})).await;
+    assert!(
+        models["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(": Hello\n"),
+        "{models}"
+    );
 }

@@ -313,7 +313,21 @@ fn build_card(
         model.description,
         model.context.as_ref().map(|c| c.summary.as_str()),
     )
-    .map(|text| one_line(&text, settings.max_description_chars));
+    .map(|text| {
+        let line = one_line(&text, settings.max_description_chars);
+        if model
+            .context
+            .as_ref()
+            .is_some_and(|c| !c.summary.is_empty())
+            && first_line(&text).len() > line.len()
+        {
+            warnings.insert(Warning::ResourceDescriptionCut {
+                resource: uri.to_owned(),
+                what: "summary".into(),
+            });
+        }
+        line
+    });
     let mut entry = Vec::with_capacity(256);
     write_entry(
         &mut entry,
@@ -615,8 +629,11 @@ pub(crate) fn escape(text: &str) -> String {
 
 /// The first line of `text`, cut to `max` characters.
 pub(crate) fn one_line(text: &str, max: usize) -> String {
-    let line = text.trim().lines().next().unwrap_or_default().trim();
-    cut(line, max).into_owned()
+    cut(first_line(text), max).into_owned()
+}
+
+pub(crate) fn first_line(text: &str) -> &str {
+    text.trim().lines().next().unwrap_or_default().trim()
 }
 
 /// `text` as one Markdown table cell: on one line, with `|` escaped.

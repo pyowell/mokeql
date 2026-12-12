@@ -542,8 +542,8 @@ impl RoleView<'_> {
         index: &HashMap<&Qualified<ModelName>, usize>,
     ) {
         let data = &settings.context;
-        let hidden = hidden_names(metadata, self);
-        let safe = |text: &str| {
+        let (mut hidden, unattached) = hidden_names(metadata, self);
+        let safe = |text: &str, hidden: &HashSet<String>| {
             !text
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .any(|word| hidden.contains(&word.to_ascii_lowercase()))
@@ -551,7 +551,7 @@ impl RoleView<'_> {
         // Base descriptions can reference hidden entities even when no
         // context survives. The presence of hidden metadata must not change bytes.
         let mut redact = |description: &mut Option<&str>| {
-            if description.is_some_and(|s| !safe(s)) {
+            if description.is_some_and(|s| !safe(s, &hidden)) {
                 *description = None;
                 self.redacted = true;
             }
@@ -577,6 +577,8 @@ impl RoleView<'_> {
         if data.is_empty() {
             return;
         }
+        hidden.extend(unattached);
+        let safe = |text: &str| safe(text, &hidden);
         let visible = |links: &[Link]| {
             links.iter().all(|(target, field)| {
                 index.get(target).is_some_and(|i| {
@@ -812,7 +814,7 @@ impl RoleView<'_> {
 
 /// Decide visibility by qualified identity first. A visible name on one
 /// object must never remove a hidden name on another from the prose filter.
-fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> HashSet<String> {
+fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> (HashSet<String>, HashSet<String>) {
     let models = view
         .models
         .iter()
@@ -848,7 +850,28 @@ fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> HashSet<String> {
     {
         hidden.insert(command.name.as_str().to_ascii_lowercase());
     }
+    // An object declared only in a shared connector schema, with neither
+    // permissions nor a model or command, isn't an MCP entity. Don't strip
+    // ordinary words like "address" from existing OpenDD descriptions on
+    // its account. New guidance also screens these unattached names.
+    let bound = metadata
+        .models
+        .values()
+        .map(|m| &m.model.data_type)
+        .chain(
+            metadata
+                .commands
+                .values()
+                .filter_map(|c| object_type_name(&c.command.output_type)),
+        )
+        .collect::<HashSet<_>>();
+    let mut unattached = HashSet::new();
     for (ty, object) in &metadata.object_types {
+        let hidden = if bound.contains(ty) || !object.type_output_permissions.by_role.is_empty() {
+            &mut hidden
+        } else {
+            &mut unattached
+        };
         let visible = fields.get(ty);
         if visible.is_none() {
             hidden.insert(ty.name.0.as_str().to_ascii_lowercase());
@@ -864,5 +887,5 @@ fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> HashSet<String> {
             }
         }
     }
-    hidden
+    (hidden, unattached)
 }

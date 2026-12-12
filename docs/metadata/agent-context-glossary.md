@@ -135,9 +135,12 @@ Use these same target shapes in document scopes. A model scope may also
 specify a field. Type context applies to models and function results of that
 type. A model or command's own column meaning takes precedence. Only visible
 relationships contribute text. Write prose for all readers of the target.
-The catalog also withholds prose containing a hidden identifier as a whole
-word. Use structured links for access control, especially for ambiguous
-words or identifiers shared by several objects.
+The catalog withholds prose containing a hidden identifier as a whole
+word, ignoring ASCII case. Existing OpenDD descriptions are screened
+against models, commands, their types and types with output permissions.
+New context and glossary text also screen names on otherwise unattached
+types. A shared word can suppress a harmless description. Use structured
+links for access control, especially for identifiers shared by several objects.
 
 Glossary names must be unique across subgraphs because each name has a
 single resource URI. Use letters, digits, hyphens and underscores. Terms
