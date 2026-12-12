@@ -91,7 +91,8 @@ expression: aggregate
       },
       "offset": {
         "type": "integer",
-        "minimum": 0
+        "minimum": 0,
+        "description": "Rows to skip."
       }
     },
     "additionalProperties": false

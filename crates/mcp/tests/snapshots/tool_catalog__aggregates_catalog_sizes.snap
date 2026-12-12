@@ -8,11 +8,11 @@ expression: sizes(&built).await
     "tools": 3,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2712,
+      "tools/list": 2853,
       "resources/list": 529,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 904,
+    "bytes_per_tool": 951,
     "names": [
       "query_invoice",
       "get_invoice_by_invoice_id",
@@ -28,11 +28,11 @@ expression: sizes(&built).await
     "tools": 3,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2712,
+      "tools/list": 2853,
       "resources/list": 529,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 904,
+    "bytes_per_tool": 951,
     "names": [
       "query_invoice",
       "get_invoice_by_invoice_id",
@@ -48,11 +48,11 @@ expression: sizes(&built).await
     "tools": 3,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2520,
+      "tools/list": 2661,
       "resources/list": 529,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 840,
+    "bytes_per_tool": 887,
     "names": [
       "query_invoice",
       "get_invoice_by_invoice_id",

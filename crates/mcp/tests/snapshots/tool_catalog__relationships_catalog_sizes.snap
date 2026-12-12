@@ -8,11 +8,11 @@ expression: sizes(&built).await
     "tools": 41,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 53563,
+      "tools/list": 56205,
       "resources/list": 3903,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 1306,
+    "bytes_per_tool": 1370,
     "names": [
       "query_articles_remote",
       "get_articles_remote_by_article_id",
@@ -83,11 +83,11 @@ expression: sizes(&built).await
     "tools": 10,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 7942,
+      "tools/list": 8754,
       "resources/list": 1116,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 794,
+    "bytes_per_tool": 875,
     "names": [
       "query_articles_remote",
       "get_articles_remote_by_article_id",
@@ -113,11 +113,11 @@ expression: sizes(&built).await
     "tools": 4,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 3751,
+      "tools/list": 4157,
       "resources/list": 750,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 937,
+    "bytes_per_tool": 1039,
     "names": [
       "query_articles_remote",
       "get_articles_remote_by_article_id",

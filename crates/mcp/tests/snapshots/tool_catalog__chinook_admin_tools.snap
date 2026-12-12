@@ -21,7 +21,8 @@ expression: "tools(&built, \"admin\").await"
           "description": "Fields to return; default all."
         },
         "where": {
-          "$ref": "#/$defs/where"
+          "$ref": "#/$defs/where",
+          "description": "Filter by model fields using operators on the model card and _and/_or/_not."
         },
         "order_by": {
           "type": "array",
@@ -45,17 +46,20 @@ expression: "tools(&built, \"admin\").await"
               "field"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "Sort by field (default asc)."
         },
         "limit": {
           "type": "integer",
           "minimum": 0,
           "maximum": 1000,
-          "default": 50
+          "default": 50,
+          "description": "Max rows to return."
         },
         "offset": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Rows to skip."
         },
         "include": {
           "type": "object",
@@ -390,7 +394,8 @@ expression: "tools(&built, \"admin\").await"
           "description": "Fields to return; default all."
         },
         "where": {
-          "$ref": "#/$defs/where"
+          "$ref": "#/$defs/where",
+          "description": "Filter by model fields using operators on the model card and _and/_or/_not."
         },
         "order_by": {
           "type": "array",
@@ -415,17 +420,20 @@ expression: "tools(&built, \"admin\").await"
               "field"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "Sort by field (default asc)."
         },
         "limit": {
           "type": "integer",
           "minimum": 0,
           "maximum": 1000,
-          "default": 50
+          "default": 50,
+          "description": "Max rows to return."
         },
         "offset": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Rows to skip."
         },
         "include": {
           "type": "object",
@@ -839,7 +847,8 @@ expression: "tools(&built, \"admin\").await"
           "description": "Fields to return; default all."
         },
         "where": {
-          "$ref": "#/$defs/where"
+          "$ref": "#/$defs/where",
+          "description": "Filter by model fields using operators on the model card and _and/_or/_not."
         },
         "order_by": {
           "type": "array",
@@ -865,17 +874,20 @@ expression: "tools(&built, \"admin\").await"
               "field"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "Sort by field (default asc)."
         },
         "limit": {
           "type": "integer",
           "minimum": 0,
           "maximum": 1000,
-          "default": 50
+          "default": 50,
+          "description": "Max rows to return."
         },
         "offset": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Rows to skip."
         },
         "include": {
           "type": "object",
@@ -1320,7 +1332,8 @@ expression: "tools(&built, \"admin\").await"
           "description": "Fields to return; default all."
         },
         "where": {
-          "$ref": "#/$defs/where"
+          "$ref": "#/$defs/where",
+          "description": "Filter by model fields using operators on the model card and _and/_or/_not."
         },
         "order_by": {
           "type": "array",
@@ -1344,17 +1357,20 @@ expression: "tools(&built, \"admin\").await"
               "field"
             ],
             "additionalProperties": false
-          }
+          },
+          "description": "Sort by field (default asc)."
         },
         "limit": {
           "type": "integer",
           "minimum": 0,
           "maximum": 1000,
-          "default": 50
+          "default": 50,
+          "description": "Max rows to return."
         },
         "offset": {
           "type": "integer",
-          "minimum": 0
+          "minimum": 0,
+          "description": "Rows to skip."
         },
         "genre_id": {
           "type": "integer",

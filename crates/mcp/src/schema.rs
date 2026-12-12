@@ -18,8 +18,8 @@ use open_dds::models::ModelName;
 use open_dds::types::{FieldName, InbuiltType};
 
 use crate::tools::{
-    AggregateTool, ArgTable, CommandTool, CompiledTool, Ctx, FieldSet, FieldTable, IncludeTable,
-    Limits, ModelTables, ModelTool, ValueType,
+    AggregateTool, ArgTable, CommandTool, CompiledTool, Ctx, FieldTable, IncludeTable, Limits,
+    ModelTables, ModelTool, ValueType,
 };
 
 /// The annotations of every tool.
@@ -100,16 +100,40 @@ fn key_fields(model: &ModelTool, key: usize) -> Vec<&str> {
         .collect()
 }
 
+/// The top-level filter of a query or aggregate. Keep the help beside the
+/// reference so clients can describe the option without expanding `$defs`.
+fn where_property(schema: &mut Schema<'_>, model: &ModelTool) {
+    let tables = &*model.tables;
+    if where_def(&mut schema.defs, tables, "where", Some(model)) {
+        let mut property = schema.properties.object("where");
+        property.str("$ref", "#/$defs/where");
+        let description = if tables.filters.logical_operators {
+            "Filter by model fields using operators on the model card and _and/_or/_not."
+        } else {
+            "Filter by model fields using operators on the model card."
+        };
+        property.str("description", description);
+        property.end();
+    }
+}
+
+const ROW_OFFSET: &str = "Rows to skip.";
+
 fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
     let tables = &*model.tables;
     fields_property(&mut schema.properties, &tables.fields);
-    if where_def(&mut schema.defs, tables, "where", Some(model)) {
-        schema
-            .properties
-            .raw("where", br##"{"$ref":"#/$defs/where"}"##);
-    }
-    order_by_property(&mut schema.properties, &tables.fields, &tables.order_fields);
-    limit_properties(&mut schema.properties, &tables.limits);
+    where_property(schema, model);
+    order_by_property(
+        &mut schema.properties,
+        tables,
+        Some("Sort by field (default asc)."),
+    );
+    limit_property(
+        &mut schema.properties,
+        &tables.limits,
+        Some("Max rows to return."),
+    );
+    offset_property(&mut schema.properties, Some(ROW_OFFSET));
     include_property(&mut schema.properties, &mut schema.defs, &model.includes);
     model_args_property(schema, ctx, tool, model);
     for (argument, field) in &model.flat_args.0 {
@@ -236,11 +260,7 @@ fn aggregate_schema(
     }
     aggregates.end();
 
-    if where_def(&mut schema.defs, tables, "where", Some(&aggregate.model)) {
-        schema
-            .properties
-            .raw("where", br##"{"$ref":"#/$defs/where"}"##);
-    }
+    where_property(schema, &aggregate.model);
     if aggregate.group_by && !tables.fields.0.is_empty() {
         let mut group_by = schema.properties.object("group_by");
         group_by.raw("type", br#""array""#);
@@ -263,6 +283,10 @@ fn aggregate_schema(
             tables.limits.max_limit, tables.limits.default_limit
         )
         .expect("writing to a Vec");
+        offset_property(
+            &mut schema.properties,
+            Some("Rows to skip, or groups with group_by."),
+        );
     } else {
         let limit = schema.properties.key("limit");
         write!(
@@ -271,10 +295,8 @@ fn aggregate_schema(
             tables.limits.max_limit
         )
         .expect("writing to a Vec");
+        offset_property(&mut schema.properties, Some(ROW_OFFSET));
     }
-    schema
-        .properties
-        .raw("offset", br#"{"type":"integer","minimum":0}"#);
     model_args_property(schema, ctx, tool, &aggregate.model);
 }
 
@@ -326,8 +348,12 @@ fn fields_array<'p>(properties: &'p mut Object<'_>, fields: &FieldTable) -> Opti
 }
 
 /// `order_by`: `[{field, direction}]` over the orderable fields.
-fn order_by_property(properties: &mut Object<'_>, fields: &FieldTable, order_fields: &FieldSet) {
-    if order_fields.is_empty() {
+fn order_by_property(
+    properties: &mut Object<'_>,
+    tables: &ModelTables,
+    description: Option<&'static str>,
+) {
+    if tables.order_fields.is_empty() {
         return;
     }
     let mut property = properties.object("order_by");
@@ -338,11 +364,12 @@ fn order_by_property(properties: &mut Object<'_>, fields: &FieldTable, order_fie
     let mut field = element.object("field");
     string_array(
         field.key("enum"),
-        fields
+        tables
+            .fields
             .0
             .keys()
             .enumerate()
-            .filter(|(index, _)| order_fields.contains(*index))
+            .filter(|(index, _)| tables.order_fields.contains(*index))
             .map(|(_, name)| name.as_str()),
     );
     field.end();
@@ -351,19 +378,24 @@ fn order_by_property(properties: &mut Object<'_>, fields: &FieldTable, order_fie
     items.raw("required", br#"["field"]"#);
     items.raw("additionalProperties", b"false");
     items.end();
-    property.end();
+    property.end_with_description(description);
 }
 
-/// `limit` and `offset`, with the default and the maximum the decode enforces.
-fn limit_properties(properties: &mut Object<'_>, limits: &Limits) {
-    let limit = properties.key("limit");
-    write!(
-        limit,
-        r#"{{"type":"integer","minimum":0,"maximum":{},"default":{}}}"#,
-        limits.max_limit, limits.default_limit
-    )
-    .expect("writing to a Vec");
-    properties.raw("offset", br#"{"type":"integer","minimum":0}"#);
+/// Row limit with the default and maximum the decoder enforces.
+fn limit_property(properties: &mut Object<'_>, limits: &Limits, description: Option<&'static str>) {
+    let mut limit = properties.object("limit");
+    limit.raw("type", br#""integer""#);
+    limit.raw("minimum", b"0");
+    write!(limit.key("maximum"), "{}", limits.max_limit).expect("writing to a Vec");
+    write!(limit.key("default"), "{}", limits.default_limit).expect("writing to a Vec");
+    limit.end_with_description(description);
+}
+
+fn offset_property(properties: &mut Object<'_>, description: Option<&'static str>) {
+    let mut offset = properties.object("offset");
+    offset.raw("type", br#""integer""#);
+    offset.raw("minimum", b"0");
+    offset.end_with_description(description);
 }
 
 /// `include`: one `$defs` entry per relationship, one level deep.
@@ -386,12 +418,9 @@ fn include_property(properties: &mut Object<'_>, defs: &mut Defs, includes: &Inc
                 let reference = fields.key("where");
                 write_ref(reference, &target_where);
             }
-            order_by_property(
-                &mut fields,
-                &include.tables.fields,
-                &include.tables.order_fields,
-            );
-            limit_properties(&mut fields, &include.tables.limits);
+            order_by_property(&mut fields, &include.tables, None);
+            limit_property(&mut fields, &include.tables.limits, None);
+            offset_property(&mut fields, None);
         }
         fields.end();
         selection.raw("additionalProperties", b"false");
@@ -682,6 +711,14 @@ impl<'o> Object<'o> {
 
     fn object(&mut self, key: &str) -> Object<'_> {
         Object::new(self.key(key))
+    }
+
+    /// Only top-level options need help text. Omit it inside `include`.
+    fn end_with_description(mut self, description: Option<&'static str>) {
+        if let Some(text) = description {
+            self.str("description", text);
+        }
+        self.end();
     }
 
     pub(crate) fn end(self) {
