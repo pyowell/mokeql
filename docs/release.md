@@ -7,8 +7,10 @@
    checks its health and tests the unpacked archive. It publishes nothing,
    even when run manually on a tag.
 2. After the dry run passes, tag the tested commit. Replace the example version
-   and commit below. A push of a `v*` tag publishes a GitHub release, so use
-   a new version each time.
+   and commit below. A push of a `v*` tag publishes a GitHub release and
+   starts the separate performance workflow. Use a new version each time.
+   Before any public announcement, confirm the review of `NOTICE` and the
+   MokeQL name in [#43](https://github.com/pyowell/mokeql/issues/43).
 
    ```sh
    version=v3.0.0
