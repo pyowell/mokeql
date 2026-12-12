@@ -16,7 +16,7 @@ The [lockfile](../../../../Cargo.lock) resolves both `engine` and `execute` to r
 
 ## What counts as one send
 
-A **connector** for this limit is a configured base URL on one node. A role, a connector name, a root field and a frontend can all change without changing that URL. Two links pointing to the same URL draw from the same 64 slots, including while old and new engine states overlap. Distinct paths on one origin draw from independent sets of 64. The idle cap applies to each shared HTTP client's pool, so overlapping clients can each have an idle pool.
+A **connector** for this limit is a configured base URL on one node. A role, a connector name, a root field and a frontend can all change without changing that URL. Two links pointing to the same URL draw from the same 64 slots, including while old and new engine states overlap. Distinct paths on one origin draw from independent sets of 64. The key ignores fragments and treats a final slash on the base path the same way as the NDC endpoint builder. Query strings remain distinct. The idle cap applies to each shared HTTP client's pool, so overlapping clients can each have an idle pool.
 
 A [flight](../../0018-request-coalescing-at-the-connector-client.md) represents one in-progress query. Only the leader's send waits for a slot. A **joined request** can drive that same send after the original caller leaves. Dropping the last waiter cancels it. With coalescing off, identical requests each send. A plugin that answers a query before the client runs consumes no slot. Auth, JWKS and plugin HTTP calls use no NDC permits.
 
@@ -34,7 +34,7 @@ Two waves of 65 simultaneous HTTP/1.1 requests to two paths used the shared clie
 
 Release builds of main `09da3c575` and this change ran on the same large sandbox against ndc-postgres and the synthetic Chinook database. The latency harness alternated build order for five paired rounds per profile. To keep this check small, each workload used its one-core c1 and c8 profiles, with one second of warm-up and four seconds of measurement per build and round. The MCP twins workload mixes the GraphQL queries and their corresponding read-only tool calls. The harness checks row equality before measuring.
 
-Client-observed microseconds below are medians across rounds. Each percentage is the median of the five within-round branch/main ratios, so it can differ from the ratio of the two displayed medians.
+Client-observed microseconds below are medians across rounds. Each percentage is the median of the within-round branch/main ratios (ten for MCP twins after confirmation, five for each other workload), so it can differ from the ratio of the two displayed medians.
 
 | Workload | Clients | p50 main → branch (µs) | Paired p50 | p99 main → branch (µs) | Paired p99 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -49,7 +49,7 @@ Client-observed microseconds below are medians across rounds. Each percentage is
 
 Across both builds and all rounds, 772,792 measured requests succeeded with zero errors. All eight profiles passed the harness's 5% paired comparison. The short runs show substantial variation. These measurements do not establish a speedup or rule out smaller slowdowns.
 
-**MCP confirmation.** In the first five rounds the paired c1 p50 and p99 ratios were 109.1% and 107.4%, and c8 p99 was 106.2%. Following the [nightly comparison rule](../../../../xtask/src/main.rs), the table includes five more rounds for this workload and judges all ten. Across those rounds the c8 p99 ratio ranged from 91.4% to 115.6%. The initial signal did not persist above the threshold. No samples were discarded. The release builds preceded test cleanup and elision of a Rust lifetime in the request builder.
+**MCP confirmation.** In the first five rounds the paired c1 p50 and p99 ratios were 109.1% and 107.4%, and c8 p99 was 106.2%. Following the [nightly comparison rule](../../../../xtask/src/main.rs), the table includes five more rounds for this workload and judges all ten. Across those rounds the c8 p99 ratio ranged from 91.4% to 115.6%. The initial signal did not persist above the threshold. No samples were discarded. The release builds preceded test cleanup, elision of a Rust lifetime and a review fix for base URLs with queries or fragments. The measured connector URLs have neither. The final revision was checked with targeted tests and Clippy.
 
 The MCP half of each pair below ran interleaved with GraphQL. Values are median client p50 / p99 in µs across the ten rounds. The comparison above judges each workload profile as a whole. Individual calls varied more, particularly at c8.
 

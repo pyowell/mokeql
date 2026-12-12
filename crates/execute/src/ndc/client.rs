@@ -1222,12 +1222,20 @@ mod connector_limits {
             (reads, held)
         }
 
+        async fn fill_and_release(&mut self) {
+            let (reads, mut held) = self.hold(P).await;
+            let extra = self.queue_extra().await;
+            held.pop().unwrap().send(ROWS).unwrap();
+            self.finish(extra, reads, held).await;
+        }
+
         // A fresh HTTP client and a trailing slash still address connector A.
         // Drive a request to B to completion while A's extra call is pending.
         async fn queue_extra(
             &mut self,
         ) -> impl Future<Output = Result<NdcQueryResponse, Error>> + Unpin + use<> {
-            let alias = self.url.join("/a/").unwrap();
+            let mut alias = self.url.join("/a/").unwrap();
+            alias.set_query(self.url.query());
             let mut extra = Box::pin(async move {
                 let fresh = Configuration {
                     base_path: &alias,
@@ -1240,7 +1248,11 @@ mod connector_limits {
             });
             assert!(futures::poll!(&mut extra).is_pending());
             let request = query(false);
-            let other_url = self.url.join("/b").unwrap();
+            let other_url = if self.url.query().is_some() {
+                self.url.join("?tenant=y").unwrap()
+            } else {
+                self.url.join("/b").unwrap()
+            };
             let other = self.config(&other_url);
             let second = query_post(other, &request);
             tokio::pin!(second);
@@ -1294,13 +1306,22 @@ mod connector_limits {
     async fn off_counts_each_body_across_aliases_and_versions_but_paths_are_independent() {
         tokio::time::timeout(Duration::from_secs(15), async {
             let mut stub = Stub::start().await;
-            let (reads, mut held) = stub.hold(P).await;
-            let extra = stub.queue_extra().await;
-            held.pop().unwrap().send(ROWS).unwrap();
-            stub.finish(extra, reads, held).await;
+            stub.fill_and_release().await;
         })
         .await
         .expect("both paths make progress");
+    }
+
+    #[tokio::test]
+    async fn aliases_ignore_fragments_and_normalize_the_path_before_the_query() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut stub = Stub::start().await;
+            stub.url.set_query(Some("tenant=x"));
+            stub.url.set_fragment(Some("ignored"));
+            stub.fill_and_release().await;
+        })
+        .await
+        .expect("a different query has its own slots");
     }
 
     #[tokio::test]

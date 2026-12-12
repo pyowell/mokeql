@@ -3,6 +3,7 @@
 //! HTTP client or coalescing disabled. Neither client nor flight owns the registry.
 
 use engine_types::ConnectorLimits;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -14,18 +15,32 @@ struct Connector {
     slots: Arc<Semaphore>,
 }
 
+// append_path pops one final empty segment. Keep the configured query
+// verbatim (including any trailing slash in it). Fragments never go on wire.
+fn connector_key(base: &reqwest::Url) -> Cow<'_, str> {
+    let mut url = base.as_str();
+    if base.fragment().is_some()
+        && let Some((head, _)) = url.split_once('#')
+    {
+        url = head;
+    }
+    if !base.path().ends_with('/') {
+        return Cow::Borrowed(url);
+    }
+    if base.query().is_some()
+        && let Some((path, query)) = url.split_once('?')
+    {
+        let path = path.strip_suffix('/').unwrap_or(path);
+        return Cow::Owned(format!("{path}?{query}"));
+    }
+    Cow::Borrowed(url.strip_suffix('/').unwrap_or(url))
+}
+
 impl Connector {
     fn for_url(base: &reqwest::Url) -> Arc<Self> {
-        // append_path pops one final empty segment before adding the endpoint.
-        let url = base.as_str();
-        let key =
-            if base.path().ends_with('/') && base.query().is_none() && base.fragment().is_none() {
-                &url[..url.len() - 1]
-            } else {
-                url
-            };
+        let key = connector_key(base);
         let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(connector) = live.get(key).and_then(Weak::upgrade) {
+        if let Some(connector) = live.get(key.as_ref()).and_then(Weak::upgrade) {
             return connector;
         }
         let connector = Arc::new(Self {
