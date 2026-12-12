@@ -177,6 +177,7 @@ fn bench_resources_read(c: &mut Criterion) {
     let http_context = engine_types::HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: None,
     };
     // `user_relationship` lists the two tools of `Tracks`; `admin` reads the
     // `Tracks` card, padded to the same reply size.

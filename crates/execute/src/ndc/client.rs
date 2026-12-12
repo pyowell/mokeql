@@ -1,5 +1,9 @@
-// MokeQL modified this upstream file: reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2)
-use std::{borrow::Cow, fmt};
+// MokeQL modified this upstream file: reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2); joins identical /query requests in flight (request coalescing)
+use std::{borrow::Cow, fmt, sync::Arc};
+
+use bytes::Bytes;
+use coalesce::Role;
+use coalesce::ndc::{NdcFlightError, NdcFlightOutput, NdcFlights, NdcKey};
 
 use metadata_resolve::data_connectors::NdcVersion;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -8,7 +12,7 @@ use thiserror::Error;
 
 use rowset_writer::RawResponse;
 use tokio_util::io::StreamReader;
-use tracing_util::{SpanVisibility, Successful};
+use tracing_util::{AttributeVisibility, FutureExt as _, SpanVisibility, Successful};
 
 use super::{
     NdcErrorResponse, NdcExplainResponse, NdcMutationRequest, NdcMutationResponse, NdcQueryRequest,
@@ -62,6 +66,11 @@ pub enum Error {
 
     #[error("Error while executing pre ndc response plugin: {0}")]
     PreNdcResponsePluginError(#[from] pre_ndc_response_plugin::execute::Error),
+
+    /// An error of a `/query` request made through a flight (request coalescing) that cannot be
+    /// cloned for each waiter, the leader included: the shared error, with the same message.
+    #[error("{0}")]
+    Joined(NdcFlightError),
 }
 
 impl tracing_util::TraceableError for Error {
@@ -135,6 +144,9 @@ pub struct Configuration<'s> {
     pub client: reqwest::Client,
     pub headers: Cow<'s, HeaderMap<HeaderValue>>,
     pub response_size_limit: Option<usize>,
+    /// The flights identical `/query` requests join; `None` sends every request on its own.
+    /// Only `/query` reads it (docs/adr/0018-request-coalescing-at-the-connector-client.md).
+    pub flights: Option<&'s Arc<NdcFlights>>,
 }
 
 /// POST on /query/explain endpoint
@@ -314,6 +326,10 @@ pub(crate) async fn mutation_post(
 /// POST on /query endpoint
 ///
 /// <https://hasura.github.io/ndc-spec/specification/queries/index.html>
+///
+/// With [`Configuration::flights`], a request whose connector request is the same as one in
+/// flight waits for that one's response body instead of sending its own; each request still
+/// decodes its own copy.
 pub(crate) async fn query_post(
     configuration: Configuration<'_>,
     query_request: &NdcQueryRequest,
@@ -326,47 +342,147 @@ pub(crate) async fn query_post(
             SpanVisibility::Internal,
             || {
                 Box::pin(async {
-                    let url = append_path(configuration.base_path, &["query"])?;
-                    let response_size_limit = configuration.response_size_limit;
-
+                    let body = query_body(configuration, query_request).await?;
                     match query_request {
-                        NdcQueryRequest::V01(req) => {
-                            let request = construct_request(
-                                configuration,
-                                NdcVersion::V01,
-                                reqwest::Method::POST,
-                                url,
-                                |r| r.json(req),
-                            );
-                            let response = execute_request(
-                                request,
-                                response_size_limit,
-                                NdcErrorResponse::V01,
-                            )
-                            .await?;
-                            Ok(NdcQueryResponse::V01(response))
+                        NdcQueryRequest::V01(_) => {
+                            Ok(NdcQueryResponse::V01(deserialize_response(&body)?))
                         }
-                        NdcQueryRequest::V02(req) => {
-                            let request = construct_request(
-                                configuration,
-                                NdcVersion::V02,
-                                reqwest::Method::POST,
-                                url,
-                                |r| r.json(req),
-                            );
-                            let response = execute_request(
-                                request,
-                                response_size_limit,
-                                NdcErrorResponse::V02,
-                            )
-                            .await?;
-                            Ok(NdcQueryResponse::V02(response))
+                        NdcQueryRequest::V02(_) => {
+                            Ok(NdcQueryResponse::V02(deserialize_response(&body)?))
                         }
                     }
                 })
             },
         )
         .await
+}
+
+/// Typed and raw decoders can share a flight. Each decodes the bytes independently.
+async fn query_body(
+    configuration: Configuration<'_>,
+    query_request: &NdcQueryRequest,
+) -> Result<Bytes, Error> {
+    let url = append_path(configuration.base_path, &["query"])?;
+    match query_request {
+        NdcQueryRequest::V01(req) => {
+            send_query(
+                configuration,
+                NdcVersion::V01,
+                url,
+                serde_json::to_vec(req)?.into(),
+                NdcErrorResponse::V01,
+            )
+            .await
+        }
+        NdcQueryRequest::V02(req) => {
+            send_query(
+                configuration,
+                NdcVersion::V02,
+                url,
+                serde_json::to_vec(req)?.into(),
+                NdcErrorResponse::V02,
+            )
+            .await
+        }
+    }
+}
+
+/// Sends a `/query` request whose body is `body` and reads its response body, or joins the
+/// flight of an identical request.
+async fn send_query<TResponseError, F>(
+    configuration: Configuration<'_>,
+    ndc_version: NdcVersion,
+    url: reqwest::Url,
+    body: Bytes,
+    to_error: F,
+) -> Result<Bytes, Error>
+where
+    TResponseError: DeserializeOwned + Send + 'static,
+    F: FnOnce(TResponseError) -> NdcErrorResponse + Send + 'static,
+{
+    let response_size_limit = configuration.response_size_limit;
+    let flights = configuration.flights;
+    // The same bytes and content type `.json(req)` sends, serialized once, so that the
+    // coalescing key can share them.
+    let request_body = body.clone();
+    let (client, request) = construct_request(
+        configuration,
+        ndc_version,
+        reqwest::Method::POST,
+        url,
+        |r| {
+            r.header(
+                reqwest::header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )
+            .body(request_body)
+        },
+    )
+    .build_split();
+
+    let Some(flights) = flights else {
+        return send_and_read(client, request, response_size_limit, to_error).await;
+    };
+    let request = request?;
+    let key = NdcKey::new(
+        flights.epoch(),
+        request.url().as_str(),
+        request.headers(),
+        &tracing_util::get_trace_headers(),
+        body,
+    );
+    // The flight runs in the context of the request that starts it, whichever request polls
+    // it: its spans and `Server-Timing` stages are the leader's.
+    let context = tracing_util::Context::current();
+    let leader_trace_id = tracing_util::get_active_span(|span| {
+        u128::from_be_bytes(span.span_context().trace_id().to_bytes())
+    });
+    let (flight, role) = flights.flight(key, move || {
+        async move {
+            let body = send_and_read(client, Ok(request), response_size_limit, to_error)
+                .await
+                .map_err(|error| NdcFlightError(Arc::new(error)));
+            NdcFlightOutput {
+                body,
+                leader_trace_id,
+            }
+        }
+        .with_context(context)
+    });
+    match role {
+        Role::Led => flight.await.body.map_err(rebuild_error),
+        Role::Joined => {
+            tracing_util::global_tracer()
+                .in_span_async(
+                    "join_ndc_flight",
+                    "Wait for an identical connector request in flight",
+                    SpanVisibility::Internal,
+                    || {
+                        Box::pin(async {
+                            let output = flight.await;
+                            tracing_util::set_attribute_on_active_span(
+                                AttributeVisibility::Default,
+                                "mokeql.leader_trace_id",
+                                format!("{:032x}", output.leader_trace_id),
+                            );
+                            output.body.map_err(rebuild_error)
+                        })
+                    },
+                )
+                .await
+        }
+    }
+}
+
+/// Each waiter's own error, from a flight's shared one: the connector's errors as themselves,
+/// so that their status and details still reach the client, and the rest as [`Error::Joined`].
+fn rebuild_error(error: NdcFlightError) -> Error {
+    match error.0.downcast_ref::<Error>() {
+        Some(Error::Connector(connector_error)) => Error::Connector(connector_error.clone()),
+        Some(Error::InvalidConnector(invalid)) => Error::InvalidConnector(invalid.clone()),
+        Some(Error::ResponseTooLarge(message)) => Error::ResponseTooLarge(message.clone()),
+        _ => Error::Joined(error),
+    }
 }
 
 /// POST on undocumented /query/rel endpoint
@@ -662,32 +778,7 @@ pub(crate) async fn query_post_raw(
             SpanVisibility::Internal,
             || {
                 Box::pin(async {
-                    let url = append_path(configuration.base_path, &["query"])?;
-                    let response_size_limit = configuration.response_size_limit;
-                    let body = match query_request {
-                        NdcQueryRequest::V01(req) => {
-                            let request = construct_request(
-                                configuration,
-                                NdcVersion::V01,
-                                reqwest::Method::POST,
-                                url,
-                                |r| r.json(req),
-                            );
-                            read_response(request, response_size_limit, NdcErrorResponse::V01)
-                                .await?
-                        }
-                        NdcQueryRequest::V02(req) => {
-                            let request = construct_request(
-                                configuration,
-                                NdcVersion::V02,
-                                reqwest::Method::POST,
-                                url,
-                                |r| r.json(req),
-                            );
-                            read_response(request, response_size_limit, NdcErrorResponse::V02)
-                                .await?
-                        }
-                    };
+                    let body = query_body(configuration, query_request).await?;
                     tracer.in_span(
                         "deserialize_response",
                         "Deserialize response",
@@ -725,22 +816,19 @@ where
     TResponseError: DeserializeOwned,
     F: FnOnce(TResponseError) -> NdcErrorResponse + Send,
 {
-    let body = read_response(request, response_size_limit, to_error).await?;
-    let tracer = tracing_util::global_tracer();
-    tracer.in_span(
-        "deserialize_response",
-        "Deserialize response",
-        SpanVisibility::Internal,
-        || serde_json::from_slice(&body).map_err(Error::from),
-    )
+    let (client, request) = request.build_split();
+    let body = send_and_read(client, request, response_size_limit, to_error).await?;
+    deserialize_response(&body)
 }
 
-/// Execute a request and read the whole body of a successful response
-async fn read_response<TResponseError, F>(
-    request: reqwest::RequestBuilder,
+/// Sends a request and reads its response body: the connector round trip. An error response is
+/// read and decoded here.
+async fn send_and_read<TResponseError, F>(
+    client: reqwest::Client,
+    request: Result<reqwest::Request, reqwest::Error>,
     response_size_limit: Option<usize>,
     to_error: F,
-) -> Result<bytes::Bytes, Error>
+) -> Result<Bytes, Error>
 where
     TResponseError: DeserializeOwned,
     F: FnOnce(TResponseError) -> NdcErrorResponse + Send,
@@ -754,12 +842,12 @@ where
             SpanVisibility::Internal,
             || {
                 Box::pin(async {
+                    let mut request = request?;
                     // We inject the trace headers here so they are a child of this span.
                     request
-                        .headers(tracing_util::get_trace_headers())
-                        .send()
-                        .await
-                        .map_err(Error::from)
+                        .headers_mut()
+                        .extend(tracing_util::get_trace_headers());
+                    client.execute(request).await.map_err(Error::from)
                 })
             },
         )
@@ -790,6 +878,16 @@ where
             },
         )
         .await
+}
+
+/// Decodes a connector response body.
+fn deserialize_response<TResponse: DeserializeOwned>(body: &[u8]) -> Result<TResponse, Error> {
+    tracing_util::global_tracer().in_span(
+        "deserialize_response",
+        "Deserialize response",
+        SpanVisibility::Internal,
+        || serde_json::from_slice(body).map_err(Error::from),
+    )
 }
 
 /// Build an error from the response status and content

@@ -91,6 +91,7 @@ fn setup_with(version: &'static str, method: Option<&'static str>, body: &'stati
         http_context: engine_types::HttpContext {
             client: reqwest::Client::new(),
             ndc_response_size_limit: None,
+            ndc_flights: None,
         },
         catalog,
         session: Session {

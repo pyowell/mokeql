@@ -28,11 +28,11 @@
 //! or on a connection past the bound (#175); admission's own sheds leave it
 //! at `200`.
 //!
-//! **Request coalescing** ([ADR 0018], #120, not on main). A request that
+//! **Request coalescing** ([ADR 0018], #84). A request that
 //! joins a connector flight is still a request in flight: it is admitted here
 //! like any other and holds its permit, which is what bounds the flight map
-//! to L entries (ADR 0020, section 2). When coalescing lands, its joined
-//! share is counted beside [`metrics::ADMITTED`] in [`metrics`].
+//! to L entries (ADR 0020, section 2). The engine reports led and joined
+//! connector calls alongside [`metrics::ADMITTED`] at `/metrics`.
 //!
 //! [ADR 0020]: ../../docs/adr/0020-session-and-cache-model-for-high-concurrency.md
 //! [ADR 0018]: ../../docs/adr/0018-request-coalescing-at-the-connector-client.md

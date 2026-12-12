@@ -298,6 +298,10 @@ pub struct RequestAcrossRuns {
     /// In a profile with `alone`: its throughput by itself, across the runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throughput_rps: Option<AcrossStat>,
+    /// With stages: the share of complete traces that joined another
+    /// request's connector call, in percent, across the runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_share_pct: Option<AcrossStat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -352,6 +356,10 @@ impl ProfileReport {
                 .iter()
                 .filter_map(|s| s.engine_overhead_share_pct.as_ref().map(|x| x.p50))
                 .collect();
+            let joined: Vec<f64> = stage_runs
+                .iter()
+                .filter_map(|s| s.joined_share_pct)
+                .collect();
             per_request.insert(
                 name.clone(),
                 RequestAcrossRuns {
@@ -364,6 +372,7 @@ impl ProfileReport {
                             .filter_map(|r| r.per_request.get(name)?.throughput_rps)
                             .collect::<Vec<_>>(),
                     ),
+                    joined_share_pct: AcrossStat::of(&joined),
                 },
             );
         }
@@ -1140,6 +1149,8 @@ mod tests {
         assert_eq!(connector.p50_us.median, 551.0);
         // Overhead is end to end minus the connector: 1,100 - 551 of 1,100.
         assert_eq!(a.engine_overhead_share_pct.as_ref().unwrap().median, 49.9);
+        // No trace joined.
+        assert_eq!(a.joined_share_pct.as_ref().unwrap().median, 0.0);
         let names: Vec<&str> = a.stages.iter().map(|s| s.stage.as_str()).collect();
         assert_eq!(names.first(), Some(&"auth"));
         assert_eq!(names.last(), Some(&"outside_server"));

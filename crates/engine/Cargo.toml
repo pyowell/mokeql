@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020); adds hyper and hyper-util to serve connections with a connection bound per node (ADR 0020, section 4); adds synthetic-supergraph for the mcpfs compatibility test (#107)
+# MokeQL modified this upstream file: adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020); adds hyper and hyper-util to serve connections with a connection bound per node (ADR 0020, section 4); adds synthetic-supergraph for the mcpfs compatibility test (#107); adds coalesce for request coalescing, its leak test and the iai_coalesce bench
 [package]
 name = "engine"
 version.workspace = true
@@ -27,9 +27,14 @@ harness = false
 name = "iai_execute"
 harness = false
 
+[[bench]]
+name = "iai_coalesce"
+harness = false
+
 [dependencies]
 admission = { path = "../admission" }
 axum-ext = { path = "../utils/axum-ext" }
+coalesce = { path = "../coalesce" }
 engine-types = { path = "../engine-types" }
 graphql-frontend = { path = "../graphql/frontend" }
 graphql-ir = { path = "../graphql/ir" }
@@ -81,13 +86,17 @@ tower-http = { workspace = true }
 build-data = { workspace = true }
 
 [dev-dependencies]
+coalesce = { path = "../coalesce", features = ["leak-test"] }
 custom-connector = { path = "../custom-connector" }
 # Every response the tests make is also made by the code rowset-writer replaced, and the
 # two must agree byte for byte (ADR 0014 step 1, ticket #82).
 graphql-frontend = { path = "../graphql/frontend", features = ["process-response-differential"] }
+execute = { path = "../execute" }
+plan-types = { path = "../plan-types" }
 graphql-ir = { path = "../graphql/ir" }
 query-usage-analytics = { path = "../query-usage-analytics" }
 
+bytes = { workspace = true }
 criterion = { workspace = true }
 goldenfile = { workspace = true }
 iai-callgrind = { workspace = true }
@@ -98,6 +107,7 @@ ndc-models = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 pretty_assertions = { workspace = true }
+rand = { workspace = true }
 # The MCP conformance client, in tests only: 2026-07-28 over Streamable HTTP, with no
 # server side and no schemars (docs/research/0029-mcp-stateless-http-and-protected-resource-metadata.md).
 rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest"] }

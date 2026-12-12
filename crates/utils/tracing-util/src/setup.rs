@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: the propagator set is a function of its own, so tests can install the one the engine uses
 use opentelemetry::baggage::BaggageExt;
 use opentelemetry::propagation::TextMapPropagator;
 use opentelemetry::trace::Span; // 'Span'-the-trait, c.f. to 'Span'-the-struct. Used for its
@@ -24,6 +25,25 @@ pub enum PropagateBaggage {
 pub enum ExportTracesStdout {
     Enable,
     Disable,
+}
+
+/// The propagators the engine injects into and extracts from requests: W3C trace context,
+/// Zipkin's B3, baggage and the W3C trace response. Tests that need the engine's outgoing headers
+/// install the same set.
+pub fn text_map_propagator(
+    propagate_caller_baggage: PropagateBaggage,
+) -> TextMapCompositePropagator {
+    TextMapCompositePropagator::new(vec![
+        Box::new(TraceContextPropagator::new()),
+        Box::new(opentelemetry_zipkin::Propagator::new()),
+        match propagate_caller_baggage {
+            PropagateBaggage::Enable => Box::new(BaggagePropagator::new()),
+            PropagateBaggage::Disable => {
+                Box::new(InjectOnlyTextMapPropagator(BaggagePropagator::new()))
+            }
+        },
+        Box::new(TraceContextResponsePropagator::new()),
+    ])
 }
 
 /// Initialize the tracing setup.
@@ -56,17 +76,7 @@ pub fn initialize_tracing(
     // install global collector configured based on RUST_LOG env var.
     tracing_subscriber::fmt::init();
 
-    global::set_text_map_propagator(TextMapCompositePropagator::new(vec![
-        Box::new(TraceContextPropagator::new()),
-        Box::new(opentelemetry_zipkin::Propagator::new()),
-        match propagate_caller_baggage {
-            PropagateBaggage::Enable => Box::new(BaggagePropagator::new()),
-            PropagateBaggage::Disable => {
-                Box::new(InjectOnlyTextMapPropagator(BaggagePropagator::new()))
-            }
-        },
-        Box::new(TraceContextResponsePropagator::new()),
-    ]));
+    global::set_text_map_propagator(text_map_propagator(propagate_caller_baggage));
 
     let mut resource_entries = vec![KeyValue::new(semcov::resource::SERVICE_NAME, service_name)];
     if let Some(service_version) = service_version {

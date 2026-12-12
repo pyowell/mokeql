@@ -1,3 +1,4 @@
+# MokeQL modified this upstream file: depends on coalesce for the NDC flights of HttpContext
 [package]
 name = "engine-types"
 version.workspace = true
@@ -8,6 +9,8 @@ license.workspace = true
 bench = false
 
 [dependencies]
+coalesce = { path = "../coalesce" }
+
 reqwest = { workspace = true }
 serde = { workspace = true }
 axum = { workspace = true }

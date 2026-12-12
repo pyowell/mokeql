@@ -132,6 +132,7 @@ async fn check_case(case: &str, common_metadata: &[&str]) {
     let http_context = HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: None,
     };
     let mut responses = Vec::new();
     for (index, (session, headers)) in sessions.iter().zip(&headers).enumerate() {

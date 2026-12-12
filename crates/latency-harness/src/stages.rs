@@ -12,6 +12,12 @@
 //! that request's trace. For the queries of one connector that sum is exact;
 //! when a request calls connectors concurrently (remote joins), it counts the
 //! overlapping calls twice.
+//!
+//! A request that joins another request's connector call in flight (request
+//! coalescing, ADR 0018) has no `send_request` or `read_response_body` of its
+//! own for that call: it waits in one [`JOIN_SPAN`] instead, which counts as
+//! its connector round trip, so the stage figures are not biased toward the
+//! requests that led. The report also counts the traces that joined.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -31,11 +37,20 @@ pub const MCP_ROOT_SPAN: &str = "/mcp";
 /// Every root span a trace of the harness can have.
 pub const ROOT_SPANS: &[&str] = &[ROOT_SPAN, MCP_ROOT_SPAN];
 
+/// The span of a request that joined another request's connector call in
+/// flight, covering its wait (ADR 0018).
+pub const JOIN_SPAN: &str = "join_ndc_flight";
+
 /// One stage of the latency budget and the spans that time it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Stage {
     pub name: &'static str,
     pub spans: &'static [&'static str],
+    /// Spans that stand in for `spans` only when none of them ran.
+    /// A partial set of required spans still means an incomplete trace. The stage's time is the sum of
+    /// whatever spans of both lists the trace has (a request with several
+    /// connector calls can lead some and join others).
+    pub instead: &'static [&'static str],
     /// Every `/graphql` request has it; a trace without it is incomplete
     /// (the engine dropped some of its spans) and is left out.
     pub required: bool,
@@ -47,41 +62,49 @@ pub const STAGES: &[Stage] = &[
     Stage {
         name: "auth",
         spans: &["authentication_middleware"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "parse",
         spans: &["parse"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "normalize",
         spans: &["normalize"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "ir_and_plan",
         spans: &["generate_ir", "plan"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "ndc_request_build",
         spans: &["build_ndc_request"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "connector_round_trip",
         spans: &["send_request", "read_response_body"],
+        instead: &[JOIN_SPAN],
         required: true,
     },
     Stage {
         name: "decode",
         spans: &["deserialize_response"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "remote_joins",
         spans: &["execute_remote_join_query"],
+        instead: &[],
         required: false,
     },
     Stage {
@@ -92,6 +115,7 @@ pub const STAGES: &[Stage] = &[
             "serialize_response",
             "write_response",
         ],
+        instead: &[],
         required: true,
     },
 ];
@@ -108,41 +132,49 @@ pub const MCP_STAGES: &[Stage] = &[
     Stage {
         name: "auth",
         spans: &["authentication_middleware"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "mcp_decode",
         spans: &["decode"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "ir_and_plan",
         spans: &["plan"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "ndc_request_build",
         spans: &["build_ndc_request"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "connector_round_trip",
         spans: &["send_request", "read_response_body"],
+        instead: &[JOIN_SPAN],
         required: true,
     },
     Stage {
         name: "decode",
         spans: &["deserialize_response"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "remote_joins",
         spans: &["execute_remote_join_query"],
+        instead: &[],
         required: false,
     },
     Stage {
         name: "write",
         spans: &["write", "write_response"],
+        instead: &[],
         required: true,
     },
 ];
@@ -156,11 +188,13 @@ pub const MCP_METHOD_STAGES: &[Stage] = &[
     Stage {
         name: "auth",
         spans: &["authentication_middleware"],
+        instead: &[],
         required: true,
     },
     Stage {
         name: "write",
         spans: &["write_response"],
+        instead: &[],
         required: true,
     },
 ];
@@ -265,6 +299,9 @@ pub struct TraceStages {
     pub mcp_layer: Option<u64>,
     /// For an MCP method other than `tools/call`, [`BETWEEN_STAGES`].
     pub between_stages: Option<u64>,
+    /// The trace has a [`JOIN_SPAN`]: at least one of its connector calls
+    /// joined another request's.
+    pub joined: bool,
 }
 
 impl TraceStages {
@@ -306,12 +343,20 @@ pub fn stages_of(spans: &[SpanRecord], shape: Shape) -> Result<TraceStages, Inco
     };
     let mut stages = Vec::with_capacity(table.len());
     for stage in table {
-        let found: Vec<u64> = stage
+        let mut found: Vec<u64> = stage
             .spans
             .iter()
             .filter_map(|name| totals.get(name).copied())
             .collect();
-        if found.len() < stage.spans.len() && stage.required {
+        let primary = found.len();
+        found.extend(
+            stage
+                .instead
+                .iter()
+                .filter_map(|name| totals.get(name).copied()),
+        );
+        let alternative_only = primary == 0 && !found.is_empty();
+        if stage.required && primary < stage.spans.len() && !alternative_only {
             let missing = stage
                 .spans
                 .iter()
@@ -332,6 +377,7 @@ pub fn stages_of(spans: &[SpanRecord], shape: Shape) -> Result<TraceStages, Inco
         server_total,
         mcp_layer,
         between_stages,
+        joined: totals.contains_key(JOIN_SPAN),
     })
 }
 
@@ -346,6 +392,14 @@ pub struct StagesReport {
     pub complete: u64,
     /// Spans the receiver kept (those of the sampled requests).
     pub spans_received: u64,
+    /// Of the complete traces, the ones with a [`JOIN_SPAN`]: requests that
+    /// joined another request's connector call in flight.
+    #[serde(default)]
+    pub joined: u64,
+    /// `joined` as a share of `complete`, in percent; `None` with no
+    /// complete trace.
+    #[serde(default)]
+    pub joined_share_pct: Option<f64>,
     pub per_request: BTreeMap<String, RequestStages>,
 }
 
@@ -355,6 +409,12 @@ pub struct RequestStages {
     pub traces: u64,
     /// Traces left out, missing their root or a required span.
     pub incomplete: u64,
+    /// Of the complete traces, the ones with a [`JOIN_SPAN`].
+    #[serde(default)]
+    pub joined: u64,
+    /// `joined` as a share of `traces`, in percent; `None` with no trace.
+    #[serde(default)]
+    pub joined_share_pct: Option<f64>,
     /// [`STAGES`] in order, or [`MCP_STAGES`] then [`MCP_LAYER`] for a
     /// `tools/call`, or [`MCP_METHOD_STAGES`], [`MCP_LAYER`] and
     /// [`BETWEEN_STAGES`] for another MCP method (an optional stage only
@@ -421,6 +481,7 @@ pub fn summarize(
         }
     }
     let mut complete = 0;
+    let mut joined = 0;
     let mut per_request = BTreeMap::new();
     for (name, matched) in names.iter().zip(by_request) {
         let Matched {
@@ -428,19 +489,27 @@ pub fn summarize(
             latencies,
             incomplete,
         } = matched;
-        complete += stages.len() as u64;
-        per_request.insert(
-            name.clone(),
-            request_stages(&stages, &latencies, incomplete),
-        );
+        let request = request_stages(&stages, &latencies, incomplete);
+        complete += request.traces;
+        joined += request.joined;
+        per_request.insert(name.clone(), request);
     }
     StagesReport {
         one_in,
         traced: traced.len() as u64,
         complete,
         spans_received,
+        joined,
+        joined_share_pct: share_pct(joined, complete),
         per_request,
     }
+}
+
+/// `part` of `whole` in percent, to 0.1; `None` when `whole` is 0.
+fn share_pct(part: u64, whole: u64) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss, reason = "trace counts as a share")]
+    let (part, whole) = (part as f64, whole as f64);
+    (whole > 0.0).then(|| (part * 1000.0 / whole).round() / 10.0)
 }
 
 fn request_stages(stages: &[TraceStages], latencies: &[u64], incomplete: u64) -> RequestStages {
@@ -516,9 +585,13 @@ fn request_stages(stages: &[TraceStages], latencies: &[u64], incomplete: u64) ->
     let engine_overhead_share_pct = pct(Percentile::P50)
         .zip(pct(Percentile::P99))
         .map(|(p50, p99)| Share { p50, p99 });
+    let traces = stages.len() as u64;
+    let joined = stages.iter().filter(|t| t.joined).count() as u64;
     RequestStages {
-        traces: stages.len() as u64,
+        traces,
         incomplete,
+        joined,
+        joined_share_pct: share_pct(joined, traces),
         stages: out,
         engine_overhead_share_pct,
     }
@@ -552,6 +625,9 @@ pub struct StepStages {
     /// Successful requests sent traced, and those whose trace came whole.
     pub traced: u64,
     pub complete: u64,
+    /// Complete traces that joined at least one connector flight, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_share_pct: Option<f64>,
     /// `authentication_middleware`: the JWT stage of the latency budget.
     pub auth_us: Option<Latency>,
     /// [`JWT_CLAIMS_SPAN`] alone.
@@ -600,6 +676,7 @@ pub fn step_stages(
     let mut server = Vec::new();
     let mut engine_server = Vec::new();
     let mut outside_server = Vec::new();
+    let mut joined = 0;
     let mut tier1_hits = 0_u64;
     for request in traced {
         let Some((spans, &shape)) = traces
@@ -631,21 +708,20 @@ pub fn step_stages(
             normalize.push(ns);
             tier1_hits += u64::from(ns < TIER1_HIT_BELOW_NS);
         }
+        joined += u64::from(stages.joined);
         connector.push(stages.connector());
         overhead.push(request.latency_ns.saturating_sub(stages.connector()));
         server.push(stages.server_total);
         engine_server.push(stages.server_total.saturating_sub(stages.connector()));
         outside_server.push(request.latency_ns.saturating_sub(stages.server_total));
     }
-    #[allow(clippy::cast_precision_loss, reason = "counts of traces")]
-    let pct =
-        |hits: u64, of: usize| (of > 0).then(|| (hits as f64 * 1000.0 / of as f64).round() / 10.0);
     let summary = |samples: Vec<u64>| Summary::from_samples(samples).map(Latency::from);
     StepStages {
         one_in,
         traced: traced.len() as u64,
         complete: server.len() as u64,
-        tier1_hit_pct: pct(tier1_hits, normalize.len()),
+        joined_share_pct: share_pct(joined, server.len() as u64),
+        tier1_hit_pct: share_pct(tier1_hits, normalize.len() as u64),
         auth_us: summary(auth),
         jwt_claims_us: summary(claims),
         jwt_claims_must_miss_us: summary(claims_miss),
@@ -1103,6 +1179,140 @@ mod tests {
         let report = summarize(&names, &[Shape::Graphql], &traced, &traces, 1, 0);
         let joins = named(&report.per_request["a"].stages, "remote_joins");
         assert_eq!((joins.min, joins.p50, joins.max), (0.0, 0.0, 50.0));
+    }
+
+    /// [`trace`] for a request that joined another's connector call: its
+    /// wait (400 µs) instead of its own send and read.
+    fn joined_trace() -> Vec<SpanRecord> {
+        let mut spans = trace();
+        spans.retain(|s| s.name != "send_request" && s.name != "read_response_body");
+        spans.push(span(JOIN_SPAN, 170, 400));
+        spans
+    }
+
+    #[test]
+    fn a_joined_request_counts_its_wait_as_the_connector_round_trip() {
+        let t = stages_of(&joined_trace(), Shape::Graphql).unwrap();
+        assert_eq!(t.connector(), 400_000);
+        assert!(t.joined);
+        assert!(!stages_of(&trace(), Shape::Graphql).unwrap().joined);
+    }
+
+    #[test]
+    fn a_step_counts_joined_tool_calls_among_complete_traces() {
+        let mut joined = mcp_trace();
+        joined.retain(|s| s.name != "send_request" && s.name != "read_response_body");
+        joined.push(span(JOIN_SPAN, 106, 400));
+        let traced = [1, 2, 3].map(|trace_id| TracedRequest {
+            trace_id,
+            request: 0,
+            latency_ns: 1_000_000,
+        });
+        let step = step_stages(
+            &traced,
+            &HashSet::new(),
+            &HashMap::from([(1, joined), (2, mcp_trace())]),
+            &[Shape::ToolCall],
+            1,
+        );
+        assert_eq!(step.complete, 2);
+        assert_eq!(step.joined_share_pct, Some(50.0));
+        let connector = step.connector_round_trip_us.unwrap();
+        assert_eq!((connector.min, connector.max), (400.0, 500.0));
+    }
+
+    #[test]
+    fn a_request_that_leads_one_call_and_joins_another_sums_both() {
+        let mut spans = trace();
+        spans.push(span(JOIN_SPAN, 1000, 200));
+        let t = stages_of(&spans, Shape::Graphql).unwrap();
+        // 500 + 100 of its own call, 200 waiting on the other.
+        assert_eq!(t.connector(), 800_000);
+        assert!(t.joined);
+    }
+
+    #[test]
+    fn without_its_own_call_or_a_join_the_connector_stage_is_missing() {
+        let mut spans = joined_trace();
+        spans.retain(|s| s.name != JOIN_SPAN);
+        assert_eq!(
+            stages_of(&spans, Shape::Graphql),
+            Err(Incomplete::Missing("send_request"))
+        );
+        // Half of its own call and no join is still incomplete.
+        let mut spans = trace();
+        spans.retain(|s| s.name != "send_request");
+        assert_eq!(
+            stages_of(&spans, Shape::Graphql),
+            Err(Incomplete::Missing("send_request"))
+        );
+    }
+
+    #[test]
+    fn a_join_does_not_hide_a_missing_span_of_a_call_the_request_led() {
+        for (present, missing) in [
+            ("send_request", "read_response_body"),
+            ("read_response_body", "send_request"),
+        ] {
+            let mut spans = joined_trace();
+            spans.push(span(present, 1000, 200));
+            assert_eq!(
+                stages_of(&spans, Shape::Graphql),
+                Err(Incomplete::Missing(missing))
+            );
+        }
+    }
+
+    #[test]
+    fn joined_traces_are_counted_per_request_and_overall() {
+        let names = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let traces = HashMap::from([
+            (1, joined_trace()),
+            (2, trace()),
+            (3, trace()),
+            (4, trace()),
+        ]);
+        let sent = |trace_id, request| TracedRequest {
+            trace_id,
+            request,
+            latency_ns: 1_000_000,
+        };
+        // c's only trace never arrived.
+        let traced = [sent(1, 0), sent(2, 0), sent(3, 1), sent(4, 1), sent(5, 2)];
+        let report = summarize(&names, &[Shape::Graphql; 3], &traced, &traces, 1, 0);
+        assert_eq!((report.complete, report.joined), (4, 1));
+        assert_eq!(report.joined_share_pct, Some(25.0));
+        let a = &report.per_request["a"];
+        assert_eq!((a.traces, a.joined, a.joined_share_pct), (2, 1, Some(50.0)));
+        let connector = named(&a.stages, "connector_round_trip");
+        assert_eq!((connector.min, connector.max), (400.0, 600.0));
+        let b = &report.per_request["b"];
+        assert_eq!((b.joined, b.joined_share_pct), (0, Some(0.0)));
+        let c = &report.per_request["c"];
+        assert_eq!((c.traces, c.joined, c.joined_share_pct), (0, 0, None));
+        assert_eq!(share_pct(1, 3), Some(33.3));
+    }
+
+    /// Results written before the joined share existed still read.
+    #[test]
+    fn a_stages_report_without_the_joined_share_reads() {
+        let old = serde_json::json!({
+            "one_in": 10,
+            "traced": 1,
+            "complete": 1,
+            "spans_received": 15,
+            "per_request": {
+                "a": {
+                    "traces": 1,
+                    "incomplete": 0,
+                    "stages": [],
+                    "engine_overhead_share_pct": null
+                }
+            }
+        });
+        let report: StagesReport = serde_json::from_value(old).unwrap();
+        assert_eq!((report.joined, report.joined_share_pct), (0, None));
+        assert_eq!(report.per_request["a"].joined, 0);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2)
+// MokeQL modified this upstream file: sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2); /query requests join identical ones in flight, and writes bump the coalescing write epoch
 pub mod client;
 pub mod migration;
 pub mod plugins;
@@ -136,6 +136,7 @@ pub async fn fetch_from_data_connector(
                         client: http_context.client.clone(),
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
+                        flights: http_context.ndc_flights.as_ref(),
                     };
                     if decode_raw {
                         client::query_post_raw(ndc_config, query_request)
@@ -174,6 +175,17 @@ pub async fn fetch_from_data_connector(
 enum Fetched {
     Raw(rowset_writer::RawResponse),
     Typed(NdcQueryResponse),
+}
+
+/// Bumps the coalescing write epoch when the write it guards ends, by any outcome: a read that
+/// starts after that cannot join a flight from before it.
+fn write_guard(
+    http_context: &HttpContext,
+) -> Option<coalesce::WriteGuard<'_, coalesce::ndc::NdcKey, coalesce::ndc::NdcFlightOutput>> {
+    http_context
+        .ndc_flights
+        .as_deref()
+        .map(coalesce::Flights::write_guard)
 }
 
 // This function appends engine-managed protocol headers to the HeaderMap defined
@@ -262,6 +274,7 @@ pub async fn fetch_from_data_connector_mutation(
     data_connector: &metadata_resolve::DataConnectorLink,
     project_id: Option<&ProjectId>,
 ) -> Result<NdcMutationResponse, client::Error> {
+    let _write = write_guard(http_context);
     let tracer = tracing_util::global_tracer();
 
     let plugin_execution_result = execute_pre_ndc_mutation_request_plugins(
@@ -303,6 +316,7 @@ pub async fn fetch_from_data_connector_mutation(
                         client: http_context.client.clone(),
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
+                        flights: None,
                     };
                     client::mutation_post(ndc_config, query_request).await
                 })
@@ -374,6 +388,7 @@ pub async fn fetch_from_data_connector_explain(
                         client: http_context.client.clone(),
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
+                        flights: None,
                     };
                     client::explain_query_post(ndc_config, query_request).await
                 })
@@ -448,6 +463,7 @@ pub async fn fetch_from_data_connector_mutation_explain(
                         client: http_context.client.clone(),
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
+                        flights: None,
                     };
                     client::explain_mutation_post(ndc_config, query_request).await
                 })
@@ -475,6 +491,7 @@ pub async fn fetch_from_data_connector_insert_rel(
     data_connector: &metadata_resolve::DataConnectorLink,
     project_id: Option<&ProjectId>,
 ) -> Result<ndc_models::RelationalInsertResponse, client::Error> {
+    let _write = write_guard(http_context);
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -497,6 +514,7 @@ pub async fn fetch_from_data_connector_insert_rel(
                         client: http_context.client.clone(),
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
+                        flights: None,
                     };
                     client::mutation_relational_insert_post(ndc_config, insert_request).await
                 })
@@ -511,6 +529,7 @@ pub async fn fetch_from_data_connector_update_rel(
     data_connector: &metadata_resolve::DataConnectorLink,
     project_id: Option<&ProjectId>,
 ) -> Result<ndc_models::RelationalUpdateResponse, client::Error> {
+    let _write = write_guard(http_context);
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -533,6 +552,7 @@ pub async fn fetch_from_data_connector_update_rel(
                         client: http_context.client.clone(),
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
+                        flights: None,
                     };
                     client::mutation_relational_update_post(ndc_config, update_request).await
                 })
@@ -547,6 +567,7 @@ pub async fn fetch_from_data_connector_delete_rel(
     data_connector: &metadata_resolve::DataConnectorLink,
     project_id: Option<&ProjectId>,
 ) -> Result<ndc_models::RelationalDeleteResponse, client::Error> {
+    let _write = write_guard(http_context);
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -569,6 +590,7 @@ pub async fn fetch_from_data_connector_delete_rel(
                         client: http_context.client.clone(),
                         headers,
                         response_size_limit: http_context.ndc_response_size_limit,
+                        flights: None,
                     };
                     client::mutation_relational_delete_post(ndc_config, delete_request).await
                 })

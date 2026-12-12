@@ -1,0 +1,140 @@
+{
+  "name": "chinook-unique",
+  "description": "ADR 0018's miss-path workload: chinook.json's stack, profiles and five queries, with no two requests the same. Each query takes a variable $nonce drawn fresh on every sending (draw with fresh one_in 1, from 1000000, so every value is new within a run and above every key of the fixture), and gains one condition on it that never removes a row: _not: {<primary key>: {_eq_opendd: $nonce}} on its top-level field's where (the fixture's Int comparisons offer only _eq_opendd, with _not among the logical operators). The connector request bodies therefore all differ while the rows, and so the work, stay chinook's. album_by_id becomes a select-many with where AlbumId _eq_opendd 1 instead of AlbumByID (a select-unique field takes no where): the same single row, in a list. Nested relationships are left as they are: the top-level condition already makes the one request body to the connector unique.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "album_by_id",
+      "query": "query AlbumById($nonce: Int!) { Album(where: {AlbumId: {_eq_opendd: 1}, _not: {AlbumId: {_eq_opendd: $nonce}}}) { AlbumId Title } }",
+      "draw": {
+        "nonce": {
+          "values": [
+            0
+          ],
+          "fresh": {
+            "one_in": 1,
+            "from": 1000000
+          }
+        }
+      }
+    },
+    {
+      "name": "tracks_50",
+      "query": "query Tracks50($nonce: Int!) { Track(limit: 50, order_by: {TrackId_opendd: Asc}, where: {_not: {TrackId_opendd: {_eq_opendd: $nonce}}}) { TrackId_opendd Name AlbumId GenreId } }",
+      "draw": {
+        "nonce": {
+          "values": [
+            0
+          ],
+          "fresh": {
+            "one_in": 1,
+            "from": 1000000
+          }
+        }
+      }
+    },
+    {
+      "name": "albums_artist_50",
+      "query": "query AlbumsArtist50($nonce: Int!) { Album(limit: 50, order_by: {AlbumId: Asc}, where: {_not: {AlbumId: {_eq_opendd: $nonce}}}) { AlbumId Title Artist { ArtistId Name } } }",
+      "draw": {
+        "nonce": {
+          "values": [
+            0
+          ],
+          "fresh": {
+            "one_in": 1,
+            "from": 1000000
+          }
+        }
+      }
+    },
+    {
+      "name": "artists_albums_tracks",
+      "query": "query ArtistsAlbumsTracks($nonce: Int!) { Artist(limit: 10, order_by: {ArtistId: Asc}, where: {_not: {ArtistId: {_eq_opendd: $nonce}}}) { ArtistId Name Albums { AlbumId Title Tracks { TrackId_opendd Name } } } }",
+      "draw": {
+        "nonce": {
+          "values": [
+            0
+          ],
+          "fresh": {
+            "one_in": 1,
+            "from": 1000000
+          }
+        }
+      }
+    },
+    {
+      "name": "tracks_by_album",
+      "query": "query TracksByAlbum($albumId: Int!, $nonce: Int!) { Track(where: {AlbumId: {_eq_opendd: $albumId}, _not: {TrackId_opendd: {_eq_opendd: $nonce}}}) { TrackId_opendd Name Genre { Name } } }",
+      "variables": {
+        "albumId": 3
+      },
+      "operation_name": "TracksByAlbum",
+      "draw": {
+        "nonce": {
+          "values": [
+            0
+          ],
+          "fresh": {
+            "one_in": 1,
+            "from": 1000000
+          }
+        }
+      }
+    }
+  ],
+  "warmup": {
+    "seconds": 5
+  },
+  "measure": {
+    "seconds": 20
+  },
+  "profiles": [
+    {
+      "name": "one-core-c1",
+      "concurrency": 1,
+      "engine_cores": "one"
+    },
+    {
+      "name": "one-core-c8",
+      "concurrency": 8,
+      "engine_cores": "one"
+    },
+    {
+      "name": "all-cores-c1",
+      "concurrency": 1,
+      "engine_cores": "all"
+    },
+    {
+      "name": "all-cores-c8",
+      "concurrency": 8,
+      "engine_cores": "all"
+    }
+  ],
+  "stack": {
+    "compose": {
+      "file": "docker-compose.yaml",
+      "services": [
+        "postgres",
+        "postgres_connector_ndc_v01"
+      ],
+      "ready": [
+        "http://localhost:8080/capabilities"
+      ]
+    },
+    "engine": {
+      "metadata": [
+        "crates/engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}

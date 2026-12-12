@@ -96,6 +96,15 @@ A request sent by the SHA-256 of its query text instead of the text (Apollo's au
 **Persisted-query store**:
 The tier 1 cache from a persisted query's SHA-256 to its text, filled at run time by requests that send the text with its id, once that text has normalized (ADR 0019).
 
+**Request coalescing**:
+Sharing one connector call among identical NDC `/query` requests while the call is in flight. No result is stored for later requests ([ADR 0018](docs/adr/0018-request-coalescing-at-the-connector-client.md)).
+
+**Flight**:
+One in-progress connector call, identified by the write epoch, URL, headers apart from trace identity, and request body bytes.
+
+**Joined request**:
+A request that waits for an existing flight with the same key, saving a connector call.
+
 **Result cache**:
 A cache of query results, keyed by role and session variables; off unless a model's CachePolicy turns it on.
 _Avoid_: response cache, query cache

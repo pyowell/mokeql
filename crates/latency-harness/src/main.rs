@@ -510,9 +510,23 @@ fn finish(report: &Report, out: Option<&Path>, print: bool, quiet: bool) -> anyh
             }
             if let Some(stages) = &run.stages {
                 eprintln!(
-                    "latency-harness:   stages: {} of {} traced requests complete, {} spans",
-                    stages.complete, stages.traced, stages.spans_received
+                    "latency-harness:   stages: {} of {} traced requests complete, {} spans, {} joined ({})",
+                    stages.complete,
+                    stages.traced,
+                    stages.spans_received,
+                    stages.joined,
+                    pct(stages.joined_share_pct)
                 );
+                if stages.joined > 0 {
+                    for (name, request) in &stages.per_request {
+                        eprintln!(
+                            "latency-harness:     {name}: {} of {} joined ({})",
+                            request.joined,
+                            request.traces,
+                            pct(request.joined_share_pct)
+                        );
+                    }
+                }
             }
             for (name, twin) in &run.twins {
                 eprintln!(

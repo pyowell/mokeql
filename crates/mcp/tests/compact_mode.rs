@@ -118,6 +118,7 @@ async fn respond(
     let http_context = engine_types::HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: None,
     };
     let response = mcp::handle(
         &built.catalog,

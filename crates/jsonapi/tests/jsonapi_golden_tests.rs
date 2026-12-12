@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: sets the new HttpContext field ndc_flights
 //! Tests that run JSONAPI to see if it works
 
 use engine_types::HttpContext;
@@ -41,6 +42,7 @@ fn test_get_succeeding_requests() {
                 let http_context = HttpContext {
                     client: reqwest::Client::new(),
                     ndc_response_size_limit: None,
+                    ndc_flights: None,
                 };
 
                 let session = create_session(path);
@@ -113,6 +115,7 @@ fn test_get_failing_requests() {
                 let http_context = HttpContext {
                     client: reqwest::Client::new(),
                     ndc_response_size_limit: None,
+                    ndc_flights: None,
                 };
 
                 let session = create_session(path);

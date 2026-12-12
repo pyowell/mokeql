@@ -1,3 +1,6 @@
+// MokeQL modified this upstream file: HttpContext carries the NDC request coalescing flights
+use std::sync::Arc;
+
 use serde::Serialize;
 
 /// Context for making HTTP requests
@@ -7,6 +10,10 @@ pub struct HttpContext {
     pub client: reqwest::Client,
     /// Response size limit for NDC requests
     pub ndc_response_size_limit: Option<usize>,
+    /// The NDC `/query` requests in flight, which identical requests join instead of sending
+    /// their own (`docs/adr/0018-request-coalescing-at-the-connector-client.md`). `None` turns
+    /// request coalescing off.
+    pub ndc_flights: Option<Arc<coalesce::ndc::NdcFlights>>,
 }
 
 #[derive(Clone, serde::Serialize, Debug)]

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1)
+// MokeQL modified this upstream file: compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1); engine tests run with NDC request coalescing on
 use anyhow::anyhow;
 use goldenfile::{Mint, differs::text_diff};
 use graphql_frontend::execute_query;
@@ -38,6 +38,7 @@ pub fn setup(test_dir: &Path) -> GoldenTestContext {
     let http_context = HttpContext {
         client: reqwest::Client::new(),
         ndc_response_size_limit: None,
+        ndc_flights: Some(std::sync::Arc::new(coalesce::ndc::NdcFlights::default())),
     };
     let mint = Mint::new(test_dir);
     GoldenTestContext { http_context, mint }
