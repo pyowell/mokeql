@@ -50,8 +50,8 @@ must agree. Use a canonical lowercase HTTPS host, a literal path ending in
 ```
 
 Use the provider's exact HTTPS issuer and trusted HTTPS JSON Web Key Set
-(JWKS) URL. A local key server can also use plain HTTP on `127.0.0.1` or
-`[::1]`. Incompatible modes, fixed keys and incomplete settings fail startup.
+(JWKS) URL. Configure asymmetric signing. A published symmetric key cannot
+authenticate an issuer. Incompatible modes, fixed keys and incomplete settings fail startup.
 Key retrieval uses the existing JWT client on first use. Alternative modes
 remain available to ordinary routes. They cannot select another verifier
 for protected MCP. Configure GraphQL's JWT audience separately as appropriate.
@@ -70,8 +70,12 @@ settings cannot relax these checks. The existing bounded verified-token cache
 shares its byte cap across the two policies, with separate keys. Each hit
 checks time bounds and resolves the current role and its scopes again.
 Set `mode.jwt.verifiedTokenCache.enabled` to `false` to disable reuse.
-Revocation may lag until key refresh or token cache expiry. No OAuth session
-map or result cache is created.
+The cache reuses verification until the earlier of `exp` or `maxLifetime`
+(30 seconds by default). A disabled account may retain access during that
+window. Key refresh is separate. On a successful refresh, removal or change
+of a key invalidates cached verifications. The existing JWKS client can keep
+using last-good keys for up to 24 hours after retrieval during an outage.
+No OAuth session map or result cache is created.
 
 ## Check discovery through the proxy
 

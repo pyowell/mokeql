@@ -85,6 +85,39 @@ pub async fn authenticate_request(
         .await
 }
 
+/// Only stable error categories cross the HTTP seam or enter traces.
+#[derive(Debug, thiserror::Error)]
+pub enum ResourceError {
+    #[error("Invalid bearer token")]
+    InvalidToken,
+    #[error("Role denied")]
+    RoleDenied,
+    #[error("Verification keys unavailable")]
+    Unavailable,
+}
+
+impl tracing_util::TraceableError for ResourceError {
+    fn visibility(&self) -> tracing_util::ErrorVisibility {
+        tracing_util::ErrorVisibility::Internal
+    }
+}
+
+impl From<Error> for ResourceError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::DisallowedRole | Error::DisallowedDefaultRole => Self::RoleDenied,
+            Error::Internal(
+                InternalError::JWKSetUnavailable
+                | InternalError::ErrorFetchingJWKSet(_)
+                | InternalError::UnsuccessfulJWKFetch(_)
+                | InternalError::ReqwestError(_)
+                | InternalError::JWTDecodingKeyError(_),
+            ) => Self::Unavailable,
+            _ => Self::InvalidToken,
+        }
+    }
+}
+
 /// The primary bearer mode, bound to one resource even when ordinary JWT
 /// authentication accepts a token without an audience.
 pub async fn authenticate_resource(
@@ -93,7 +126,7 @@ pub async fn authenticate_resource(
     token: &str,
     resource: &str,
     allow_switching_role: bool,
-) -> Result<(Identity, Option<std::sync::Arc<str>>), Error> {
+) -> Result<(Identity, Option<std::sync::Arc<str>>), ResourceError> {
     let verified = verify(client, config, token, Policy::ProtectedResource(resource)).await?;
     Ok((
         identity(&verified.claims, None, allow_switching_role)?,

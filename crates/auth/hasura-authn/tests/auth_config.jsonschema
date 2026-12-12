@@ -1364,6 +1364,7 @@
     "McpOAuth": {
       "$id": "https://mokeql.com/jsonschemas/metadata/McpOAuth",
       "title": "McpOAuth",
+      "description": "OAuth protection for HTTP MCP using the primary JWT issuer and JWKS.",
       "type": "object",
       "required": [
         "resource"
@@ -1389,6 +1390,7 @@
     "RoleScope": {
       "$id": "https://mokeql.com/jsonschemas/metadata/RoleScope",
       "title": "RoleScope",
+      "description": "An allowed MCP role and the scope required to select it.",
       "type": "object",
       "required": [
         "role",
@@ -1396,9 +1398,15 @@
       ],
       "properties": {
         "role": {
-          "$ref": "#/definitions/Role"
+          "description": "A role that the token must also allow.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Role"
+            }
+          ]
         },
         "scope": {
+          "description": "One OAuth scope, checked together with mokeql:read.",
           "type": "string"
         }
       },

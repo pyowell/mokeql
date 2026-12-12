@@ -83,6 +83,7 @@ pub struct AuthConfigV4 {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, opendds_derive::OpenDd)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// OAuth protection for HTTP MCP using the primary JWT issuer and JWKS.
 pub struct McpOAuth {
     /// Exact public HTTPS endpoint, including any proxy prefix and /mcp.
     pub resource: String,
@@ -93,12 +94,39 @@ pub struct McpOAuth {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, opendds_derive::OpenDd)]
 #[serde(deny_unknown_fields)]
+/// An allowed MCP role and the scope required to select it.
 pub struct RoleScope {
+    /// A role that the token must also allow.
     pub role: Role,
+    /// One OAuth scope, checked together with mokeql:read.
     pub scope: String,
 }
 
 impl ResolvedAuthConfig {
+    /// Use only the configured primary issuer. The ordinary mode selector must
+    /// never be consulted for a protected request.
+    pub async fn authenticate_mcp(
+        &self,
+        client: &reqwest::Client,
+        token: &str,
+    ) -> Result<(AuthenticateResponse, Option<std::sync::Arc<str>>), jwt_auth::ResourceError> {
+        let (policy, jwt) = self
+            .mcp_oauth()
+            .ok_or(jwt_auth::ResourceError::Unavailable)?;
+        let (identity, scope) = jwt_auth::authenticate_resource(
+            client,
+            jwt,
+            token,
+            &policy.resource,
+            self.auth_config_flags.allow_switching_role,
+        )
+        .await?;
+        Ok((
+            self.with_trace_attributes(AuthenticateResponse::new(identity)),
+            scope,
+        ))
+    }
+
     pub fn mcp_oauth(&self) -> Option<(&McpOAuth, &jwt::JWTConfig)> {
         match &self.auth_config {
             AuthConfig::V4(AuthConfigV4 {
@@ -478,14 +506,12 @@ fn resolve_mcp_oauth(auth: &mut AuthConfig, resource: Option<String>) -> Result<
     let jwt::JWTKey::JwkFromUrl(url) = &jwt.key else {
         return Err(invalid("requires jwkFromUrl"));
     };
-    // A loopback key server can run on the same host without a TLS proxy.
-    let local = url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
-    if (!local && url.scheme() != "https")
+    if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
     {
-        return Err(invalid("requires an HTTPS or loopback JWKS URL"));
+        return Err(invalid("requires an HTTPS JWKS URL"));
     }
     Ok(())
 }
@@ -757,11 +783,6 @@ pub async fn authenticate(
     resolved_auth_config: &ResolvedAuthConfig,
     auth_mode_header: &str,
 ) -> Result<AuthenticateResponse, AuthError> {
-    let session_variable_to_trace_attribute_map = match &resolved_auth_config.auth_config {
-        AuthConfig::V4(v4) => v4.session_variable_to_trace_attribute_map.as_deref(),
-        _ => None,
-    };
-
     // We are still supporting AuthConfig::V1, hence we need to
     // support role emulation
     let (auth_mode, allow_role_emulation_by) = match &resolved_auth_config.auth_config {
@@ -833,22 +854,29 @@ pub async fn authenticate(
         }
     }?;
 
-    // Apply claims-to-trace-attributes mapping if configured.
-    // This works for all auth modes (JWT, webhook, noAuth).
-    if let Some(mappings) = session_variable_to_trace_attribute_map {
-        let mapped_baggage = extract_session_vars_as_baggage(&auth_response.identity, mappings);
-        if !mapped_baggage.is_empty() {
-            // Merge: explicitly returned baggage (e.g. from webhook) takes
-            // precedence over config-mapped values for the same key.
-            let merged = merge_baggage(mapped_baggage, auth_response.baggage);
-            return Ok(AuthenticateResponse::with_baggage(
-                auth_response.identity,
-                merged,
-            ));
-        }
-    }
+    Ok(resolved_auth_config.with_trace_attributes(auth_response))
+}
 
-    Ok(auth_response)
+impl ResolvedAuthConfig {
+    fn with_trace_attributes(&self, auth_response: AuthenticateResponse) -> AuthenticateResponse {
+        let session_variable_to_trace_attribute_map = match &self.auth_config {
+            AuthConfig::V4(v4) => v4.session_variable_to_trace_attribute_map.as_deref(),
+            _ => None,
+        };
+        // Apply claims-to-trace-attributes mapping if configured.
+        // This works for all auth modes (JWT, webhook, noAuth).
+        if let Some(mappings) = session_variable_to_trace_attribute_map {
+            let mapped_baggage = extract_session_vars_as_baggage(&auth_response.identity, mappings);
+            if !mapped_baggage.is_empty() {
+                // Merge: explicitly returned baggage (e.g. from webhook) takes
+                // precedence over config-mapped values for the same key.
+                let merged = merge_baggage(mapped_baggage, auth_response.baggage);
+                return AuthenticateResponse::with_baggage(auth_response.identity, merged);
+            }
+        }
+
+        auth_response
+    }
 }
 
 #[cfg(test)]

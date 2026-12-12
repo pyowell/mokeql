@@ -2,7 +2,7 @@
 use open_dds::permissions::Role;
 use std::{collections::HashMap, sync::Arc};
 
-use authn_jwt::jwt::Error as JwtError;
+use authn_jwt::auth::ResourceError;
 use axum::{
     Router,
     body::Bytes,
@@ -16,6 +16,7 @@ use axum::{
     routing::{MethodRouter, get, post},
 };
 use engine_types::{MiddlewareError, WithMiddlewareErrorConverter};
+use tracing_util::{FutureExt, SpanVisibility};
 
 use super::{EngineState, Session, handle_mcp, resolve_session};
 
@@ -91,7 +92,6 @@ async fn authenticate(
     let Protection {
         state, metadata, ..
     } = context.as_ref();
-    let (policy, jwt) = state.auth_config.mcp_oauth().expect("protected route");
     if request
         .headers()
         .get_all(AUTHORIZATION)
@@ -114,18 +114,31 @@ async fn authenticate(
     if !scheme.eq_ignore_ascii_case("Bearer") {
         return reject(metadata, Rejection::InvalidToken);
     }
-    let (identity, scope) = match authn_jwt::auth::authenticate_resource(
-        &state.http_context.client,
-        jwt,
-        token.trim_start_matches(' '),
-        &policy.resource,
-        state.auth_config.auth_config_flags.allow_switching_role,
-    )
-    .await
-    {
+    let verified =
+        tracing_util::global_tracer()
+            .in_span_async(
+                "authentication_middleware",
+                "Authentication middleware",
+                SpanVisibility::Internal,
+                || {
+                    Box::pin(state.auth_config.authenticate_mcp(
+                        &state.http_context.client,
+                        token.trim_start_matches(' '),
+                    ))
+                },
+            )
+            .await;
+    let (auth, scope) = match verified {
         Ok(verified) => verified,
-        Err(JwtError::DisallowedRole | JwtError::DisallowedDefaultRole) => return denied(),
-        Err(_) => return reject(metadata, Rejection::InvalidToken),
+        Err(ResourceError::RoleDenied) => return denied(),
+        Err(ResourceError::Unavailable) => {
+            return mcp::middleware_error_response(MiddlewareError {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                is_internal: true,
+                message: "Verification keys unavailable".into(),
+            });
+        }
+        Err(ResourceError::InvalidToken) => return reject(metadata, Rejection::InvalidToken),
     };
     // Connector argument presets can forward request headers into the NDC body.
     request.headers_mut().remove(axum::http::header::COOKIE);
@@ -133,8 +146,13 @@ async fn authenticate(
         .headers_mut()
         .remove(axum::http::header::PROXY_AUTHORIZATION);
     request.extensions_mut().insert(Grant(scope));
-    request.extensions_mut().insert(identity);
-    next.run(request).await
+    request.extensions_mut().insert(auth.identity);
+    if auth.baggage.is_empty() {
+        next.run(request).await
+    } else {
+        let context = tracing_util::current_context_with_merged_baggage(auth.baggage.into_iter());
+        next.run(request).with_context(context).await
+    }
 }
 
 enum Rejection<'a> {

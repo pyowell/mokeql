@@ -85,6 +85,10 @@ fn incompatible_protection_fails_at_startup() {
     }
     for (path, value) in [
         (
+            "/definition/mode/jwt/key",
+            json!({"jwkFromUrl":"http://127.0.0.1/keys"}),
+        ),
+        (
             "/definition/mcpOAuth/resource",
             json!("http://api.example.org/mcp"),
         ),
@@ -193,7 +197,67 @@ fn post(client: &Client, base: &str, method: &str, modern: bool) -> reqwest::Req
 }
 
 async fn protected(auth: &Value) -> String {
-    let address = in_process::start_engine("http://127.0.0.1:1", &auth.to_string()).await;
+    with_connector(auth, "http://127.0.0.1:1").await
+}
+
+// Resolve a real HTTPS configuration first. Substitute the loopback transport
+// only in this test's in-memory state, keeping production resolution strict.
+async fn with_connector(auth: &Value, connector: &str) -> String {
+    let mut metadata: Value = serde_json::from_str(include_str!(
+        "execute/common_metadata/custom_connector_v02_schema.json"
+    ))
+    .unwrap();
+    let objects = metadata["subgraphs"][0]["objects"].as_array_mut().unwrap();
+    objects[0]["definition"]["url"]["singleUrl"]["value"] = json!(connector);
+    for source in [
+        include_str!("execute/commands/functions/forward_headers/metadata.json"),
+        include_str!(
+            "execute/remote_relationships/remote_in_local/local_array_remote_object/custom_ndc_and_pg_ndc/metadata.json"
+        ),
+        include_str!("execute/common_metadata/postgres_connector_ndc_v01_schema.json"),
+    ] {
+        let document: Value = serde_json::from_str(source).unwrap();
+        objects.extend(
+            document["subgraphs"][0]["objects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .cloned(),
+        );
+    }
+    let mut https = auth.clone();
+    https["definition"]["mode"]["jwt"]["key"]["jwkFromUrl"] =
+        json!("https://issuer.example.org/keys");
+    let (metadata, mut resolved) = engine::resolve_metadata(
+        &metadata.to_string(),
+        &https.to_string(),
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .unwrap();
+    resolved.auth_config = serde_json::from_value(auth.clone()).unwrap();
+    let state = engine::build_state(
+        engine_types::ExposeInternalErrors::Expose,
+        resolved,
+        metadata,
+        "x-mokeql-auth-mode".to_owned(),
+        1024 * 1024,
+    )
+    .unwrap();
+    let app = engine::get_base_routes(state.clone(), 1024 * 1024).merge(engine::get_mcp_route(
+        state,
+        &[],
+        1024 * 1024,
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
     format!("http://{address}")
 }
 
@@ -444,23 +508,13 @@ async fn calls_do_not_forward_credentials_even_with_header_presets() {
             Json(json!([{"rows":[{"__value":{"headers":{},"response":{"token":"fixture","expiry":"later"}}}]}]))
         }
     ))).await;
-    let metadata: Value = serde_json::from_str(include_str!(
-        "execute/commands/functions/forward_headers/metadata.json"
-    ))
-    .unwrap();
-    let objects = metadata["subgraphs"][0]["objects"].as_array().unwrap();
     let client = Client::new();
     let token = sign(&claims(), FIRST, "first");
     for cache in [true, false] {
         let auth = config(&issuer().await, cache);
-        let address = in_process::start_engine_with(
-            &format!("http://{connector}"),
-            &auth.to_string(),
-            objects,
-        )
-        .await;
+        let base = with_connector(&auth, &format!("http://{connector}")).await;
         for modern in [true, false] {
-            let response = post(&client, &format!("http://{address}"), "tools/call", modern)
+            let response = post(&client, &base, "tools/call", modern)
                 .bearer_auth(&token)
                 .header("cookie", format!("session={token}"))
                 .send()
@@ -614,4 +668,38 @@ fn environment_resource_activates_only_compatible_configuration() {
         resolved.mcp_oauth().unwrap().0.resource,
         "https://api.example.org/mcp"
     );
+}
+
+#[tokio::test]
+async fn public_jwks_cannot_supply_a_shared_signing_secret() {
+    let fixture = b"public test material";
+    let keys = in_process::serve(Router::new().route("/keys",get(move || async move {
+        Json(json!({"keys":[{"kty":"oct","alg":"HS256","kid":"shared","k":URL_SAFE_NO_PAD.encode(fixture)}]}))
+    }))).await;
+    let base = protected(&config(&format!("http://{keys}/keys"), true)).await;
+    let mut header = Header::new(Algorithm::HS256);
+    header.kid = Some("shared".into());
+    let token = encode(&header, &claims(), &EncodingKey::from_secret(fixture)).unwrap();
+    invalid_token(post(&Client::new(), &base, "tools/list", true), &token).await;
+}
+
+#[tokio::test]
+async fn unavailable_keys_do_not_prompt_clients_to_renew_credentials() {
+    let keys =
+        in_process::serve(Router::new().route("/keys", get(|| async { StatusCode::BAD_GATEWAY })))
+            .await;
+    let base = protected(&config(&format!("http://{keys}/keys"), true)).await;
+    let token = sign(&claims(), FIRST, "first");
+    for modern in [true, false] {
+        let response = post(&Client::new(), &base, "tools/list", modern)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!response.headers().contains_key(WWW_AUTHENTICATE));
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], -32603);
+        assert!(!body.to_string().contains(&token));
+    }
 }

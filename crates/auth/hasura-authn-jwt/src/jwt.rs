@@ -690,10 +690,20 @@ pub(crate) async fn verify(
     let prepared_key = match &jwt_config.key {
         JWTKey::Fixed(conf) => state.fixed_key(conf)?,
         JWTKey::JwkFromUrl(jwk_url) => {
-            let kid = decode_header(jwt)
-                .map_err(Error::ErrorDecodingAuthorizationHeader)?
-                .kid
-                .ok_or(Error::KidHeaderNotFound)?;
+            let header = decode_header(jwt).map_err(Error::ErrorDecodingAuthorizationHeader)?;
+            // A symmetric key published by a JWKS endpoint cannot authenticate
+            // its issuer. Reject it before fetching any keys.
+            if matches!(policy, Policy::ProtectedResource(_))
+                && matches!(
+                    header.alg,
+                    jwt::Algorithm::HS256 | jwt::Algorithm::HS384 | jwt::Algorithm::HS512
+                )
+            {
+                return Err(Error::JWTValidationError(
+                    jwt::errors::ErrorKind::InvalidAlgorithm.into(),
+                ));
+            }
+            let kid = header.kid.ok_or(Error::KidHeaderNotFound)?;
             state
                 .jwks
                 .key(http_client, jwk_url, &kid, || {
