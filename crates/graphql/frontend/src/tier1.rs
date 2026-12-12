@@ -52,11 +52,11 @@ pub enum NormalizedRequest<'s> {
     Cached(CachedOperation),
 }
 
-impl<'s> NormalizedRequest<'s> {
-    pub fn operation(&self) -> &Operation<'s, GDS> {
+impl NormalizedRequest<'_> {
+    pub fn operation(&self) -> &Operation<'_, GDS> {
         match self {
             Self::Uncached(operation) => operation,
-            Self::Cached(operation) => operation,
+            Self::Cached(operation) => operation.operation(),
         }
     }
 }
@@ -142,13 +142,9 @@ pub fn parse_and_normalize<'s>(
             )
             .map_err(|e| e.0)?,
         Lookup::Miss { key, document } => {
-            let operation = Arc::new(steps::normalize_request(
-                caches.schema(),
-                session,
-                document,
-                raw_request,
-                runtime_flags,
-            )?);
+            let operation = caches.normalize(|schema| {
+                steps::normalize_request(schema, session, document, raw_request, runtime_flags)
+            })?;
             if let Some(key) = key {
                 caches.insert_operation(key, Arc::clone(&operation));
             }
@@ -300,13 +296,9 @@ pub fn parse_and_normalize_request<'s>(
             text,
             document,
         } => {
-            let operation = Arc::new(steps::normalize_request(
-                caches.schema(),
-                session,
-                document,
-                raw_request,
-                runtime_flags,
-            )?);
+            let operation = caches.normalize(|schema| {
+                steps::normalize_request(schema, session, document, raw_request, runtime_flags)
+            })?;
             if let Some(key) = key {
                 caches.insert_id_operation(key, Arc::clone(&operation), Arc::clone(&text));
             }

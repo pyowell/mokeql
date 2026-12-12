@@ -111,7 +111,7 @@ fn sample(
     request: &RawRequest,
     schemas: &[(
         Arc<metadata_resolve::Metadata>,
-        &'static lang_graphql::schema::Schema<GDS>,
+        Arc<lang_graphql::schema::Schema<GDS>>,
     )],
     role: &str,
 ) -> Option<Sample> {
@@ -219,10 +219,7 @@ fn corpus() -> Vec<Sample> {
             commons
                 .iter()
                 .filter_map(|common| try_schema(case_dir, common))
-                .map(|(metadata, schema)| {
-                    let schema: &'static _ = Box::leak(Box::new(schema));
-                    (metadata, schema)
-                })
+                .map(|(metadata, schema)| (metadata, Arc::new(schema)))
                 .collect()
         } else {
             Vec::new()
@@ -238,7 +235,7 @@ fn corpus() -> Vec<Sample> {
     }
     for input in INPUTS {
         let pipeline = pipeline(input.name);
-        let schemas = [(pipeline.metadata.clone(), pipeline.schema)];
+        let schemas = [(pipeline.metadata.clone(), Arc::clone(&pipeline.schema))];
         if let Some(sample) = sample(input.name.to_string(), &pipeline.request, &schemas, "admin") {
             samples.push(sample);
         }
@@ -248,49 +245,47 @@ fn corpus() -> Vec<Sample> {
 
 /// Fills the cache past its bound and reports the heap it holds.
 fn at_the_bounds() {
-    let pipelines: Vec<&'static Pipeline> = INPUTS.iter().map(|i| pipeline(i.name)).collect();
     println!("Resident size at the bound (dhat):");
     println!("| cache | bound (MiB) | entries | weighed bytes | heap bytes | heap / bound |");
     println!("| --- | ---: | ---: | ---: | ---: | ---: |");
 
-    // Normalized: the variables variants, with a numbered value.
-    let variants: Vec<&'static Pipeline> = pipelines
-        .iter()
-        .copied()
-        .filter(|p| p.request.variables.is_some())
-        .collect();
+    // Each variables variant uses its own schema. Fill one cache at a time.
+    for input in INPUTS.iter().filter(|input| input.with_variables.is_some()) {
+        fill_cache(&pipeline(input.name), input.name);
+    }
+}
+
+fn fill_cache(pipeline: &Pipeline, name: &str) {
     let (caches, heap) = kept(|| {
-        let caches = Tier1Caches::new(variants[0].schema);
+        let caches = Tier1Caches::new(Arc::clone(&pipeline.schema));
         let mut n = 0usize;
         while n < 400_000 {
-            for pipeline in &variants {
-                let mut request = pipeline.request.clone();
-                // change one numeric value
-                if let Some(vars) = request.variables.as_mut() {
-                    for value in vars.values_mut() {
-                        if value.is_number() {
-                            *value = serde_json::json!(n);
-                            break;
-                        }
+            let mut request = pipeline.request.clone();
+            // change one numeric value
+            if let Some(vars) = request.variables.as_mut() {
+                for value in vars.values_mut() {
+                    if value.is_number() {
+                        *value = serde_json::json!(n);
+                        break;
                     }
                 }
-                let document = parse(&request.query);
-                // Each input has a schema of its own; the cache does not
-                // look at the schema, and only the heap is measured here.
-                let operation = graphql_frontend::normalize_request(
-                    pipeline.schema,
-                    &pipeline.session,
-                    document,
-                    &request,
-                    &pipeline.metadata.runtime_flags,
-                )
-                .expect("the variant normalizes");
-                let key =
-                    NormalizedKey::new("admin", None, &request.query, request.variables.as_ref())
-                        .expect("a key");
-                caches.insert_operation(key, Arc::new(operation));
-                n += 1;
             }
+            let document = parse(&request.query);
+            let operation = caches
+                .normalize(|schema| {
+                    graphql_frontend::normalize_request(
+                        schema,
+                        &pipeline.session,
+                        document,
+                        &request,
+                        &pipeline.metadata.runtime_flags,
+                    )
+                })
+                .expect("the variant normalizes");
+            let key = NormalizedKey::new("admin", None, &request.query, request.variables.as_ref())
+                .expect("a key");
+            caches.insert_operation(key, operation);
+            n += 1;
             if n.is_multiple_of(600) {
                 caches.run_pending_tasks();
                 if caches.normalized_size().weighed_bytes * 10 >= NORMALIZED_BOUND_BYTES * 9
@@ -306,7 +301,7 @@ fn at_the_bounds() {
     let size = caches.normalized_size();
     let bound = NORMALIZED_BOUND_BYTES;
     println!(
-        "| normalized query | {} | {} | {} | {heap} | {:.2} |",
+        "| {name} | {} | {} | {} | {heap} | {:.2} |",
         bound / (1024 * 1024),
         size.entries,
         size.weighed_bytes,

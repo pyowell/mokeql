@@ -38,13 +38,13 @@
 //! ([`NormalizedKey::for_id`]). The protocol's decoding is in [`persisted`].
 
 pub mod key;
+mod ownership;
 pub mod persisted;
 
 use std::sync::Arc;
 
 use foldhash::fast::RandomState;
 use graphql_schema::GDS;
-use lang_graphql::normalized_ast::Operation;
 use lang_graphql::schema::Schema;
 use moka::sync::Cache;
 
@@ -73,13 +73,12 @@ const INITIAL_ENTRIES: usize = 1024;
 /// weigher multiplies the text's length by it, so it never walks the value.
 pub const NORMALIZED_BYTES_PER_TEXT_BYTE: u32 = 49;
 
-/// A normalized operation, borrowing the schema the cache was built for.
-pub type CachedOperation = Arc<Operation<'static, GDS>>;
+pub use ownership::CachedOperation;
 
 /// The tier 1 caches of one metadata version: the normalized-query cache
 /// and the persisted-query store.
 pub struct Tier1Caches {
-    schema: &'static Schema<GDS>,
+    schema: Arc<Schema<GDS>>,
     normalized: Cache<Vec<u8>, Normalized, RandomState>,
     persisted: Store,
 }
@@ -182,22 +181,15 @@ impl NormalizedKey {
 impl Tier1Caches {
     /// The caches of the metadata version whose schema this is, or `None`
     /// in the `off` build.
-    ///
-    /// A cached operation borrows the schema it was normalized against, and
-    /// moka needs `'static` values, so this leaks one clone of the schema's
-    /// `Arc` (ADR 0015, "A new metadata version starts empty caches"). That
-    /// frees nothing early and keeps the schema until the process exits,
-    /// which it does anyway while metadata is loaded once at startup.
     pub fn for_schema(schema: &Arc<Schema<GDS>>) -> Option<Self> {
         if !ENABLED {
             return None;
         }
-        let schema: &'static Arc<Schema<GDS>> = Box::leak(Box::new(Arc::clone(schema)));
-        Some(Self::new(schema))
+        Some(Self::new(Arc::clone(schema)))
     }
 
-    /// Empty caches for a schema that already lives for the whole process.
-    pub fn new(schema: &'static Schema<GDS>) -> Self {
+    /// Empty caches for one metadata version.
+    pub fn new(schema: Arc<Schema<GDS>>) -> Self {
         let normalized = Cache::builder()
             .max_capacity(NORMALIZED_BOUND_BYTES)
             .initial_capacity(INITIAL_ENTRIES)
@@ -213,8 +205,8 @@ impl Tier1Caches {
 
     /// The schema every cached operation was normalized against. A miss must
     /// normalize against it too.
-    pub fn schema(&self) -> &'static Schema<GDS> {
-        self.schema
+    pub fn schema(&self) -> &Schema<GDS> {
+        &self.schema
     }
 
     /// The normalized operation of this key, if cached.
@@ -226,6 +218,7 @@ impl Tier1Caches {
 
     /// Caches a normalized operation.
     pub fn insert_operation(&self, key: NormalizedKey, operation: CachedOperation) {
+        assert!(operation.belongs_to(&self.schema), "wrong schema for cache");
         let weight = weight(
             key.bytes.len(),
             key.text_len,
@@ -260,6 +253,7 @@ impl Tier1Caches {
         if text.len() > MAX_TEXT_BYTES {
             return;
         }
+        assert!(operation.belongs_to(&self.schema), "wrong schema for cache");
         let weight = weight(key.bytes.len(), text.len(), NORMALIZED_BYTES_PER_TEXT_BYTE);
         self.normalized.insert(
             key.bytes,

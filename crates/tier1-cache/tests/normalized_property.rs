@@ -46,7 +46,7 @@ use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use serde_json::{Value, json};
 use tier1_cache::persisted::{Digest, Persisted};
-use tier1_cache::{NormalizedKey, Tier1Caches};
+use tier1_cache::{CachedOperation, NormalizedKey, Tier1Caches};
 
 const SEED: u64 = 85;
 const CASES: usize = 10_000;
@@ -54,7 +54,7 @@ const CASES: usize = 10_000;
 const ARTIST_IDS: [i64; 8] = [1, 2, 8, 22, 50, 58, 90, 150];
 
 struct Fixture {
-    schema: &'static Schema<GDS>,
+    schema: Arc<Schema<GDS>>,
     flags: metadata_resolve::flags::RuntimeFlags,
 }
 
@@ -91,9 +91,144 @@ fn fixture() -> Fixture {
     .build_schema()
     .expect("the schema builds");
     Fixture {
-        schema: Box::leak(Box::new(schema)),
+        schema: Arc::new(schema),
         flags,
     }
+}
+
+#[test]
+fn empty_caches_release_each_schema() {
+    for _ in 0..32 {
+        let schema = fixture().schema;
+        let retired = Arc::downgrade(&schema);
+        let caches = Tier1Caches::for_schema(&schema);
+        assert_eq!(caches.is_some(), !cfg!(feature = "off"));
+        drop(schema);
+        drop(caches);
+        assert!(
+            retired.upgrade().is_none(),
+            "empty cache retained its schema"
+        );
+    }
+}
+
+#[test]
+fn hits_outlive_populated_caches_and_release_their_schema() {
+    let s = session("artist", &[("x-mokeql-artist-id", "1")]);
+    let mut rng = StdRng::seed_from_u64(SEED);
+    for _ in 0..16 {
+        let request = request(&mut rng);
+        let fixture = fixture();
+        let retired = Arc::downgrade(&fixture.schema);
+        let caches = fixture.caches();
+        let text = fixture.cached(&caches, &s, &request);
+        let id = fixture.by_id(&caches, &s, &request, true).unwrap();
+        assert!(Arc::ptr_eq(&text, &fixture.cached(&caches, &s, &request)));
+        assert!(Arc::ptr_eq(
+            &id,
+            &fixture.by_id(&caches, &s, &request, false).unwrap()
+        ));
+        drop(caches);
+        drop(fixture);
+        assert!(retired.upgrade().is_some());
+        assert_eq!(text.operation(), id.operation());
+        drop(text);
+        assert!(retired.upgrade().is_some());
+        drop(id);
+        assert!(
+            retired.upgrade().is_none(),
+            "populated cache retained its schema"
+        );
+    }
+}
+
+fn album_request() -> RawRequest {
+    RawRequest {
+        operation_name: Some(Name::new("AlbumById").unwrap()),
+        query: "query AlbumById($id: Int!) { AlbumByID(AlbumId: $id) { Title } }".to_owned(),
+        variables: Some(serde_json::from_value(json!({ "id": 1 })).unwrap()),
+    }
+}
+
+#[cfg(feature = "off")]
+#[test]
+fn off_runs_the_text_without_registering_the_id() {
+    let fixture = fixture();
+    let caches = Tier1Caches::for_schema(&fixture.schema);
+    let s = session("artist", &[("x-mokeql-artist-id", "1")]);
+    let mut request = album_request();
+    let digest = Digest::of(&request.query);
+    let run = |request: &RawRequest, registers| {
+        parse_and_normalize_request(
+            caches.as_ref(),
+            &fixture.schema,
+            &s,
+            request,
+            Some(Persisted { digest, registers }),
+            &fixture.flags,
+        )
+        .unwrap()
+    };
+    let result = run(&request, true).unwrap();
+    assert!(matches!(result, NormalizedRequest::Uncached(_)));
+    assert_eq!(result.operation(), &fixture.uncached(&s, &request));
+    request.query.clear();
+    assert!(matches!(run(&request, false), Err(PersistedQueryNotFound)));
+}
+
+#[test]
+fn a_new_schema_revalidates_the_same_text_and_persisted_id() {
+    let s = session("artist", &[("x-mokeql-artist-id", "1")]);
+    let request = album_request();
+    let old = fixture();
+    let caches = old.caches();
+    let text = old.cached(&caches, &s, &request);
+    let id = old.by_id(&caches, &s, &request, true).unwrap();
+
+    let mut new = fixture();
+    let schema = Arc::get_mut(&mut new.schema).unwrap();
+    let Some(lang_graphql::schema::TypeInfo::Object(root)) =
+        schema.types.get_mut(&schema.query_type)
+    else {
+        panic!("expected a query root");
+    };
+    root.fields
+        .remove(&Name::new("AlbumByID").unwrap())
+        .unwrap();
+    let retired = Arc::downgrade(&new.schema);
+    let fresh = new.caches();
+    assert_eq!(
+        new.by_id(&fresh, &s, &request, false).err(),
+        Some(PersistedQueryNotFound)
+    );
+    let registration = Persisted {
+        digest: Digest::of(&request.query),
+        registers: true,
+    };
+    for persisted in [None, Some(registration)] {
+        assert!(matches!(
+            parse_and_normalize_request(
+                Some(&fresh),
+                &new.schema,
+                &s,
+                &request,
+                persisted,
+                &new.flags
+            ),
+            Err(graphql_frontend::RequestError::ValidationFailed(_))
+        ));
+    }
+    fresh.run_pending_tasks();
+    assert_eq!(fresh.normalized_size().entries, 0);
+    assert_eq!(fresh.persisted_size().entries, 0);
+    drop(fresh);
+    drop(new);
+    assert!(retired.upgrade().is_none(), "validation retained a schema");
+    assert!(Arc::ptr_eq(&text, &old.cached(&caches, &s, &request)));
+    assert!(Arc::ptr_eq(
+        &id,
+        &old.by_id(&caches, &s, &request, false).unwrap()
+    ));
 }
 
 /// A session of `role` with these session variables, as authentication
@@ -186,21 +321,30 @@ fn request(rng: &mut StdRng) -> RawRequest {
 }
 
 impl Fixture {
+    fn caches(&self) -> Tier1Caches {
+        if cfg!(feature = "off") {
+            // Exercise cache semantics even in the benchmark's off build.
+            Tier1Caches::new(Arc::clone(&self.schema))
+        } else {
+            Tier1Caches::for_schema(&self.schema).expect("caching is enabled")
+        }
+    }
+
     fn cached(
         &self,
         caches: &Tier1Caches,
         session: &Session,
         request: &RawRequest,
-    ) -> Arc<Operation<'static, GDS>> {
-        match parse_and_normalize(Some(caches), self.schema, session, request, &self.flags) {
+    ) -> CachedOperation {
+        match parse_and_normalize(Some(caches), &self.schema, session, request, &self.flags) {
             Ok(NormalizedRequest::Cached(operation)) => operation,
             Ok(NormalizedRequest::Uncached(_)) => panic!("caches were given"),
             Err(e) => panic!("{} failed with caches: {e}", request.query),
         }
     }
 
-    fn uncached(&self, session: &Session, request: &RawRequest) -> Operation<'static, GDS> {
-        match parse_and_normalize(None, self.schema, session, request, &self.flags) {
+    fn uncached(&self, session: &Session, request: &RawRequest) -> Operation<'_, GDS> {
+        match parse_and_normalize(None, &self.schema, session, request, &self.flags) {
             Ok(NormalizedRequest::Uncached(operation)) => operation,
             Ok(NormalizedRequest::Cached(_)) => panic!("no caches were given"),
             Err(e) => panic!("{} failed: {e}", request.query),
@@ -249,13 +393,13 @@ fn sessions_share_a_normalized_entry_only_within_a_role() {
             }
         };
 
-        let caches = Tier1Caches::new(fixture.schema);
+        let caches = fixture.caches();
         let cached1 = fixture.cached(&caches, &s1, &request);
         let cached2 = fixture.cached(&caches, &s2, &request);
         let uncached1 = fixture.uncached(&s1, &request);
         let uncached2 = fixture.uncached(&s2, &request);
-        assert_eq!(*cached1, uncached1, "case {case}: session 1");
-        assert_eq!(*cached2, uncached2, "case {case}: session 2");
+        assert_eq!(cached1.operation(), &uncached1, "case {case}: session 1");
+        assert_eq!(cached2.operation(), &uncached2, "case {case}: session 2");
 
         caches.run_pending_tasks();
         let entries = caches.normalized_size().entries;
@@ -282,7 +426,7 @@ fn sessions_share_a_normalized_entry_only_within_a_role() {
 
         let again = fixture.cached(&caches, &s1, &request);
         assert!(Arc::ptr_eq(&again, &cached1), "case {case}: not a hit");
-        assert_eq!(*again, uncached1, "case {case}: the hit");
+        assert_eq!(again.operation(), &uncached1, "case {case}: the hit");
     }
 
     assert!(different_roles > CASES / 3 && same_role > CASES / 3);
@@ -309,14 +453,14 @@ fn variable_values_change_the_operation() {
     let (one, two) = (with(1), with(2));
     assert_ne!(fixture.uncached(&s, &one), fixture.uncached(&s, &two));
 
-    let caches = Tier1Caches::new(fixture.schema);
+    let caches = fixture.caches();
     assert_eq!(
-        *fixture.cached(&caches, &s, &one),
-        fixture.uncached(&s, &one)
+        fixture.cached(&caches, &s, &one).operation(),
+        &fixture.uncached(&s, &one)
     );
     assert_eq!(
-        *fixture.cached(&caches, &s, &two),
-        fixture.uncached(&s, &two)
+        fixture.cached(&caches, &s, &two).operation(),
+        &fixture.uncached(&s, &two)
     );
     caches.run_pending_tasks();
     assert_eq!(caches.normalized_size().entries, 2);
@@ -326,7 +470,7 @@ fn variable_values_change_the_operation() {
 fn errors_are_never_cached() {
     let fixture = fixture();
     let s = session("artist", &[("x-mokeql-artist-id", "1")]);
-    let caches = Tier1Caches::new(fixture.schema);
+    let caches = fixture.caches();
     let raw = |query: &str| RawRequest {
         operation_name: None,
         query: query.to_string(),
@@ -339,7 +483,7 @@ fn errors_are_never_cached() {
         assert!(
             parse_and_normalize(
                 Some(&caches),
-                fixture.schema,
+                &fixture.schema,
                 &s,
                 &unparsable,
                 &fixture.flags
@@ -354,7 +498,7 @@ fn errors_are_never_cached() {
     let invalid = raw("query { NoSuchField }");
     for _ in 0..2 {
         assert!(
-            parse_and_normalize(Some(&caches), fixture.schema, &s, &invalid, &fixture.flags)
+            parse_and_normalize(Some(&caches), &fixture.schema, &s, &invalid, &fixture.flags)
                 .is_err()
         );
     }
@@ -367,7 +511,7 @@ fn errors_are_never_cached() {
         assert!(
             parse_and_normalize(
                 Some(&caches),
-                fixture.schema,
+                &fixture.schema,
                 &s,
                 &wrong_type,
                 &fixture.flags
@@ -387,7 +531,7 @@ impl Fixture {
         session: &Session,
         request: &RawRequest,
         registers: bool,
-    ) -> Result<Arc<Operation<'static, GDS>>, PersistedQueryNotFound> {
+    ) -> Result<CachedOperation, PersistedQueryNotFound> {
         let persisted = Persisted {
             digest: Digest::of(&request.query),
             registers,
@@ -402,7 +546,7 @@ impl Fixture {
         };
         match parse_and_normalize_request(
             Some(caches),
-            self.schema,
+            &self.schema,
             session,
             &sent,
             Some(persisted),
@@ -434,7 +578,7 @@ fn ids_share_an_entry_only_within_a_role() {
             (false, true) => (artist(&mut rng), artist(&mut rng)),
             (false, false) => (genre(&mut rng), genre(&mut rng)),
         };
-        let caches = Tier1Caches::new(fixture.schema);
+        let caches = fixture.caches();
 
         // Nothing held yet: an id alone is not found.
         assert_eq!(
@@ -447,12 +591,16 @@ fn ids_share_an_entry_only_within_a_role() {
         let by_id = fixture.by_id(&caches, &s2, &request, false).unwrap();
         let uncached1 = fixture.uncached(&s1, &request);
         let uncached2 = fixture.uncached(&s2, &request);
-        assert_eq!(*registered, uncached1, "case {case}: registered");
-        assert_eq!(*by_id, uncached2, "case {case}: by id");
+        assert_eq!(
+            registered.operation(),
+            &uncached1,
+            "case {case}: registered"
+        );
+        assert_eq!(by_id.operation(), &uncached2, "case {case}: by id");
         // The text-form entry of the same request agrees.
         assert_eq!(
-            *fixture.cached(&caches, &s1, &request),
-            uncached1,
+            fixture.cached(&caches, &s1, &request).operation(),
+            &uncached1,
             "case {case}: text"
         );
 
@@ -489,7 +637,7 @@ fn ids_share_an_entry_only_within_a_role() {
 fn text_that_fails_is_never_stored() {
     let fixture = fixture();
     let s = session("artist", &[("x-mokeql-artist-id", "1")]);
-    let caches = Tier1Caches::new(fixture.schema);
+    let caches = fixture.caches();
     for text in ["query { Album(", "query { NoSuchField }"] {
         let request = RawRequest {
             operation_name: None,
@@ -503,7 +651,7 @@ fn text_that_fails_is_never_stored() {
         assert!(
             parse_and_normalize_request(
                 Some(&caches),
-                fixture.schema,
+                &fixture.schema,
                 &s,
                 &request,
                 Some(persisted),
