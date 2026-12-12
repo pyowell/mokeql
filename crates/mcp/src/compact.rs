@@ -145,7 +145,7 @@ pub(crate) fn compile(
         &entry(
             QUERY,
             "Query",
-            &query_description(ctx),
+            &query_description(ctx,view),
             &json!({ "request": {
                 "type": "object",
                 "description": "An OpenDD QueryRequest: {\"version\": \"v1\", \"queries\": {<alias>: <query>}}.",
@@ -244,8 +244,8 @@ fn entry(
 
 /// `query`'s description: what a `QueryRequest` looks like, with an example,
 /// and the row limits.
-fn query_description(ctx: &Ctx<'_>) -> String {
-    if !ctx.settings.context.is_empty() {
+fn query_description(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
+    if view.has_context {
         return "Read models with an OpenDD QueryRequest. Each alias must satisfy the model's required root filters. See describe_model for each model's row and group limits, including array targets. An ungrouped aggregate uses all matching rows unless limited.".to_owned();
     }
     format!(

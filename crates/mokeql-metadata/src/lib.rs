@@ -10,7 +10,7 @@ use open_dds::permissions::Role;
 use open_dds::traits::OpenDd;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Default)]
 pub struct Extensions {
@@ -44,14 +44,25 @@ impl Extensions {
                 resolved.roles.insert(role, settings);
             }
         }
+        // Keep the common, globally unique case to one pass over model names.
+        let mut ambiguous = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        if !(self.contexts.is_empty() && self.glossaries.is_empty())
+            && metadata.models.keys().any(|key| !names.insert(&key.name))
+        {
+            for role in &metadata.roles {
+                let settings = resolved.roles.get(role).unwrap_or(&resolved.defaults);
+                ambiguous.extend(settings.ambiguous_models(metadata, role));
+            }
+        }
         for item in self.contexts {
             item.definition
-                .resolve(metadata, &mut resolved, &item.subgraph)
+                .resolve(metadata, &mut resolved, &item.subgraph, &ambiguous)
                 .map_err(|err| anyhow::anyhow!("{}: {err}", item.at))?;
         }
         for item in self.glossaries {
             item.definition
-                .resolve(metadata, &mut resolved.defaults, &item.subgraph)
+                .resolve(metadata, &mut resolved.defaults, &item.subgraph, &ambiguous)
                 .map_err(|err| anyhow::anyhow!("{}: {err}", item.at))?;
         }
         for settings in resolved.roles.values_mut() {

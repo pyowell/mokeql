@@ -56,14 +56,21 @@ impl Guidance {
         title: String,
         url: String,
         description: Option<String>,
-    ) -> &mut Scope {
+    ) -> Option<&mut Scope> {
+        let uri = url.parse::<http::Uri>().ok()?;
+        if !matches!(uri.scheme_str(), Some("https" | "http"))
+            || uri.host().is_none_or(str::is_empty)
+            || uri.authority()?.as_str().contains('@')
+        {
+            return None;
+        }
         self.documents.push(Document {
             title,
             url,
             description,
             scope: Scope::default(),
         });
-        &mut self.documents.last_mut().expect("just inserted").scope
+        Some(&mut self.documents.last_mut()?.scope)
     }
 }
 

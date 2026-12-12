@@ -189,3 +189,48 @@ fn qualified_targets_are_unique_and_must_exist() {
         );
     }
 }
+
+#[test]
+fn a_context_uri_needs_one_model_per_role() {
+    let mut graph: Value = serde_json::from_str(NOTES).unwrap();
+    let mut second = graph["subgraphs"][0].clone();
+    second["name"] = json!("second");
+    for object in second["objects"].as_array_mut().unwrap() {
+        object["definition"]
+            .as_object_mut()
+            .unwrap()
+            .remove("graphql");
+    }
+    graph["subgraphs"].as_array_mut().unwrap().push(second);
+    let object = context(json!({"target":{"model":"Notes"},"summary":"First subgraph"}));
+    let err = start(&graph.to_string(), vec![object.clone()], json!({}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("AgentContext") && err.contains("ambiguous") && err.contains("Notes"),
+        "{err}"
+    );
+    start(
+        &graph.to_string(),
+        vec![object],
+        json!({"exposure":{"exclude":["second:*"]}}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn document_links_need_a_host() {
+    let docs = json!([{"title":"Missing host","url":"https://?q","global":true}]);
+    let err = start(
+        NOTES,
+        vec![context(
+            json!({"target":{"model":"Notes"},"outsideDocs":docs}),
+        )],
+        json!({}),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(err.contains("outsideDocs[0].url"), "{err}");
+}

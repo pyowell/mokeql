@@ -568,9 +568,93 @@ async fn exposure_removes_linked_prose_and_command_scoped_documents() {
             } else {
                 client.send("tools/list", json!({})).await.0
             };
+            if !compact {
+                assert_eq!(tools.to_string().contains("Credited writer"), allow);
+            }
             for needle in ["Find a story", "Story number"] {
                 assert_eq!(tools.to_string().contains(needle), allow, "{tools}");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn a_visible_column_elsewhere_cannot_make_hidden_prose_public() {
+    let mut graph = compose(
+        include_str!(
+            "../../engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json"
+        ),
+        include_str!(
+            "../../engine/tests/execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+        ),
+    );
+    for object in graph["subgraphs"][0]["objects"].as_array_mut().unwrap() {
+        let def = &mut object["definition"];
+        if def["typeName"] == "Artist" && def["permissions"].is_array() {
+            for permission in def["permissions"].as_array_mut().unwrap() {
+                if permission["role"] == "user" {
+                    permission["output"]["allowedFields"] = json!(["ArtistId"]);
+                }
+            }
+        }
+        if def["name"] == "Album" && def["fields"].is_array() {
+            def["fields"][0]["description"] = json!("Catalog | number");
+        }
+        if def["name"] == "Albums" {
+            def["description"] = json!("[credits](https://example.org)");
+        }
+    }
+    let state = build(
+        graph,
+        vec![
+            json!({"kind":"AgentContext","version":"v1","definition":{"target":{"model":"Albums"},"summary":"Record releases","businessRules":["Use Artist.Name to sort"]}}),
+        ],
+        json!({}),
+    );
+    for role in ["user", "admin"] {
+        let client = Client {
+            state: &state,
+            role,
+            modern: true,
+        };
+        let card = client.read("mokeql://model/Albums").await.0;
+        let text = card["result"]["contents"][0]["text"].as_str().unwrap();
+        assert_eq!(text.contains("Artist.Name"), role == "admin", "{text}");
+        assert!(text.contains(r"\[credits\]"), "{text}");
+        assert!(text.contains(r"Catalog \| number"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn hidden_only_metadata_is_indistinguishable_from_absent() {
+    let graph: Value = serde_json::from_str(include_str!(
+        "../../engine/tests/mokeql_names/metadata.json"
+    ))
+    .unwrap();
+    let hidden = json!({"kind":"Glossary","version":"v1","definition":{"name":"unlisted","terms":[{"term":"Private","definition":"Hidden","relatesTo":[{"model":"Articles"}]}]}});
+    for threshold in [0, 25] {
+        let config = json!({"compactThreshold":threshold});
+        let a = build(graph.clone(), vec![], config.clone());
+        let b = build(graph.clone(), vec![hidden.clone()], config);
+        let first = Client {
+            state: &a,
+            role: "user",
+            modern: true,
+        };
+        let second = Client {
+            state: &b,
+            role: "user",
+            modern: true,
+        };
+        for method in ["tools/list", "resources/list", "resources/templates/list"] {
+            assert_eq!(
+                first.send(method, json!({})).await,
+                second.send(method, json!({})).await
+            );
+        }
+        assert_eq!(
+            first.read("mokeql://model/Notes").await,
+            second.read("mokeql://model/Notes").await
+        );
     }
 }

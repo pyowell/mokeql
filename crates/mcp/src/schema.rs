@@ -158,7 +158,7 @@ fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &
         Some("Max rows to return."),
     );
     offset_property(&mut schema.properties, Some(ROW_OFFSET));
-    include_property(&mut schema.properties, &mut schema.defs, &model.includes);
+    include_property(schema, &model.includes);
     model_args_property(schema, ctx, tool, model);
     for (argument, field) in &model.flat_args.0 {
         let name = tables.fields.name(*field);
@@ -186,7 +186,7 @@ fn get_schema(
         schema.required.push(argument.to_string());
     }
     fields_property(schema, &tables.fields);
-    include_property(&mut schema.properties, &mut schema.defs, &model.includes);
+    include_property(schema, &model.includes);
     model_args_property(schema, ctx, tool, model);
 }
 
@@ -436,17 +436,21 @@ fn offset_property(properties: &mut Object<'_>, description: Option<&'static str
 }
 
 /// `include`: one `$defs` entry per relationship, one level deep.
-fn include_property(properties: &mut Object<'_>, defs: &mut Defs, includes: &IncludeTable) {
+fn include_property(schema: &mut Schema<'_>, includes: &IncludeTable) {
     if includes.0.is_empty() {
         return;
     }
-    let mut property = properties.object("include");
+    let defs = &mut schema.defs;
+    let mut property = schema.properties.object("include");
     property.raw("type", br#""object""#);
     let mut relationships = property.object("properties");
     // Each selection is written in place: a tool names a relationship once.
     for (name, include) in &includes.0 {
         let mut selection = relationships.object(name.as_str());
         selection.raw("type", br#""object""#);
+        if let Some(note) = schema.context.and_then(|c| c.relationships.get(name)) {
+            selection.str("description", &crate::names::cut(note, schema.max));
+        }
         let mut fields = selection.object("properties");
         fields_list(&mut fields, &include.tables.fields);
         if include.array {

@@ -144,6 +144,10 @@ single resource URI. Use letters, digits, hyphens and underscores. Terms
 are unique within a glossary. A glossary with no visible terms has no URI
 or listing for that role.
 
+A model name in a resource URI must identify exactly one visible model.
+If two subgraphs expose the same name to a role, narrow exposure before
+attaching context or linking that model in a term.
+
 Only model targets can carry guardrails. Use a positive `maxRows` and
 comparable scalar fields for `requiredFilters`. If an exposed role can
 select the model but cannot read a required field, the metadata fails to

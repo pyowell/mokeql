@@ -155,6 +155,25 @@ pub(crate) fn selectable_models<'m>(
     Selectable(selectable)
 }
 
+impl McpSettings {
+    /// Bare resource names must identify one selectable model in each catalog.
+    pub fn ambiguous_models<'m>(
+        &self,
+        metadata: &'m Metadata,
+        role: &Role,
+    ) -> Vec<&'m Qualified<ModelName>> {
+        let mut first = HashMap::new();
+        let mut collisions = Vec::new();
+        for (model, _, _) in selectable_models(metadata, role, self).0 {
+            let key = &model.model.name;
+            if let Some(other) = first.insert(&key.name, key) {
+                collisions.extend([other, key]);
+            }
+        }
+        collisions
+    }
+}
+
 /// Everything `role` sees on MCP, from its [`selectable_models`]. With
 /// [`selectable_models`], the one place these rules live.
 pub(crate) fn role_view<'m>(
@@ -202,7 +221,7 @@ pub(crate) fn role_view<'m>(
         models,
         functions,
         override_index,
-        has_context: !settings.context.is_empty(),
+        has_context: false,
         glossaries: BTreeMap::new(),
     };
     if !settings.context.is_empty() {
@@ -473,6 +492,7 @@ pub(crate) fn is_array(relationship: &VisibleRelationship<'_>) -> bool {
 /// context part of the build cache key, shared by reference with the card.
 #[derive(Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Filtered {
+    pub guarded: bool,
     pub summary: String,
     pub lines: Vec<String>,
     pub arguments: BTreeMap<ArgumentName, String>,
@@ -613,6 +633,25 @@ impl RoleView<'_> {
             }
             lines
         };
+        let annotate = |filtered: &mut Filtered,
+                        g: &Guidance,
+                        args: &[ArgumentView<'_>],
+                        fields: &[VisibleField<'_>]| {
+            filtered.lines.extend(guidance(g));
+            for arg in args {
+                if let Some(text) = g.arguments.get(arg.name).filter(|s| safe(s)) {
+                    filtered.arguments.insert(arg.name.clone(), clipped(text));
+                }
+            }
+            for field in fields {
+                if let Some(text) = g.fields.get(field.name).filter(|s| safe(s)) {
+                    filtered
+                        .fields
+                        .entry(field.name.clone())
+                        .or_insert_with(|| clipped(text));
+                }
+            }
+        };
         let mut contexts = Vec::with_capacity(self.models.len());
         for (i, model) in self.models.iter().enumerate() {
             let mut filtered = Filtered {
@@ -624,25 +663,12 @@ impl RoleView<'_> {
                 .into_iter()
                 .flatten()
             {
-                filtered.lines.extend(guidance(g));
+                annotate(&mut filtered, g, &model.arguments, &model.fields);
                 if let Some(s) = g.summary.as_deref().filter(|s| safe(s)) {
                     if !filtered.summary.is_empty() {
                         filtered.summary.push(' ');
                     }
                     filtered.summary.push_str(&clipped(s));
-                }
-                for arg in &model.arguments {
-                    if let Some(text) = g.arguments.get(arg.name).filter(|s| safe(s)) {
-                        filtered.arguments.insert(arg.name.clone(), clipped(text));
-                    }
-                }
-                for field in &model.fields {
-                    if let Some(text) = g.fields.get(field.name).filter(|s| safe(s)) {
-                        filtered
-                            .fields
-                            .entry(field.name.clone())
-                            .or_insert_with(|| clipped(text));
-                    }
                 }
             }
             for relationship in &model.relationships {
@@ -661,10 +687,6 @@ impl RoleView<'_> {
             contexts.push(filtered);
         }
         for function in &mut self.functions {
-            function.description = function.description.filter(|s| safe(s));
-            for arg in &mut function.arguments {
-                arg.description = arg.description.filter(|s| safe(s));
-            }
             let command = &function.command.command;
             let mut filtered = Filtered::default();
             for g in [
@@ -674,30 +696,23 @@ impl RoleView<'_> {
             .into_iter()
             .flatten()
             {
-                filtered.lines.extend(guidance(g));
-                for arg in &function.arguments {
-                    if let Some(text) = g.arguments.get(arg.name).filter(|s| safe(s)) {
-                        filtered.arguments.insert(arg.name.clone(), clipped(text));
-                    }
-                }
-                for field in function.output_fields.iter().flatten() {
-                    if let Some(text) = g.fields.get(field.name).filter(|s| safe(s)) {
-                        filtered
-                            .fields
-                            .entry(field.name.clone())
-                            .or_insert_with(|| clipped(text));
-                    }
-                }
+                annotate(
+                    &mut filtered,
+                    g,
+                    &function.arguments,
+                    function.output_fields.as_deref().unwrap_or_default(),
+                );
             }
             filtered.summary = filtered.lines.join(" ");
             if filtered != Filtered::default() {
                 function.context = Some(Arc::new(filtered));
             }
         }
-        for (model, context) in self.models.iter_mut().zip(contexts) {
+        for (model, mut context) in self.models.iter_mut().zip(contexts) {
             if let Some(g) = data.models.get(&model.model.model.name)
                 && (g.max_rows.is_some() || !g.required.is_empty())
             {
+                context.guarded = true;
                 let limits = Arc::make_mut(&mut model.limits);
                 if let Some(max) = g.max_rows {
                     limits.max_limit = limits.max_limit.min(max);
@@ -714,6 +729,23 @@ impl RoleView<'_> {
                     limits.required_filters.insert(index);
                 }
             }
+            if context != Filtered::default() {
+                model.context = Some(Arc::new(context));
+            }
+        }
+        self.has_context = !self.glossaries.is_empty()
+            || self.models.iter().any(|m| m.context.is_some())
+            || self.functions.iter().any(|f| f.context.is_some());
+        if !self.has_context {
+            return;
+        }
+        for function in &mut self.functions {
+            function.description = function.description.filter(|s| safe(s));
+            for arg in &mut function.arguments {
+                arg.description = arg.description.filter(|s| safe(s));
+            }
+        }
+        for model in &mut self.models {
             model.description = model.description.filter(|s| safe(s));
             for field in &mut model.fields {
                 field.description = field.description.filter(|s| safe(s));
@@ -724,67 +756,63 @@ impl RoleView<'_> {
             for argument in &mut model.arguments {
                 argument.description = argument.description.filter(|s| safe(s));
             }
-            if context != Filtered::default() {
-                model.context = Some(Arc::new(context));
-            }
         }
     }
 }
 
-/// Structured links are checked by qualified identity. Additionally withhold
-/// prose mentioning identifiers absent from this role's vocabulary.
+/// Decide visibility by qualified identity first. A visible name on one
+/// object must never remove a hidden name on another from the prose filter.
 fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for key in metadata.models.keys() {
-        names.insert(key.name.as_str().to_ascii_lowercase());
-    }
-    for key in metadata.commands.keys() {
-        names.insert(key.name.as_str().to_ascii_lowercase());
-    }
-    for (key, ty) in &metadata.object_types {
-        names.insert(key.name.0.as_str().to_ascii_lowercase());
-        for field in ty.object_type.fields.keys() {
-            names.insert(field.as_str().to_ascii_lowercase());
-        }
-        for rel in ty.relationship_fields.keys() {
-            names.insert(rel.as_str().to_ascii_lowercase());
-        }
-    }
+    let models = view
+        .models
+        .iter()
+        .map(|m| &m.model.model.name)
+        .collect::<HashSet<_>>();
+    let commands = view
+        .functions
+        .iter()
+        .map(|f| &f.command.command.name)
+        .collect::<HashSet<_>>();
+    let mut fields = HashMap::new();
+    let mut relationships = HashSet::new();
     for model in &view.models {
-        names.remove(&model.model.model.name.name.as_str().to_ascii_lowercase());
-        names.remove(
-            &model
-                .model
-                .model
-                .data_type
-                .name
-                .0
-                .as_str()
-                .to_ascii_lowercase(),
-        );
-        for field in &model.fields {
-            names.remove(&field.name.as_str().to_ascii_lowercase());
-        }
-        for rel in &model.relationships {
-            names.remove(&rel.name.as_str().to_ascii_lowercase());
-        }
+        let ty = &model.model.model.data_type;
+        fields.insert(ty, model.fields.as_slice());
+        relationships.extend(model.relationships.iter().map(|r| (ty, r.name)));
     }
     for function in &view.functions {
-        names.remove(
-            &function
-                .command
-                .command
-                .name
-                .name
-                .as_str()
-                .to_ascii_lowercase(),
-        );
-        if let Some(ty) = object_type_name(&function.command.command.output_type) {
-            names.remove(&ty.name.0.as_str().to_ascii_lowercase());
-        }
-        for field in function.output_fields.iter().flatten() {
-            names.remove(&field.name.as_str().to_ascii_lowercase());
+        if let Some(ty) = object_type_name(&function.command.command.output_type)
+            && let Some(output) = function.output_fields.as_deref()
+        {
+            fields.insert(ty, output);
         }
     }
-    names
+    let mut hidden = HashSet::new();
+    for model in metadata.models.keys().filter(|key| !models.contains(*key)) {
+        hidden.insert(model.name.as_str().to_ascii_lowercase());
+    }
+    for command in metadata
+        .commands
+        .keys()
+        .filter(|key| !commands.contains(*key))
+    {
+        hidden.insert(command.name.as_str().to_ascii_lowercase());
+    }
+    for (ty, object) in &metadata.object_types {
+        let visible = fields.get(ty);
+        if visible.is_none() {
+            hidden.insert(ty.name.0.as_str().to_ascii_lowercase());
+        }
+        for field in object.object_type.fields.keys() {
+            if !visible.is_some_and(|list| list.iter().any(|f| f.name == field)) {
+                hidden.insert(field.as_str().to_ascii_lowercase());
+            }
+        }
+        for rel in object.relationship_fields.keys() {
+            if !relationships.contains(&(ty, rel)) {
+                hidden.insert(rel.as_str().to_ascii_lowercase());
+            }
+        }
+    }
+    hidden
 }

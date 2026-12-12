@@ -60,6 +60,7 @@ impl Definition {
         metadata: &Metadata,
         settings: &mut McpSettings,
         graph: &SubgraphName,
+        ambiguous: &BTreeSet<&Qualified<ModelName>>,
     ) -> Result<()> {
         let data = Arc::make_mut(&mut settings.context);
         ensure!(
@@ -90,9 +91,15 @@ impl Definition {
             );
             let mut links = Vec::new();
             for (j, link) in term.relates_to.into_iter().enumerate() {
-                links.push(link.resolve(metadata, graph).map_err(|err| {
-                    anyhow::anyhow!("definition.terms[{i}].relatesTo[{j}].{err}")
-                })?);
+                let link = link
+                    .resolve(metadata, graph)
+                    .map_err(|err| anyhow::anyhow!("definition.terms[{i}].relatesTo[{j}].{err}"))?;
+                ensure!(
+                    !ambiguous.contains(&link.0),
+                    "definition.terms[{i}].relatesTo[{j}]: ambiguous resource for {}",
+                    link.0
+                );
+                links.push(link);
             }
             data.add_term(&self.name, term.term, term.definition, links);
         }

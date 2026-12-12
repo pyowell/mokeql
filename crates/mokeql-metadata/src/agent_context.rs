@@ -101,7 +101,23 @@ impl Definition {
         metadata: &Metadata,
         resolved: &mut Resolved,
         graph: &SubgraphName,
+        ambiguous: &BTreeSet<&Qualified<ModelName>>,
     ) -> Result<()> {
+        for model in ambiguous {
+            let ty = &metadata.models[*model].model.data_type;
+            let affected = match &self.target {
+                Target::Model(name) => &model.subgraph == graph && &model.name == name,
+                Target::Type(name)
+                | Target::Relationship {
+                    source_type: name, ..
+                } => &ty.subgraph == graph && &ty.name == name,
+                Target::Command(_) => false,
+            };
+            ensure!(
+                !affected,
+                "definition.target: ambiguous resource for {model}"
+            );
+        }
         let data = Arc::make_mut(&mut resolved.defaults.context);
         if !matches!(self.target, Target::Model(_)) {
             ensure!(
@@ -225,22 +241,14 @@ impl Definition {
         for (i, doc) in self.outside_docs.into_iter().enumerate() {
             let at = format!("definition.outsideDocs[{i}]");
             ensure!(!doc.title.trim().is_empty(), "{at}.title: empty");
-            let host = doc
-                .url
-                .strip_prefix("https://")
-                .or_else(|| doc.url.strip_prefix("http://"))
-                .and_then(|s| s.split('/').next());
-            ensure!(
-                host.is_some_and(|h| !h.is_empty() && !h.contains('@'))
-                    && !doc.url.contains(char::is_whitespace),
-                "{at}.url: expected an HTTP(S) URL"
-            );
             ensure!(
                 matches!((doc.global, &doc.scope), (true, None))
                     || (!doc.global && doc.scope.as_ref().is_some_and(|s| !s.is_empty())),
                 "{at}.scope: mark global or provide a nonempty scope"
             );
-            let scope = guidance.add_document(doc.title, doc.url, doc.description);
+            let scope = guidance
+                .add_document(doc.title, doc.url, doc.description)
+                .ok_or_else(|| anyhow::anyhow!("{at}.url: expected an HTTP(S) URL with a host"))?;
             for (j, link) in doc.scope.unwrap_or_default().into_iter().enumerate() {
                 let path = format!("{at}.scope[{j}]");
                 match link {

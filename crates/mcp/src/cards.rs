@@ -324,11 +324,7 @@ fn build_card(
             .unwrap_or_else(|| format!("Fields, operators, relationships and limits of {name}.")),
         text.len(),
     );
-    let guarded = settings
-        .context
-        .models
-        .get(&model.model.model.name)
-        .is_some_and(|g| g.max_rows.is_some() || !g.required.is_empty());
+    let guarded = model.context.as_ref().is_some_and(|c| c.guarded);
     let context = if lines.is_empty() && !guarded {
         None
     } else {
@@ -344,20 +340,7 @@ fn build_card(
         read: read_result(settings, uri, &text),
         describe: text_result(&text),
         entry,
-        summary: summary(
-            view,
-            model,
-            one_line
-                .as_deref()
-                .map(|s| {
-                    if view.has_context {
-                        escape(s)
-                    } else {
-                        s.to_owned()
-                    }
-                })
-                .as_deref(),
-        ),
+        summary: summary(view, model, one_line.as_deref()),
         warnings: warnings.into_iter().collect(),
     }
 }
@@ -379,7 +362,19 @@ pub(crate) fn model_card(
         if matches!(text, Cow::Owned(_)) {
             cut_warning(what);
         }
-        text.into_owned()
+        if view.has_context {
+            escape(&text)
+        } else {
+            text.into_owned()
+        }
+    };
+    let write_cell = |out: &mut String, text: &str| {
+        // Mixed metadata already passed through Markdown escaping above.
+        if view.has_context {
+            out.push_str(text);
+        } else {
+            cell(out, text);
+        }
     };
     let name = &model.model.model.name;
     let mut out = String::with_capacity(1024 + 160 * model.fields.len());
@@ -422,7 +417,7 @@ pub(crate) fn model_card(
                 " | - | "
             });
             if let Some(text) = field.description {
-                cell(
+                write_cell(
                     &mut out,
                     &describe(&format!("description of field {}", field.name), text),
                 );
@@ -465,7 +460,7 @@ pub(crate) fn model_card(
                 if relationship.comparable { "yes" } else { "-" }
             );
             if let Some(text) = relationship.description {
-                cell(
+                write_cell(
                     &mut out,
                     &describe(
                         &format!("description of relationship {}", relationship.name),
@@ -521,7 +516,7 @@ pub(crate) fn model_card(
                 },
             );
             if let Some(text) = argument.description {
-                cell(
+                write_cell(
                     &mut out,
                     &describe(&format!("description of argument {}", argument.name), text),
                 );
@@ -564,7 +559,11 @@ fn summary(view: &RoleView<'_>, model: &ModelView<'_>, one_line: Option<&str>) -
     let mut out = String::with_capacity(128 + 24 * model.fields.len());
     let _ = writeln!(out, "\n## {}\n", model.model.model.name.name);
     if let Some(text) = one_line {
-        let _ = writeln!(out, "{text}\n");
+        if view.has_context {
+            let _ = writeln!(out, "{}\n", escape(text));
+        } else {
+            let _ = writeln!(out, "{text}\n");
+        }
     }
     out.push_str("- Fields:");
     for (i, field) in model.fields.iter().enumerate() {
