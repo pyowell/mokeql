@@ -39,12 +39,16 @@
 //!   and judges targets H1 to H6 on the median of the per-round ratios to
 //!   the same round's 10 % step, the single-user pass kept as a reference.
 //!   `cargo xtask perf-full` runs it.
+//! - `latency-harness compare` judges a `bench` report of two variants, a
+//!   reference build and a candidate measured side by side, round by round:
+//!   the nightly's regression verdict ([`compare`]).
 //!
 //! `cargo xtask bench` builds the release binaries and runs `bench` on the
 //! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
 
 pub mod bench;
 pub mod cache_stats;
+pub mod compare;
 pub mod draw;
 pub mod fleet;
 pub mod load;

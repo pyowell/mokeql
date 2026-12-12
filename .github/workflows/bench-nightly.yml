@@ -1,0 +1,182 @@
+# The end-to-end benchmark on main, once a night
+# (docs/spec/14-benchmarking-plan.md, "Gate CI"): main's head against the last
+# good commit, on the benchmark workload, and an issue on a p50 or p99
+# regression over 5 %.
+#
+# The stored results name the last good commit: the newest unexpired
+# `nightly-bench-pass` artifact of a run on main. That commit is measured
+# again beside the head, on the same boat runner and in alternating order
+# within each round, because numbers from another night's machine are too far
+# apart to judge 5 % by (#9 saw p50 spread 8 to 31 % between runs of one
+# build). `cargo xtask bench-nightly` does the builds, the bench and the
+# verdict (`latency-harness compare`); a flagged regression is confirmed with
+# as many rounds again, judged on all of them, before it counts. Every run stores its JSON as an
+# artifact, `nightly-bench-pass` or `nightly-bench-regression`, for charts.
+#
+# Three jobs. Only `bench` runs on boat and spends a sandbox start; `plan` and
+# `report` are small steps on GitHub's own runner, so a night with no new
+# commits spends no start, and a bench job that boat never starts (quota) or
+# that dies (crash, timeout) is still reported. `report` keeps the two kinds
+# of failure apart:
+#   - a successful bench job with verdict `regression`: the issue
+#     "Nightly bench: p50 or p99 regression on main", opened or commented on
+#     with the numbers and the commits since the last good run;
+#   - a failed job or missing verdict (sandbox, quota, timeout, a build,
+#     the stack, failed requests, upload failure): the issue "Nightly bench
+#     could not measure", never the regression issue.
+# Issues are public: they carry numbers, commit hashes and the run link only.
+#
+# Public repository: only this repository runs it; no secrets, only the
+# per-job token.
+name: Nightly bench
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # 04:17 UTC, an off-peak minute
+  workflow_dispatch:
+    inputs:
+      reference:
+        description: "Commit to compare with (default: the last good run's; the head itself on the first run)"
+        required: false
+        default: ""
+
+# A second run waits rather than cancel a bench halfway (a cancelled bench
+# would be reported as a run that could not measure).
+concurrency:
+  group: bench-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Plan
+    # main only: a run on another branch would file issues about main.
+    if: github.repository == 'pyowell/mokeql' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # the artifacts of earlier runs
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      reference: ${{ steps.plan.outputs.reference }}
+      head: ${{ steps.plan.outputs.head }}
+    steps:
+      - name: Find the last good commit
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          REFERENCE: ${{ inputs.reference }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ -z "$REFERENCE" ]; then
+            REFERENCE="$(gh api "repos/$GH_REPO/actions/artifacts?name=nightly-bench-pass&per_page=100" \
+              --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")]
+                    | sort_by(.created_at) | last | .workflow_run.head_sha // empty')"
+            if [ -z "$REFERENCE" ]; then
+              echo "No stored good run: the head is measured against itself, which seeds the next nights."
+              REFERENCE="$HEAD_SHA"
+            elif [ "$REFERENCE" = "$HEAD_SHA" ]; then
+              echo "No commits since the last good run ($REFERENCE): nothing to measure."
+              run=false
+            fi
+          fi
+          case "$REFERENCE" in -* | *[!0-9A-Za-z._/-]*) echo "bad reference: $REFERENCE" >&2; exit 1 ;; esac
+          echo "Head $HEAD_SHA, last good $REFERENCE, bench: $run"
+          {
+            echo "run=$run"
+            echo "reference=$REFERENCE"
+            echo "head=$HEAD_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+  bench:
+    name: Bench
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    # boat-large: the machine the baseline (#9) ran on.
+    runs-on: ${{ vars.BOAT_SNAPSHOT && format('boat-large/from={0}', vars.BOAT_SNAPSHOT) || 'boat-large' }}
+    # Two release builds (about 4 minutes each from nothing) and the bench:
+    # 4 profiles x 5 rounds x 2 builds x 25 s, plus starts, about 17 minutes,
+    # and as long again to confirm a flagged regression.
+    timeout-minutes: 120
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+    env:
+      CI: "true"
+      MOKEQL_BOAT_TYPE: large # recorded in the report (machine.sandbox_type)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0 # the last good commit and the commits since
+
+      - name: Wait for boat to finish restoring the disk
+        run: .github/boat/wait-for-restore
+
+      - name: Install the toolchain and protoc
+        run: .github/boat/setup
+
+      - name: cargo xtask bench-nightly (the last good commit and the head, side by side)
+        env:
+          REFERENCE: ${{ needs.plan.outputs.reference }}
+        run: cargo xtask bench-nightly --reference "$REFERENCE"
+
+      - name: Verdict
+        id: verdict
+        run: |
+          set -euo pipefail
+          verdict="$(jq -r '.verdict' target/nightly/comparison.json)"
+          case "$verdict" in
+            pass | regression) ;;
+            *) echo "no verdict in target/nightly/comparison.json: $verdict" >&2; exit 1 ;;
+          esac
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          cat target/nightly/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Store the results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-bench-${{ steps.verdict.outputs.verdict }}
+          path: |
+            target/nightly/bench.json
+            target/nightly/bench-confirm.json
+            target/nightly/comparison.json
+            target/nightly/summary.md
+          if-no-files-found: error
+          retention-days: 90
+
+  report:
+    name: Report
+    needs: [plan, bench]
+    if: always() && github.repository == 'pyowell/mokeql' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # the bench's summary artifact
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Open or update the nightly bench issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BENCH_WANTED: ${{ needs.plan.outputs.run }}
+          BENCH_RESULT: ${{ needs.bench.result }}
+          VERDICT: ${{ needs.bench.outputs.verdict }}
+          REFERENCE: ${{ needs.plan.outputs.reference }}
+          HEAD_SHA: ${{ needs.plan.outputs.head }}
+        run: .github/scripts/nightly-bench-report

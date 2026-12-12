@@ -54,7 +54,7 @@ The Checks job adds diff-scoped steps: actionlint when a pull request changes `.
 
 ## CI
 
-Every workflow run is one job on a boat runner, because every job spends one sandbox start. The two small decision jobs below (`Changes` in Checks, `Gate` in Main) run on GitHub-hosted `ubuntu-latest` (the repository is public), read only file lists and check results, and spend no start:
+Each workflow run uses at most one boat job. GitHub hosts `Changes` in Checks, `Gate` in Main, and `plan` and `report` in Nightly bench. These jobs spend no sandbox starts.
 
 | Workflow | When | Runner | What |
 | --- | --- | --- | --- |
@@ -62,16 +62,17 @@ Every workflow run is one job on a boat runner, because every job spends one san
 | `main.yml` (Main) | each push to `main`, with `cancel-in-progress` | `boat-large` | `cargo xtask pr`. Skipped when only Markdown, `docs/` or `rfcs/` changed, or when the commit is the squash merge of a pull request whose Checks passed on the commit this one follows. |
 | `nightly.yml` (Nightly) | 09:43 UTC, and by hand | `boat-small` | `cargo-audit audit` (new RustSec advisories). On failure it opens one issue, or comments on the one already open. |
 | `perf-full.yml` (Perf, on demand) | a pull request labelled `perf-full` (when the label is put on, and each push while it stays on), a manual dispatch on any ref, and a pushed release tag `v*`; `cancel-in-progress` per pull request or ref | `boat-large` | `cargo xtask perf-full`, the expensive measurements (the latency harness, `cargo xtask bench`, then spec 02's high-concurrency load test, `cargo xtask load-test`, about 4 hours), and uploads their reports from `target/perf-full/` with the load test's per-run reports as an artifact. A pull request without the label gets a run whose job is skipped before it reaches a runner, so it spends no start ([spec 14](../../docs/spec/14-benchmarking-plan.md), "Expensive checks run on demand"). |
+| `bench-nightly.yml` (Nightly bench) | 04:17 UTC, and by hand | `boat-large` for the bench; its `plan` and `report` jobs on GitHub's `ubuntu-24.04` | `cargo xtask bench-nightly`: main's head against the last good commit, side by side on the chinook workload; a p50 or p99 regression over 5 % opens (or comments on) one issue, and a run that could not measure opens another. No start on a night without new commits. As built: `docs/adr/0005/as-built/12-nightly-bench.md`. |
 
-Permissions are `contents: read`; only the nightly job adds `issues: write`. No workflow uses a secret.
+Permissions are `contents: read`; only the nightly job and the nightly bench's `report` job add `issues: write` (the nightly bench's `plan` and `report` also read earlier runs' artifacts, `actions: read`). No workflow uses a secret.
 
-**Public repository.** The Checks and Perf jobs run only when the pull request's head is a branch of this repository (`github.event.pull_request.head.repo.full_name == github.repository`). Main, Nightly and Perf run only when `github.repository == 'pyowell/mokeql'`. No workflow uses `pull_request_target`.
+**Public repository.** The Checks and Perf jobs run only when the pull request's head is a branch of this repository (`github.event.pull_request.head.repo.full_name == github.repository`). Main, Nightly, Nightly bench and Perf run only when `github.repository == 'pyowell/mokeql'`. Nightly bench also requires main. No workflow uses `pull_request_target`.
 
 ## Starts
 
 The account's sandbox starts are limited (see `boat limits`), and every sandbox `run` starts and every CI job spends one. So:
 
-- each workflow run is one job, and small checks are steps in it
+- each workflow run has at most one boat job, and small checks are steps in it
 - every workflow sets `cancel-in-progress`
 - `run` waits while fewer than `BOAT_MIN_STARTS` remain, rather than spend the last starts CI needs
 

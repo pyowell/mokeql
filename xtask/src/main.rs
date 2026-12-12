@@ -58,6 +58,12 @@
 //! copies each step's report into `target/perf-full/`, which the workflow
 //! uploads. A new measurement joins by adding a step there, not a workflow.
 //!
+//! `cargo xtask bench-nightly --reference <rev>` is the nightly end-to-end
+//! benchmark (`.github/workflows/bench-nightly.yml`, see [`bench_nightly`]):
+//! the engine at the last good commit and at HEAD, side by side on the
+//! benchmark workload, and a verdict on a p50 or p99 regression over 5 %.
+//! It needs the history of both revisions, so it runs in CI.
+//!
 //! `cargo xtask supergraphs [arguments]` writes the synthetic supergraphs the
 //! benchmarks use (`crates/utils/synthetic-supergraph`), by default every
 //! preset into `target/synthetic-supergraphs`; `--permissions light` writes
@@ -133,6 +139,15 @@ tasks:
                           starts the Docker services it reads and mounts /mcp for two
                           roles in each tool mode (Linux, FUSE and Docker:
                           .github/boat/run bash -c '.github/boat/setup --mcpfs && cargo xtask mcpfs')
+  bench-nightly --reference <rev> [workload] [--repeat N] [--threshold-pct P]
+                          the nightly: builds the engine at <rev> (the last good commit)
+                          and at HEAD, runs both side by side on the workload (default
+                          crates/latency-harness/workloads/chinook.json, N = 5 rounds)
+                          and writes target/nightly/{bench,comparison}.json and
+                          summary.md; verdict `regression` when a profile's p50 or p99,
+                          as the median of the rounds' ratios, is over P % (5) slower,
+                          confirmed by as many rounds again (judged on all of them);
+                          fails only when it cannot measure
   supergraphs [args]      write the benchmarks' synthetic supergraphs (50, 500 and 2,000
                           models; 1, 10 and 20 roles) to target/synthetic-supergraphs,
                           on boat in the same run as what reads them; --permissions light
@@ -140,6 +155,17 @@ tasks:
                           `cargo xtask supergraphs --help` for the arguments";
 
 const SMOKE_WORKLOAD: &str = "crates/latency-harness/workloads/smoke.json";
+
+/// The benchmark workload (#37), which the nightly runs.
+const CHINOOK_WORKLOAD: &str = "crates/latency-harness/workloads/chinook.json";
+/// Where `cargo xtask bench-nightly` writes its builds and results.
+const NIGHTLY_DIR: &str = "target/nightly";
+/// Rounds of the nightly: each runs every profile of the workload once per
+/// build. Five, as the baseline (#9) and phase 1's comparisons use.
+const NIGHTLY_REPEAT: &str = "5";
+/// The nightly's threshold, in percent: a p50 or p99 regression over 5 %
+/// (docs/spec/14-benchmarking-plan.md, "Gate CI").
+const NIGHTLY_THRESHOLD_PCT: &str = "5";
 
 /// The tests that need the Docker services `just start-docker-test-deps`
 /// starts (NDC connectors, Postgres, the auth webhook, plugins), as nextest
@@ -177,6 +203,7 @@ fn main() -> ExitCode {
         Some("bench") => bench(&rest),
         Some("load-test") => load_test(&rest),
         Some("perf-full") if rest.is_empty() => perf_full(),
+        Some("bench-nightly") => bench_nightly(&rest),
         Some("supergraphs") => supergraphs(&rest),
         Some("mcpfs") if rest.is_empty() => mcpfs(),
         _ => {
@@ -604,6 +631,263 @@ fn bench(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// What `cargo xtask bench-nightly` measures, and against what.
+#[derive(Debug, PartialEq, Eq)]
+struct NightlyArgs {
+    /// The last good commit, measured again beside the head.
+    reference: String,
+    workload: String,
+    repeat: String,
+    threshold_pct: String,
+}
+
+impl NightlyArgs {
+    fn parse(args: &[String]) -> Result<Self, String> {
+        let usage = || {
+            "usage: cargo xtask bench-nightly --reference <rev> [workload] [--repeat N] [--threshold-pct P]"
+                .to_string()
+        };
+        let mut reference = None;
+        let mut workload = None;
+        let mut repeat = NIGHTLY_REPEAT.to_string();
+        let mut threshold_pct = NIGHTLY_THRESHOLD_PCT.to_string();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().cloned().ok_or_else(usage);
+            match arg.as_str() {
+                "--reference" => reference = Some(value()?),
+                "--repeat" => repeat = value()?,
+                "--threshold-pct" => threshold_pct = value()?,
+                path if workload.is_none() && !path.starts_with('-') => {
+                    workload = Some(path.to_string());
+                }
+                _ => return Err(usage()),
+            }
+        }
+        if !matches!(repeat.parse::<u32>(), Ok(n) if n > 0) {
+            return Err(format!(
+                "--repeat {repeat}: need a whole number of 1 or more"
+            ));
+        }
+        if !matches!(threshold_pct.parse::<f64>(), Ok(p) if p.is_finite() && p >= 0.0) {
+            return Err(format!(
+                "--threshold-pct {threshold_pct}: need a percentage of 0 or more"
+            ));
+        }
+        Ok(Self {
+            reference: reference.ok_or_else(usage)?,
+            workload: workload.unwrap_or_else(|| CHINOOK_WORKLOAD.to_string()),
+            repeat,
+            threshold_pct,
+        })
+    }
+}
+
+/// The nightly end-to-end benchmark (`.github/workflows/bench-nightly.yml`):
+/// builds the engine at the last good commit and at HEAD, runs both side by
+/// side on the workload with `latency-harness bench --variant`, alternating
+/// within each round, and compares them round by round with
+/// `latency-harness compare`. A regression is confirmed with as many rounds
+/// again (`bench-confirm.json`), judged on all the rounds together, so one
+/// noisy bench alone does not report one. Writes, in `target/nightly/`, the
+/// bench report (`bench.json`), the verdict (`comparison.json`, `verdict` is `pass` or
+/// `regression`) and its Markdown (`summary.md`).
+///
+/// Succeeds whenever it reaches a verdict, a regression included: a failure
+/// means the run could not measure (a build, the stack, the harness, failed
+/// requests). Only a successful command lets the workflow read the verdict,
+/// since a failed confirmation can leave the first comparison on disk.
+fn bench_nightly(args: &[String]) -> Result<(), String> {
+    let start = Instant::now();
+    let args = NightlyArgs::parse(args)?;
+    let root = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    // The bench and its binaries are named by paths relative to the root.
+    env::set_current_dir(&root)
+        .map_err(|err| format!("could not enter {}: {err}", root.display()))?;
+    let head = commit("HEAD")?;
+    let reference = commit(&args.reference)?;
+    let since = git(&["rev-list", "--reverse", &format!("{reference}..{head}")])?;
+    eprintln!(
+        "xtask: nightly bench: head {head} against the last good commit {reference} ({} commits since)",
+        since.lines().count()
+    );
+
+    let nightly = root.join(NIGHTLY_DIR);
+    let source = nightly.join("reference-src");
+    remove_worktree(&source);
+    if let Err(err) = fs::remove_dir_all(&nightly)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("could not clear {}: {err}", nightly.display()));
+    }
+    let reference_bin = nightly.join("reference");
+    fs::create_dir_all(&reference_bin)
+        .map_err(|err| format!("could not create {}: {err}", reference_bin.display()))?;
+
+    // The reference's engine, in a worktree and a target directory of its
+    // own (a shared one can reuse the other side's binaries; see
+    // `bench_gate`).
+    git(&[
+        "worktree",
+        "add",
+        "--force", // reuse this path if an interrupted run left a stale registration
+        "--detach",
+        &source.to_string_lossy(),
+        &reference,
+    ])?;
+    let reference_target = nightly.join("reference-target");
+    let mut build = Command::new("cargo");
+    build
+        .args(["build", "--release", "--locked", "--bin", "mokeql"])
+        .current_dir(&source)
+        .env("CARGO_TARGET_DIR", &reference_target);
+    let built = run_to_end(&mut build);
+    remove_worktree(&source);
+    if !built?.success() {
+        return Err(format!("the reference {reference} did not build"));
+    }
+    let binary = reference_target.join("release").join("mokeql");
+    fs::copy(&binary, reference_bin.join("mokeql"))
+        .map_err(|err| format!("could not copy {}: {err}", binary.display()))?;
+
+    run(
+        "cargo",
+        &[
+            "build",
+            "--release",
+            "--locked",
+            "--bin",
+            "mokeql",
+            "--bin",
+            "custom-connector",
+            "--bin",
+            "latency-harness",
+        ],
+    )?;
+
+    let nightly_run = NightlyRun {
+        args: &args,
+        reference: &reference,
+        head: &head,
+        since: since.lines().collect(),
+    };
+    let first = format!("{NIGHTLY_DIR}/bench.json");
+    nightly_run.bench(&first)?;
+    let mut verdict = nightly_run.compare(&[&first])?;
+    if verdict == Verdict::Regression {
+        // Confirmed or not by as many rounds again, judged on all of them:
+        // one noisy bench alone does not open an issue.
+        eprintln!(
+            "xtask: nightly bench: a regression; confirming with {} more rounds",
+            args.repeat
+        );
+        let confirm = format!("{NIGHTLY_DIR}/bench-confirm.json");
+        nightly_run.bench(&confirm)?;
+        verdict = nightly_run.compare(&[&first, &confirm])?;
+    }
+    let took = minutes(start.elapsed().as_secs());
+    match verdict {
+        Verdict::Pass => {
+            eprintln!("xtask: nightly bench in {took}: no regression; {NIGHTLY_DIR}/summary.md");
+        }
+        Verdict::Regression => {
+            eprintln!("xtask: nightly bench in {took}: REGRESSION; {NIGHTLY_DIR}/summary.md");
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Pass,
+    Regression,
+}
+
+/// The two halves of a nightly measurement: `latency-harness bench` with
+/// both builds, and `latency-harness compare` on one bench report or more.
+struct NightlyRun<'a> {
+    args: &'a NightlyArgs,
+    reference: &'a str,
+    head: &'a str,
+    since: Vec<&'a str>,
+}
+
+impl NightlyRun<'_> {
+    const BIN: &'static str = "target/release/latency-harness";
+
+    fn bench(&self, out: &str) -> Result<(), String> {
+        let reference_variant = format!("reference={NIGHTLY_DIR}/reference");
+        run(
+            Self::BIN,
+            &[
+                "bench",
+                "--workload",
+                &self.args.workload,
+                "--bin-dir",
+                "target/release",
+                "--out",
+                out,
+                "--repeat",
+                &self.args.repeat,
+                "--variant",
+                &reference_variant,
+                "--variant",
+                "head=target/release",
+            ],
+        )
+    }
+
+    /// Writes `comparison.json` and `summary.md`; removes them when the
+    /// comparison fails, so a stale verdict is never read.
+    fn compare(&self, reports: &[&str]) -> Result<Verdict, String> {
+        let comparison = format!("{NIGHTLY_DIR}/comparison.json");
+        let summary = format!("{NIGHTLY_DIR}/summary.md");
+        let mut args = vec!["compare"];
+        for report in reports {
+            args.extend(["--report", report]);
+        }
+        args.extend([
+            "--reference",
+            "reference",
+            "--candidate",
+            "head",
+            "--threshold-pct",
+            &self.args.threshold_pct,
+            "--reference-commit",
+            self.reference,
+            "--candidate-commit",
+            self.head,
+            "--out",
+            &comparison,
+            "--summary",
+            &summary,
+        ]);
+        for sha in &self.since {
+            args.extend(["--commit", sha]);
+        }
+        let mut command = Command::new(Self::BIN);
+        command.args(&args);
+        let status = run_to_end(&mut command)?;
+        match status.code() {
+            Some(0) => Ok(Verdict::Pass),
+            Some(1) => Ok(Verdict::Regression),
+            _ => {
+                let _ = fs::remove_file(&comparison);
+                let _ = fs::remove_file(&summary);
+                Err(format!("the comparison failed ({status})"))
+            }
+        }
+    }
+}
+
+fn remove_worktree(path: &Path) {
+    if path.exists()
+        && let Err(err) = git(&["worktree", "remove", "--force", &path.to_string_lossy()])
+    {
+        eprintln!("xtask: {err}");
+    }
+}
+
 /// Where `cargo xtask bench <workload>` writes its report.
 fn bench_report(workload: &str) -> Result<String, String> {
     let name = Path::new(workload)
@@ -1008,6 +1292,52 @@ mod tests {
                 head: "def456".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn the_nightly_defaults_to_chinook_five_rounds_and_five_percent() {
+        assert_eq!(
+            NightlyArgs::parse(&strings(&["--reference", "abc123"])),
+            Ok(NightlyArgs {
+                reference: "abc123".to_string(),
+                workload: CHINOOK_WORKLOAD.to_string(),
+                repeat: "5".to_string(),
+                threshold_pct: "5".to_string(),
+            })
+        );
+        assert_eq!(
+            NightlyArgs::parse(&strings(&[
+                "w.json",
+                "--repeat",
+                "3",
+                "--reference",
+                "main",
+                "--threshold-pct",
+                "2.5"
+            ])),
+            Ok(NightlyArgs {
+                reference: "main".to_string(),
+                workload: "w.json".to_string(),
+                repeat: "3".to_string(),
+                threshold_pct: "2.5".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_nightly_needs_a_reference_and_sane_numbers() {
+        assert!(NightlyArgs::parse(&[]).is_err());
+        assert!(NightlyArgs::parse(&strings(&["--reference"])).is_err());
+        for bad in [
+            &["--reference", "a", "--repeat", "0"][..],
+            &["--reference", "a", "--repeat", "x"],
+            &["--reference", "a", "--threshold-pct", "-1"],
+            &["--reference", "a", "--threshold-pct", "NaN"],
+            &["--reference", "a", "--bogus"],
+            &["--reference", "a", "w1.json", "w2.json"],
+        ] {
+            assert!(NightlyArgs::parse(&strings(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
