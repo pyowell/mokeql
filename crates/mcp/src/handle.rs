@@ -29,6 +29,7 @@ use crate::jsonrpc::{
 use crate::tools::CompiledTool;
 
 mod legacy;
+pub(crate) mod stdio;
 
 /// The MCP headers' names, lowercase as `HeaderMap` holds them.
 pub(crate) const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
@@ -665,7 +666,7 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
 }
 
 /// Step 7: the answer from the role's catalog. Only JSON-RPC: the HTTP adapter
-/// (and, from phase 4, stdio) turns it into a response. `tools/call` never gets
+/// (and stdio) turns it into a response. `tools/call` never gets
 /// here: `call_response` answers it.
 pub(crate) fn dispatch<'c>(
     catalog: &'c RoleCatalog,

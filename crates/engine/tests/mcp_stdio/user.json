@@ -1,0 +1,11 @@
+{
+  "version": "v4",
+  "definition": {
+    "mode": {
+      "noAuth": {
+        "role": "user",
+        "sessionVariables": { "x-mokeql-user-id": "7" }
+      }
+    }
+  }
+}

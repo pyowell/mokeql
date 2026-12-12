@@ -61,18 +61,44 @@ pub(super) async fn response(
         Ok(Some(read)) => read,
     };
     if request.method != "tools/call" {
-        return match dispatch(catalog, &request) {
-            Ok(result) => result_response(request.id, result),
-            Err(error) => error_response(StatusCode::OK, Some(request.id), &error),
-        };
+        return reply(catalog, &request);
     }
+    call_response(
+        catalog,
+        engine,
+        session,
+        headers,
+        &request,
+        arguments,
+        Era::Legacy,
+    )
+    .await
+}
+
+pub(super) fn reply(catalog: &RoleCatalog, request: &Request<'_>) -> Response {
+    match dispatch(catalog, request) {
+        Ok(result) => result_response(request.id, result),
+        Err(error) => error_response(StatusCode::OK, Some(request.id), &error),
+    }
+}
+
+/// Transports without Mcp-Name resolve the tool from the envelope, in either era.
+pub(super) async fn call_response(
+    catalog: &RoleCatalog,
+    engine: EngineContext<'_>,
+    session: &Session,
+    headers: &HeaderMap,
+    request: &Request<'_>,
+    arguments: Option<&RawValue>,
+    era: Era,
+) -> Response {
     // The call's decode: its own span, under `mcp`, as for a 2026-07-28 call.
     let call = tracing_util::global_tracer()
         .in_span(
             "decode",
             "Decode the tool call",
             SpanVisibility::User,
-            || Successful::new(tool_call(catalog, &catalog.calls, &request, arguments)),
+            || Successful::new(tool_call(catalog, &catalog.calls, request, arguments)),
         )
         .into_inner();
     let Some((tool, call)) = call else {
@@ -83,7 +109,7 @@ pub(super) async fn response(
         );
     };
     let reply = match call {
-        Err(error) => call::error_result(request.id, error.message(), Era::Legacy),
+        Err(error) => call::error_result(request.id, error.message(), era),
         Ok(call) => {
             call::call_tool(
                 engine,
@@ -92,7 +118,7 @@ pub(super) async fn response(
                 request.id,
                 &call,
                 tool.row_bytes(),
-                Era::Legacy,
+                era,
             )
             .await
         }

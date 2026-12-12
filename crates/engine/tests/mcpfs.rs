@@ -1,8 +1,9 @@
 //! The mcpfs compatibility test (spec 14, item 5; #107): `/mcp` mounted as a
 //! filesystem by mcpfs (<https://github.com/openai/mcpfs>, pinned in
-//! `xtask/src/main.rs`) over Streamable HTTP, with a bearer JWT in
-//! `MCPFS_BEARER_TOKEN`, shows an agent the same thing through files as rmcp's
-//! client sees through MCP, for two roles in each tool mode:
+//! `xtask/src/main.rs`) over Streamable HTTP with a bearer JWT in
+//! `MCPFS_BEARER_TOKEN` and over stdio with a fixed local role, shows an
+//! agent the same thing through files as rmcp's client sees through MCP,
+//! for two roles in each tool mode:
 //!
 //! - per-model mode: the chinook workload's metadata (four models, below the
 //!   compact threshold), roles `admin` and `user_nested_relationship`;
@@ -277,7 +278,7 @@ fn run_mode(mode: &'static str, metadata: &str, roles: &[RoleCase]) {
     let mut report = Report::new(mode);
     let mut views = Vec::new();
     for case in roles {
-        views.push(check_role(&stack, case, &mut report));
+        views.push(check_role(&stack, metadata, case, &mut report));
     }
     if let [(first_role, first), rest @ ..] = views.as_slice() {
         for (role, view) in rest {
@@ -295,7 +296,12 @@ fn run_mode(mode: &'static str, metadata: &str, roles: &[RoleCase]) {
 }
 
 /// The checks of one role: rmcp's view first, then the mount's.
-fn check_role(stack: &Stack, case: &RoleCase, report: &mut Report) -> (String, View) {
+fn check_role(
+    stack: &Stack,
+    metadata: &str,
+    case: &RoleCase,
+    report: &mut Report,
+) -> (String, View) {
     let role = case.role;
     let token = token(role);
     let reference = stack
@@ -318,8 +324,10 @@ fn check_role(stack: &Stack, case: &RoleCase, report: &mut Report) -> (String, V
 
     let mount = match Mount::new(
         &stack.fusefs,
-        &format!("http://{}/mcp", stack.address),
-        &token,
+        Server::Http {
+            address: stack.address,
+            token: &token,
+        },
         &format!("{}-{role}", stack.mode),
     ) {
         Ok(mount) => mount,
@@ -333,6 +341,31 @@ fn check_role(stack: &Stack, case: &RoleCase, report: &mut Report) -> (String, V
         true,
         format!("{role}: mcpfs mounts /mcp with a bearer JWT in {BEARER_TOKEN_ENV}"),
     );
+    let view = check_mount(&mount, case, &reference, report);
+    drop(mount);
+    report_requests(role, &stack.log, report);
+
+    match Mount::new(
+        &stack.fusefs,
+        Server::Stdio { metadata, role },
+        &format!("{}-{role}-stdio", stack.mode),
+    ) {
+        Ok(mount) => {
+            report.check(true, format!("{role}: mcpfs mounts mcp-stdio"));
+            let stdio = check_mount(&mount, case, &reference, report);
+            report.check(
+                stdio == view,
+                format!("{role}: stdio and HTTP mounts match"),
+            );
+        }
+        Err(error) => report.check(false, format!("{role}: mcpfs mounts mcp-stdio: {error}")),
+    }
+    (role.to_owned(), view)
+}
+
+// Both transports must match the same rmcp reference, including call results.
+fn check_mount(mount: &Mount, case: &RoleCase, reference: &Reference, report: &mut Report) -> View {
+    let role = case.role;
     let tools = mount.root.join("tools");
 
     // tools/ holds exactly the role's tools.
@@ -444,15 +477,10 @@ fn check_role(stack: &Stack, case: &RoleCase, report: &mut Report) -> (String, V
         || format!("files {files:?}, expected {listed:?}"),
     );
 
-    drop(mount);
-    report_requests(role, &stack.log, report);
-    (
-        role.to_owned(),
-        View {
-            tools: mounted_tools,
-            resources,
-        },
-    )
+    View {
+        tools: mounted_tools,
+        resources,
+    }
 }
 
 /// Prints the requests mcpfs sent for one mount and checks that each POST
@@ -836,8 +864,14 @@ struct Mount {
     child: Child,
 }
 
+#[derive(Clone, Copy)]
+enum Server<'a> {
+    Http { address: SocketAddr, token: &'a str },
+    Stdio { metadata: &'a str, role: &'a str },
+}
+
 impl Mount {
-    fn new(fusefs: &Path, url: &str, token: &str, name: &str) -> Result<Self, String> {
+    fn new(fusefs: &Path, server: Server<'_>, name: &str) -> Result<Self, String> {
         let base = std::env::temp_dir().join(format!("mokeql-mcpfs-{}-{name}", std::process::id()));
         let root = base.join("mnt");
         fs::create_dir_all(&root).map_err(|error| format!("create {}: {error}", root.display()))?;
@@ -845,11 +879,44 @@ impl Mount {
         let output =
             fs::File::create(&log).map_err(|error| format!("create {}: {error}", log.display()))?;
         let errors = output.try_clone().map_err(|error| error.to_string())?;
-        let child = Command::new(fusefs)
-            .arg("mount")
-            .arg(url)
-            .arg(&root)
-            .env(BEARER_TOKEN_ENV, token)
+        let mut command = Command::new(fusefs);
+        command.arg("mount");
+        match server {
+            Server::Http { address, token } => {
+                command
+                    .arg(format!("http://{address}/mcp"))
+                    .arg(&root)
+                    .env(BEARER_TOKEN_ENV, token);
+            }
+            Server::Stdio { metadata, role } => {
+                let path = base.join("metadata.json");
+                let auth = base.join("auth.json");
+                fs::write(&path, metadata).map_err(|e| e.to_string())?;
+                fs::write(
+                    &auth,
+                    json!({
+                        "version": "v4",
+                        "definition": {"mode": {"noAuth": {"role": role, "sessionVariables": {}}}}
+                    })
+                    .to_string(),
+                )
+                .map_err(|e| e.to_string())?;
+                command
+                    .arg("stdio://")
+                    .arg(&root)
+                    .args([
+                        "--",
+                        env!("CARGO_BIN_EXE_mokeql"),
+                        "mcp-stdio",
+                        "--metadata-path",
+                    ])
+                    .arg(path)
+                    .arg("--authn-config-path")
+                    .arg(auth)
+                    .args(["--role", role]);
+            }
+        }
+        let child = command
             .stdin(Stdio::null())
             .stdout(output)
             .stderr(errors)

@@ -4,11 +4,11 @@ use engine_types::{ExposeInternalErrors, HttpContext};
 use std::fmt::Display;
 use std::sync::Arc;
 
-#[allow(clippy::print_stdout)]
-/// Print any build warnings to stdout
+#[allow(clippy::print_stderr)]
+/// Keep startup diagnostics off the MCP stdio protocol stream.
 pub fn print_warnings<T: Display>(warnings: Vec<T>) {
     for warning in warnings {
-        println!("Warning: {warning}");
+        eprintln!("Warning: {warning}");
     }
 }
 
