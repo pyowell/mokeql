@@ -87,3 +87,14 @@ pub enum ErrorType {
     // connector error
     Connector,
 }
+
+/// Per-node bounds for NDC sends per base URL and idle sockets per origin.
+pub struct ConnectorLimits {
+    pub max_concurrency: usize,
+}
+
+impl ConnectorLimits {
+    pub const DEFAULT: Self = Self {
+        max_concurrency: 64,
+    };
+}
