@@ -24,8 +24,8 @@ use mcp::{Catalog, EngineContext, McpSettings, ToolMode, Warning};
 use open_dds::permissions::Role;
 use serde_json::{Value, json};
 
-/// ADR 0017, "Other system targets": `tools/list` size.
-const MAX_BYTES_PER_TOOL: usize = 2048;
+/// Spec 02, "Other system targets": `tools/list` size.
+const MAX_BYTES_PER_TOOL: usize = 2_560;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -296,6 +296,57 @@ async fn aggregates_catalog_sizes() {
     assert!(schema["properties"].get("group_by").is_none(), "{schema}");
 }
 
+/// mcpfs shows top-level arguments as CLI options. Commands keep their
+/// metadata descriptions, which can be absent (e.g. `author_id` and `id`).
+#[tokio::test]
+async fn every_query_and_aggregate_option_has_a_description() {
+    let settings = McpSettings {
+        tool_mode: ToolMode::PerModel,
+        ..McpSettings::default()
+    };
+    for metadata in [chinook(), relationships(), aggregates()] {
+        let built = build(&metadata, &settings);
+        for role in &built.metadata.roles {
+            let role = role.0.as_str();
+            for tool in tools(&built, role).await {
+                let name = tool["name"].as_str().unwrap();
+                if !name.starts_with("query_") && !name.starts_with("aggregate_") {
+                    continue;
+                }
+                for (argument, schema) in tool["inputSchema"]["properties"].as_object().unwrap() {
+                    assert!(
+                        schema["description"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty()),
+                        "{role} {name} --{argument} has no description"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Unlike Invoice, Actors supports both filtering and grouping.
+#[tokio::test]
+async fn aggregate_help_explains_filtering_and_group_offsets() {
+    let tests = repo().join("crates/engine/tests");
+    let metadata = compose(&[
+        tests.join("mcp_aggregates/actors.json"),
+        tests.join("execute/common_metadata/custom_connector_v02_schema.json"),
+    ]);
+    let built = build(&metadata, &McpSettings::default());
+    let tools = tools(&built, "admin").await;
+    let options = &tool(&tools, "aggregate_actors")["inputSchema"]["properties"];
+    let filter = options["where"]["description"].as_str().unwrap();
+    for operator in ["_and", "_or", "_not"] {
+        assert!(filter.contains(operator), "{filter}");
+    }
+    assert_eq!(
+        options["offset"]["description"],
+        "Rows to skip, or groups with group_by."
+    );
+}
+
 /// Every `$ref` points at a `$defs` entry of the same tool; every tool is
 /// read-only, closed-world, has no `outputSchema` and a name MCP allows.
 #[tokio::test]
@@ -562,7 +613,10 @@ async fn limits_come_from_the_settings() {
     let limit = &tool(&tools, "query_albums")["inputSchema"]["properties"]["limit"];
     assert_eq!(
         *limit,
-        json!({"type": "integer", "minimum": 0, "maximum": 70, "default": 7})
+        json!({
+            "type": "integer", "minimum": 0, "maximum": 70, "default": 7,
+            "description": "Max rows to return."
+        })
     );
 }
 

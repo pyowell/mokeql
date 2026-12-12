@@ -8,11 +8,11 @@ expression: sizes
     "tools": 8,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 16384,
+      "tools/list": 17196,
       "resources/list": 1081,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 2048,
+    "bytes_per_tool": 2149,
     "names": [
       "query_artist",
       "get_artist_by_artist_id",
@@ -36,11 +36,11 @@ expression: sizes
     "tools": 8,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 16384,
+      "tools/list": 17196,
       "resources/list": 1081,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 2048,
+    "bytes_per_tool": 2149,
     "names": [
       "query_artist",
       "get_artist_by_artist_id",
@@ -64,11 +64,11 @@ expression: sizes
     "tools": 2,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2317,
+      "tools/list": 2520,
       "resources/list": 525,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 1158,
+    "bytes_per_tool": 1260,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
@@ -83,11 +83,11 @@ expression: sizes
     "tools": 2,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2317,
+      "tools/list": 2520,
       "resources/list": 525,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 1158,
+    "bytes_per_tool": 1260,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
@@ -102,11 +102,11 @@ expression: sizes
     "tools": 2,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2317,
+      "tools/list": 2520,
       "resources/list": 525,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 1158,
+    "bytes_per_tool": 1260,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
@@ -121,11 +121,11 @@ expression: sizes
     "tools": 2,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2317,
+      "tools/list": 2520,
       "resources/list": 525,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 1158,
+    "bytes_per_tool": 1260,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
@@ -140,11 +140,11 @@ expression: sizes
     "tools": 2,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2317,
+      "tools/list": 2520,
       "resources/list": 525,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 1158,
+    "bytes_per_tool": 1260,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
@@ -159,11 +159,11 @@ expression: sizes
     "tools": 2,
     "bytes": {
       "server/discover": 261,
-      "tools/list": 2317,
+      "tools/list": 2520,
       "resources/list": 525,
       "resources/templates/list": 481
     },
-    "bytes_per_tool": 1158,
+    "bytes_per_tool": 1260,
     "names": [
       "query_tracks",
       "get_tracks_by_track_id_opendd"
