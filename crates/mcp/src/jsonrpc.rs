@@ -392,6 +392,7 @@ pub(crate) fn result_head(id: &RawValue) -> Vec<u8> {
 
 /// `{"jsonrpc":"2.0","id":<id or null>,"error":{...}}`.
 pub(crate) fn error_bytes(id: Option<&RawValue>, error: &RpcError) -> Vec<u8> {
+    tracing_util::audit::failure(tracing_util::audit::Failure::JsonRpc);
     let id = id.map_or(NULL, |id| id.get().as_bytes());
     let mut out = Vec::with_capacity(RESPONSE_PREFIX.len() + id.len() + ERROR_KEY.len() + 96);
     out.extend_from_slice(RESPONSE_PREFIX);

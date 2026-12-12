@@ -746,6 +746,7 @@ fn prebuilt_result(id: &RawValue, result: &[u8], era: Era) -> Vec<u8> {
 /// The reply with an `isError` result and one text block (with no
 /// `resultType` in the legacy era).
 pub(crate) fn error_result(id: &RawValue, message: &str, era: Era) -> Vec<u8> {
+    tracing_util::audit::failure(tracing_util::audit::Failure::Tool);
     let head = result_head(id);
     let mut out = Vec::with_capacity(head.len() + message.len() + 96);
     out.extend_from_slice(&head);

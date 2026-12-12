@@ -48,6 +48,8 @@
 //!
 //! [ADR 0020]: ../../docs/adr/0020-session-and-cache-model-for-high-concurrency.md
 
+pub(crate) mod audit;
+
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::future::Future;
@@ -208,6 +210,18 @@ async fn serve_on(
     connections: Arc<Connections>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
+    let (log, writer) = match std::env::var("MOKEQL_AUDIT_LOG").as_deref() {
+        Ok("on") => Some(audit::Writer::stdout()?),
+        Ok("off") | Err(std::env::VarError::NotPresent) => None,
+        _ => {
+            crate::print_warnings(vec![
+                "Unrecognized MOKEQL_AUDIT_LOG setting. Expected on or off. HTTP auditing is disabled.",
+            ]);
+            None
+        }
+    }
+    .unzip();
+    let node = Arc::new(Node { app, log });
     let mut refusing = refusing_builder();
     refusing.http1().keep_alive(false);
 
@@ -230,19 +244,19 @@ async fn serve_on(
             () = signal_tx.closed() => break,
         };
         let (signal_tx, close_rx) = (Arc::clone(&signal_tx), close_rx.clone());
-        let app = app.clone();
+        let node = Arc::clone(&node);
         if let Some(slot) = bound.try_open() {
             let connections = Arc::clone(&connections);
             tokio::spawn(async move {
                 connections
-                    .serve(stream, app, remote, slot, &signal_tx)
+                    .serve(stream, node, remote, slot, &signal_tx)
                     .await;
                 drop(close_rx);
             });
         } else {
             let builder = refusing.clone();
             tokio::spawn(async move {
-                refused(&builder, stream, app, remote).await;
+                refused(&builder, stream, node, remote).await;
                 drop(close_rx);
             });
         }
@@ -250,6 +264,10 @@ async fn serve_on(
     drop(close_rx);
     drop(listener);
     close_tx.closed().await;
+    drop(node);
+    if let Some(writer) = writer {
+        writer.drain().await;
+    }
     Ok(())
 }
 
@@ -287,19 +305,26 @@ async fn accept(listener: &TcpListener) -> Option<(TcpStream, SocketAddr)> {
     }
 }
 
+/// Keep the writer outside reloadable state. Each connection still holds
+/// only a shared pointer to the node's routes.
+struct Node {
+    app: Router,
+    log: Option<audit::Log>,
+}
+
 /// The routes of one connection, with the peer's address as `ConnectInfo`:
 /// what `axum::serve` builds with `into_make_service_with_connect_info`,
 /// each request a clone of the router called once.
 #[derive(Clone)]
 struct Routes {
-    app: Router,
+    node: Arc<Node>,
     remote: SocketAddr,
 }
 
 impl Routes {
     fn route(&self, mut request: Request<Body>) -> Oneshot<Router, Request<Body>> {
         request.extensions_mut().insert(ConnectInfo(self.remote));
-        self.app.clone().oneshot(request)
+        self.node.app.clone().oneshot(request)
     }
 }
 
@@ -365,8 +390,24 @@ impl hyper::service::Service<Request<Incoming>> for Served {
 
     fn call(&self, request: Request<Incoming>) -> Self::Future {
         let in_flight = self.activity.start();
+        let audit = audit::Guard::start(self.routes.node.log.as_ref(), request.uri().path());
+        let request = if let Some(guard) = &audit {
+            // Observe transport errors before an extractor or plugin turns
+            // an interrupted upload into an ordinary HTTP error response.
+            let mut request = request;
+            guard.observe_early_reply(request.extensions_mut());
+            request.map(|body| {
+                Body::new(body.map_err(|error| {
+                    tracing_util::audit::failure(tracing_util::audit::Failure::Disconnected);
+                    error
+                }))
+            })
+        } else {
+            request.map(Body::new)
+        };
         Tracked {
-            future: self.routes.route(request.map(Body::new)),
+            audit,
+            future: self.routes.route(request),
             in_flight: Some(in_flight),
             http2: self.http2,
         }
@@ -376,6 +417,7 @@ impl hyper::service::Service<Request<Incoming>> for Served {
 /// A route's response, its body carrying the request's [`InFlight`].
 struct Tracked<F> {
     future: F,
+    audit: Option<Box<audit::Guard>>,
     in_flight: Option<InFlight>,
     http2: bool,
 }
@@ -388,7 +430,12 @@ where
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = &mut *self;
-        let mut response = match ready!(Pin::new(&mut this.future).poll(cx)) {
+        let mut poll = || Pin::new(&mut this.future).poll(cx);
+        let result = match &mut this.audit {
+            Some(guard) => guard.scope(poll),
+            None => poll(),
+        };
+        let mut response = match ready!(result) {
             Ok(response) => response,
             Err(never) => match never {},
         };
@@ -402,8 +449,17 @@ where
             never_indexed(headers);
         }
         let in_flight = this.in_flight.take();
+        if let Some(guard) = &mut this.audit {
+            guard.response(
+                response.status().as_u16(),
+                response
+                    .headers()
+                    .contains_key(mokeql_brand::OVERLOAD_REASON_HEADER),
+            );
+        }
         Poll::Ready(Ok(response.map(|body| TrackedBody {
             body,
+            audit: this.audit.take(),
             _in_flight: in_flight,
         })))
     }
@@ -475,7 +531,18 @@ fn http_date(secs: u64) -> String {
 /// it, after its last byte.
 struct TrackedBody {
     body: Body,
+    audit: Option<Box<audit::Guard>>,
     _in_flight: Option<InFlight>,
+}
+
+impl Drop for TrackedBody {
+    fn drop(&mut self) {
+        if let Some(guard) = &mut self.audit
+            && !self.body.is_end_stream()
+        {
+            guard.cancel();
+        }
+    }
 }
 
 impl HttpBody for TrackedBody {
@@ -486,7 +553,22 @@ impl HttpBody for TrackedBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
-        Pin::new(&mut self.body).poll_frame(cx)
+        let this = &mut *self;
+        let mut poll = || Pin::new(&mut this.body).poll_frame(cx);
+        let result = match &mut this.audit {
+            Some(guard) if guard.early_reply() => guard.scope(poll),
+            _ => poll(),
+        };
+        match &result {
+            Poll::Ready(None) => drop(self.audit.take()),
+            Poll::Ready(Some(Err(_))) => {
+                if let Some(guard) = &mut self.audit {
+                    guard.cancel();
+                }
+            }
+            _ => {}
+        }
+        result
     }
 
     fn is_end_stream(&self) -> bool {
@@ -511,20 +593,32 @@ struct Refusing {
 }
 
 impl hyper::service::Service<Request<Incoming>> for Refusing {
-    type Response = Response;
+    type Response = Response<TrackedBody>;
     type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
 
     fn call(&self, request: Request<Incoming>) -> Self::Future {
         self.first.notify_one();
         let routes = self.routes.clone();
+        let mut audit = audit::Guard::start(routes.node.log.as_ref(), request.uri().path());
         Box::pin(async move {
             let (mut parts, body) = request.into_parts();
-            let _ = Limited::new(body, REFUSED_BODY_READ).collect().await;
+            if let Err(error) = Limited::new(body, REFUSED_BODY_READ).collect().await
+                && let Some(guard) = &mut audit
+                && !error.is::<http_body_util::LengthLimitError>()
+            {
+                guard.scope(|| {
+                    tracing_util::audit::failure(tracing_util::audit::Failure::Disconnected);
+                });
+            }
             parts.extensions.insert(admission::ConnectionRefused);
-            routes
-                .route(Request::from_parts(parts, Body::empty()))
-                .await
+            Tracked {
+                future: routes.route(Request::from_parts(parts, Body::empty())),
+                audit,
+                in_flight: None,
+                http2: false,
+            }
+            .await
         })
     }
 }
@@ -692,7 +786,7 @@ impl Connections {
     async fn serve(
         &self,
         mut stream: TcpStream,
-        app: Router,
+        node: Arc<Node>,
         remote: SocketAddr,
         slot: Slot,
         signal_tx: &watch::Sender<()>,
@@ -715,7 +809,7 @@ impl Connections {
             _slot: slot,
         };
         let service = Served {
-            routes: Routes { app, remote },
+            routes: Routes { node, remote },
             activity,
             http2: protocol == Protocol::Http2,
         };
@@ -848,12 +942,12 @@ impl Connections {
 async fn refused(
     builder: &Builder<TokioExecutor>,
     stream: TcpStream,
-    app: Router,
+    node: Arc<Node>,
     remote: SocketAddr,
 ) {
     let first = Arc::new(Notify::new());
     let service = Refusing {
-        routes: Routes { app, remote },
+        routes: Routes { node, remote },
         first: Arc::clone(&first),
     };
     let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);

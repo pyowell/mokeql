@@ -22,6 +22,7 @@ pub async fn handle_metrics(
     authn_jwt::metrics::write_prometheus(&mut body);
     crate::admission_control::write_prometheus(&mut body);
     crate::serve::write_prometheus(&mut body);
+    crate::serve::audit::write_prometheus(&mut body);
     if let Some(flights) = flights {
         let counts = flights.counts();
         for (role, count) in [("led", counts.led), ("joined", counts.joined)] {

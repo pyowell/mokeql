@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015); takes persisted queries by id (ADR 0019)
+// MokeQL modified this upstream file: times serialization, uses tier 1 caches (ADR 0015), takes persisted queries by id (ADR 0019) and reports typed operations and errors for HTTP auditing
 use std::sync::Arc;
 
 use axum::{
@@ -13,6 +13,7 @@ use crate::middleware::persisted_rejection;
 use hasura_authn_core::Session;
 use lang_graphql as gql;
 use tier1_cache::persisted;
+use tracing_util::audit::{self, Failure, Operation};
 use tracing_util::{SpanVisibility, Successful, set_status_on_current_span};
 
 #[allow(clippy::print_stdout)]
@@ -49,7 +50,17 @@ pub async fn handle_request(
                             None,
                         )
                         .await
-                        .map(|(_operation_type, graphql_response)| graphql_response);
+                        .map(|(operation, graphql_response)| {
+                            use gql::ast::common::OperationType;
+                            if let Some(kind) = operation {
+                                audit::operation(match kind {
+                                    OperationType::Query => Operation::Query,
+                                    OperationType::Mutation => Operation::Mutation,
+                                    OperationType::Subscription => Operation::Subscription,
+                                });
+                            }
+                            graphql_response
+                        });
                         graphql_frontend::Answer::from(answer)
                     })
                 }
@@ -66,9 +77,13 @@ pub async fn handle_request(
     let response = match response {
         graphql_frontend::Answer::Response(response) => response,
         graphql_frontend::Answer::PersistedQueryNotFound => {
+            audit::failure(Failure::PersistedQueryMiss);
             return persisted_rejection(persisted::Rejection::NotFound);
         }
     };
+    if response.does_contain_error() {
+        audit::failure(Failure::Graphql);
+    }
     set_status_on_current_span(&response);
     let response = response.inner();
     tracer
