@@ -4,8 +4,8 @@
 //! `exp` and a maximum lifetime (30 s by default), so a session's next
 //! requests skip the signature check. The rules, each tested below:
 //!
-//! - **Key**: SHA-256 of the full token bytes (and of the one setting that
-//!   changes what a verification accepts, the audience-validation mode).
+//! - **Key**: SHA-256 of the full token bytes and the verification policy
+//!   (audience-validation mode or the exact protected resource).
 //!   Never a prefix, never the claims alone: a token that differs by one
 //!   byte misses.
 //! - **Lifetime**: until the earlier of the token's `exp` and the maximum
@@ -336,6 +336,18 @@ impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
         self.on.as_ref()?;
         let mut hasher = Sha256::new();
         hasher.update([context]);
+        hasher.update(token.as_bytes());
+        Some(hasher.finalize().into())
+    }
+
+    /// Disjoint from both ordinary JWT audience modes (0 and 1). A resource
+    /// identifier is a URL and cannot contain a literal NUL.
+    pub fn resource_key(&self, token: &str, resource: &str) -> Option<TokenDigest> {
+        self.on.as_ref()?;
+        let mut hasher = Sha256::new();
+        hasher.update([2]);
+        hasher.update(resource.as_bytes());
+        hasher.update([0]);
         hasher.update(token.as_bytes());
         Some(hasher.finalize().into())
     }

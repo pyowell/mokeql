@@ -502,7 +502,11 @@ pub struct HasuraClaims {
 }
 
 /// What a verification produces, and the verified-token cache keeps.
-type Verified = HasuraClaims;
+#[derive(Clone)]
+pub(crate) struct Verified {
+    pub claims: HasuraClaims,
+    pub scope: Option<std::sync::Arc<str>>,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Claims {
@@ -645,12 +649,36 @@ pub(crate) async fn decode_and_parse_hasura_claims(
     jwt: String,
     audience_validation_mode: AudienceValidationMode,
 ) -> Result<HasuraClaims, Error> {
+    verify(
+        http_client,
+        jwt_config,
+        &jwt,
+        Policy::Standard(audience_validation_mode),
+    )
+    .await
+    .map(|v| v.claims)
+}
+
+pub(crate) enum Policy<'a> {
+    Standard(AudienceValidationMode),
+    ProtectedResource(&'a str),
+}
+
+pub(crate) async fn verify(
+    http_client: &reqwest::Client,
+    jwt_config: &JWTConfig,
+    jwt: &str,
+    policy: Policy<'_>,
+) -> Result<Verified, Error> {
     // MokeQL: a token that verified recently is served from the
     // verified-token cache (ADR 0020, section 3); `nbf` and `exp` are
     // re-checked against the clock on every hit.
     let state = jwt_config.state();
     let now = jwt::get_current_timestamp();
-    let token_key = state.tokens.key(&jwt, audience_validation_mode as u8);
+    let token_key = match policy {
+        Policy::Standard(mode) => state.tokens.key(jwt, mode as u8),
+        Policy::ProtectedResource(resource) => state.tokens.resource_key(jwt, resource),
+    };
     if let Some(verified) = state.tokens.get(token_key.as_ref(), now) {
         return Ok(verified);
     }
@@ -662,10 +690,20 @@ pub(crate) async fn decode_and_parse_hasura_claims(
     let prepared_key = match &jwt_config.key {
         JWTKey::Fixed(conf) => state.fixed_key(conf)?,
         JWTKey::JwkFromUrl(jwk_url) => {
-            let kid = decode_header(&jwt)
-                .map_err(Error::ErrorDecodingAuthorizationHeader)?
-                .kid
-                .ok_or(Error::KidHeaderNotFound)?;
+            let header = decode_header(jwt).map_err(Error::ErrorDecodingAuthorizationHeader)?;
+            // A symmetric key published by a JWKS endpoint cannot authenticate
+            // its issuer. Reject it before fetching any keys.
+            if matches!(policy, Policy::ProtectedResource(_))
+                && matches!(
+                    header.alg,
+                    jwt::Algorithm::HS256 | jwt::Algorithm::HS384 | jwt::Algorithm::HS512
+                )
+            {
+                return Err(Error::JWTValidationError(
+                    jwt::errors::ErrorKind::InvalidAlgorithm.into(),
+                ));
+            }
+            let kid = header.kid.ok_or(Error::KidHeaderNotFound)?;
             state
                 .jwks
                 .key(http_client, jwk_url, &kid, || {
@@ -677,14 +715,22 @@ pub(crate) async fn decode_and_parse_hasura_claims(
 
     let mut validation = Validation::default();
     validation.algorithms.clone_from(&prepared_key.algorithms);
-    validation.validate_aud = match audience_validation_mode {
-        AudienceValidationMode::Required => true,
-        AudienceValidationMode::Optional => false,
-    };
-
-    // Additional validations according to the `jwt_config`.
-    if let Some(aud) = &jwt_config.audience {
-        validation.set_audience(&aud.iter().collect::<Vec<_>>());
+    match policy {
+        Policy::Standard(mode) => {
+            validation.validate_aud = mode == AudienceValidationMode::Required;
+            if let Some(aud) = &jwt_config.audience {
+                validation.set_audience(&aud.iter().collect::<Vec<_>>());
+            }
+            if let Some(leeway) = jwt_config.allowed_skew {
+                validation.leeway = leeway;
+            }
+        }
+        Policy::ProtectedResource(resource) => {
+            validation.set_required_spec_claims(&["exp", "iss", "aud"]);
+            validation.set_audience(&[resource]);
+            validation.validate_aud = true;
+            validation.leeway = 0;
+        }
     }
 
     if let Some(issuer) = &jwt_config.issuer {
@@ -695,13 +741,27 @@ pub(crate) async fn decode_and_parse_hasura_claims(
     // `exp` (#159). The verified-token cache is stricter: it serves and
     // caches no token before its `nbf`, with no leeway.
     validation.validate_nbf = true;
-    if let Some(leeway) = jwt_config.allowed_skew {
-        validation.leeway = leeway;
-    }
-
-    let claims: serde_json::Value = decode(&jwt, &prepared_key.key, &validation)
+    let claims: serde_json::Value = decode(jwt, &prepared_key.key, &validation)
         .map_err(categorize_jwt_error)?
         .claims;
+
+    // jsonwebtoken 9 permits issuer arrays and exp == now, and ignores an
+    // unparseable optional nbf. Require the same whole seconds the cache uses.
+    if matches!(policy, Policy::ProtectedResource(_)) {
+        let at = jwt::get_current_timestamp();
+        if claims["iss"]
+            .as_str()
+            .is_none_or(|iss| Some(iss) != jwt_config.issuer.as_deref())
+            || claims["exp"].as_u64().is_none_or(|exp| exp <= at)
+            || claims
+                .get("nbf")
+                .is_some_and(|nbf| nbf.as_u64().is_none_or(|start| start > at))
+        {
+            return Err(Error::JWTValidationError(
+                jwt::errors::ErrorKind::InvalidToken.into(),
+            ));
+        }
+    }
 
     let hasura_claims = match &jwt_config.claims_config {
         // This case can be avoided, if we can use serde's `Default` and `Flatten`
@@ -769,13 +829,20 @@ pub(crate) async fn decode_and_parse_hasura_claims(
     if !(hasura_claims.allowed_roles).contains(&hasura_claims.default_role) {
         return Err(Error::DisallowedDefaultRole);
     }
+    let scope = match policy {
+        Policy::Standard(_) => None,
+        Policy::ProtectedResource(_) => claims["scope"].as_str().map(Into::into),
+    };
     Ok(state.tokens.remember(
         token_key,
         key_generation,
         &claims,
         now,
         jwt.len(),
-        hasura_claims,
+        Verified {
+            claims: hasura_claims,
+            scope,
+        },
     ))
 }
 

@@ -19,12 +19,14 @@ use axum::{
     routing::post,
 };
 use engine_types::WithMiddlewareErrorConverter;
-use hasura_authn_core::Session;
+use hasura_authn_core::{Session, resolve_session};
 use tower_http::trace::TraceLayer;
 use tracing_util::{SpanVisibility, TraceableHttpResponse, with_server_timing};
 
 use crate::middleware::keep_open_until_written;
 use crate::{EngineState, authentication_middleware};
+
+mod oauth;
 
 pub(crate) const PATH: &str = "/mcp";
 
@@ -40,18 +42,22 @@ pub fn get_mcp_route(
     // Layered on the POST method router only, so GET and DELETE get axum's 405
     // before any of them (a `Router::route_layer` would wrap the 405 too). The
     // last added runs first: Origin, then authentication, then the session.
-    let post_mcp = post(handle_mcp)
-        .route_layer(from_fn_with_state(
-            with_mcp_errors(()),
-            hasura_authn_core::resolve_session,
-        ))
-        .route_layer(from_fn_with_state(
-            with_mcp_errors(state.clone()),
-            authentication_middleware,
-        ))
-        .route_layer(from_fn_with_state(origins, origin_middleware));
-    Router::new()
-        .route(PATH, post_mcp)
+    let (router, post_mcp) = oauth::routes(&state).unwrap_or_else(|| {
+        (
+            Router::new(),
+            post(handle_mcp)
+                .route_layer(from_fn_with_state(with_mcp_errors(()), resolve_session))
+                .route_layer(from_fn_with_state(
+                    with_mcp_errors(state.clone()),
+                    authentication_middleware,
+                )),
+        )
+    });
+    router
+        .route(
+            PATH,
+            post_mcp.route_layer(from_fn_with_state(origins, origin_middleware)),
+        )
         .layer(from_fn(mcp_request_tracing_middleware))
         // *PLEASE DO NOT ADD ANY MIDDLEWARE
         // BEFORE THE `mcp_request_tracing_middleware`*
