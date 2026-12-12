@@ -53,6 +53,8 @@ pub enum Warning {
     },
     /// A description longer than `max_description_chars`, cut there.
     DescriptionCut { tool: String, what: String },
+    /// Free text screened from an otherwise visible context or glossary.
+    ContextWithheld { role: Role, location: String },
     /// Two models a role sees, of different subgraphs, share a name, so their
     /// cards would share a URI: the later one has no card.
     ResourceNameClash { role: Role, resource: String },
@@ -89,6 +91,10 @@ impl fmt::Display for Warning {
             Warning::DescriptionCut { tool, what } => {
                 write!(f, "tool {tool}: the {what} is cut to the maximum length")
             }
+            Warning::ContextWithheld { role, location } => write!(
+                f,
+                "role {role}: {location} withheld because it mentions a hidden identifier"
+            ),
             Warning::ResourceNameClash { role, resource } => {
                 write!(
                     f,
@@ -132,7 +138,8 @@ impl Warning {
                 role: role.clone(),
                 resource,
             },
-            Warning::DescriptionCut { .. }
+            Warning::ContextWithheld { .. }
+            | Warning::DescriptionCut { .. }
             | Warning::ResourceDescriptionCut { .. }
             | Warning::AuthorizationNotForwarded { .. } => self,
         }

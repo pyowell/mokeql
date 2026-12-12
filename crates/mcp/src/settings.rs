@@ -22,6 +22,8 @@ pub struct Context {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Guidance {
+    /// Source object path for operator diagnostics only.
+    pub location: String,
     pub summary: Option<String>,
     pub when_to_use: Option<String>,
     pub when_not_to_use: Option<String>,

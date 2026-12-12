@@ -135,12 +135,17 @@ Use these same target shapes in document scopes. A model scope may also
 specify a field. Type context applies to models and function results of that
 type. A model or command's own column meaning takes precedence. Only visible
 relationships contribute text. Write prose for all readers of the target.
-The catalog withholds prose containing a hidden identifier as a whole
-word, ignoring ASCII case. Existing OpenDD descriptions are screened
-against models, commands, their types and types with output permissions.
-New context and glossary text also screen names on otherwise unattached
-types. A shared word can suppress a harmless description. Use structured
-links for access control, especially for identifiers shared by several objects.
+Only `AgentContext` and `Glossary` text passes through the whole-word
+screen. The catalog checks hidden MCP identifiers case-insensitively,
+including preset arguments. An unrelated nested type or a result type used
+only by a procedure does not reserve words. A homonym can still suppress a
+harmless description. Each withheld string produces a startup warning for
+the role and location. Use structured links for access control.
+
+OpenDD descriptions keep their existing formatting and visibility, including
+when context is present. Treat them as visible to everyone who sees the
+schema element. Only new annotations are escaped for Markdown. Document
+URLs keep their original punctuation. See [ADR 0025](../adr/0025-screen-only-mcp-context-prose.md).
 
 Glossary names must be unique across subgraphs because each name has a
 single resource URI. Use letters, digits, hyphens and underscores. Terms
@@ -163,3 +168,12 @@ Both protocol eras read the same prebuilt Markdown. The role's
 sizes count UTF-8 bytes. A reload rebuilds the catalog and its role-specific
 decoded-call cache. No document fetch, session state or result cache is
 needed.
+
+## Known limitation with error locations
+
+Append extension objects after OpenDD objects in each array. The loader reports
+extension errors against their original JSON indexes. OpenDD sees the array
+after removing extensions, so its diagnostics count only OpenDD objects.
+If an extension precedes a malformed OpenDD object, the engine can highlight
+an earlier entry in the original input. Moving the extensions to the end
+preserves those indexes.

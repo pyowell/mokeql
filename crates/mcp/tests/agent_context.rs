@@ -101,7 +101,7 @@ fn notes(privileged: &str, compact: bool, secret: &str) -> EngineState {
             json!({"kind":"AgentContext","version":"v1","definition":{
                 "target":{"model":"Notes"},"summary":"Shared *notes*","whenNotToUse":"See Articles",
                 "fields":{"id":{"meaning":"Entry | number"}},
-                "outsideDocs":[{"title":secret,"url":"https://example.org/private","scope":[{"model":"Articles"}]}]
+                "outsideDocs":[{"title":secret,"url":"https://example.org/private_user~guide*#limits","scope":[{"model":"Articles"}]}]
             }}),
             json!({"kind":"Glossary","version":"v1","definition":{"name":"writing","terms":[
                 {"term":"Entry","definition":"A note","relatesTo":[{"model":"Notes","field":"id"}]},
@@ -176,6 +176,11 @@ async fn discovery_and_reads_follow_link_visibility_in_either_build_order() {
                                 "{text}"
                             );
                             assert_eq!(text.contains("Byline"), allowed, "{text}");
+                            assert_eq!(
+                                text.contains("https://example.org/private_user~guide*#limits"),
+                                allowed,
+                                "{text}"
+                            );
                         }
                         if uri == "mokeql://model/Notes" {
                             assert!(text.contains("Entry") && text.contains("A note"));
@@ -310,6 +315,23 @@ async fn filtered_descriptions_drive_tools_and_compact_summaries() {
             if compact {
                 let models = client.call("list_models", json!({})).await;
                 assert!(models.to_string().contains("One credit"), "{models}");
+                let listing = client.send("tools/list", json!({})).await.0;
+                let query = listing["result"]["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["name"] == "query")
+                    .unwrap();
+                let help = query["description"].as_str().unwrap();
+                for part in [
+                    "Example:",
+                    "modelAggregate",
+                    "call_command",
+                    "aggregates",
+                    "required root filters",
+                ] {
+                    assert!(help.contains(part), "{help}");
+                }
             } else {
                 let list = client.send("tools/list", json!({})).await.0;
                 let tools = list["result"]["tools"].as_array().unwrap();
@@ -624,7 +646,7 @@ async fn a_visible_column_elsewhere_cannot_make_hidden_prose_public() {
         let card = client.read("mokeql://model/Albums").await.0;
         let text = card["result"]["contents"][0]["text"].as_str().unwrap();
         assert_eq!(text.contains("Artist.Name"), role == "admin", "{text}");
-        assert!(text.contains(r"\[credits\]"), "{text}");
+        assert!(text.contains("[credits](https://example.org)"), "{text}");
         assert!(text.contains(r"Catalog \| number"), "{text}");
     }
 }
@@ -657,6 +679,12 @@ async fn hidden_only_metadata_is_indistinguishable_from_absent() {
             role: "user",
             modern: true,
         };
+        let listing = if threshold == 0 {
+            second.call("list_models", json!({})).await
+        } else {
+            second.send("tools/list", json!({})).await.0
+        };
+        assert!(listing.to_string().contains("See Articles"), "{listing}");
         for method in ["tools/list", "resources/list", "resources/templates/list"] {
             assert!(
                 !second
@@ -664,7 +692,7 @@ async fn hidden_only_metadata_is_indistinguishable_from_absent() {
                     .await
                     .0
                     .to_string()
-                    .contains("Articles")
+                    .contains("unlisted")
             );
             assert_eq!(
                 first.send(method, json!({})).await,
@@ -672,12 +700,12 @@ async fn hidden_only_metadata_is_indistinguishable_from_absent() {
             );
         }
         assert!(
-            !second
+            second
                 .read("mokeql://model/Notes")
                 .await
                 .0
                 .to_string()
-                .contains("Articles")
+                .contains("See Articles")
         );
         assert_eq!(
             first.read("mokeql://model/Notes").await,
@@ -775,4 +803,62 @@ async fn compact_function_summary_trims_before_applying_the_cap() {
             .contains(": Hello\n"),
         "{models}"
     );
+}
+
+#[test]
+fn withheld_context_warns_per_text_without_echoing_the_hidden_name() {
+    let graph = open_dds::Metadata::from_json_str(include_str!(
+        "../../engine/tests/mokeql_names/metadata.json"
+    ))
+    .unwrap();
+    let (metadata, _) = metadata_resolve::resolve(
+        graph,
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .unwrap();
+    let name = metadata
+        .models
+        .keys()
+        .find(|n| n.name.as_str() == "Notes")
+        .unwrap();
+    let mut settings = mcp::McpSettings::default();
+    let context = std::sync::Arc::make_mut(&mut settings.context);
+    let guidance = context.models.entry(name.clone()).or_default();
+    guidance.summary = Some("See Articles".into());
+    guidance.business_rules = vec!["Count ARTICLES".into(), "Read articles".into()];
+    context.add_term("writing", "Entry".into(), "See Articles".into(), vec![]);
+    let (_, warnings) = mcp::Catalog::new(&metadata, &settings);
+    assert_eq!(warnings.len(), 4, "{warnings:?}");
+    for warning in warnings {
+        let text = warning.to_string();
+        assert!(
+            text.contains("role user")
+                && text.contains("withheld")
+                && !text.to_ascii_lowercase().contains("articles"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unattached_type_does_not_reserve_ordinary_words() {
+    let graph = serde_json::from_str(include_str!(
+        "../../engine/tests/mokeql_names/metadata.json"
+    ))
+    .unwrap();
+    let state = build(
+        graph,
+        vec![
+            json!({"kind":"ObjectType","version":"v1","definition":{"name":"Receipt","fields":[{"name":"status","type":"String"}]}}),
+            json!({"kind":"AgentContext","version":"v1","definition":{"target":{"model":"Notes"},"summary":"Check receipt status"}}),
+        ],
+        json!({}),
+    );
+    let client = Client {
+        state: &state,
+        role: "user",
+        modern: true,
+    };
+    let card = client.read("mokeql://model/Notes").await.0;
+    assert!(card.to_string().contains("Check receipt status"), "{card}");
 }

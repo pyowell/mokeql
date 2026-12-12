@@ -245,15 +245,23 @@ fn entry(
 /// `query`'s description: what a `QueryRequest` looks like, with an example,
 /// and the row limits.
 fn query_description(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
-    if view.has_context {
-        return "Read models with an OpenDD QueryRequest. Each alias must satisfy the model's required root filters. See describe_model for each model's row and group limits, including array targets. An ungrouped aggregate uses all matching rows unless limited.".to_owned();
-    }
+    let limits = if view
+        .models
+        .iter()
+        .any(|m| m.context.as_ref().is_some_and(|c| c.guarded))
+    {
+        "Each alias must satisfy the model's required root filters. See describe_model for row and group limits, including array targets. An ungrouped aggregate uses all matching rows unless limited.".to_owned()
+    } else {
+        format!(
+            "Rows per model or array relationship: {} unless `limit` says otherwise, at most {}.",
+            ctx.settings.default_limit, ctx.settings.max_limit
+        )
+    };
     format!(
         "Reads models with an OpenDD QueryRequest and returns {{\"<alias>\": {{\"rows\" | \
          \"aggregates\" | \"groups\": ...}}}}. Each query names its model by subgraph and \
          name, with the fields, filter operators and relationships describe_model gives; \
-         relationships nest to any depth. Rows per model or array relationship: {} unless \
-         `limit` says otherwise, at most {}. Commands go through call_command. Example: \
+         relationships nest to any depth. {limits} Commands go through call_command. Example: \
          {{\"version\":\"v1\",\"queries\":{{\"albums\":{{\"model\":{{\"subgraph\":\"app\",\
          \"modelName\":\"Albums\",\"filter\":{{\"comparison\":{{\"operand\":{{\"field\":\
          {{\"fieldName\":\"ArtistId\"}}}},\"operator\":\"_eq\",\"argument\":{{\"literal\":1}}}}}},\
@@ -262,7 +270,6 @@ fn query_description(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
          \"Title\"}}}},\"Artist\":{{\"relationship\":{{\"relationshipName\":\"Artist\",\
          \"selection\":{{\"Name\":{{\"field\":{{\"fieldName\":\"Name\"}}}}}}}}}}}}}}}}}}}}. \
          A query may also be {{\"modelAggregate\": ...}} or {{\"modelGroups\": ...}}.",
-        ctx.settings.default_limit, ctx.settings.max_limit,
     )
 }
 
@@ -310,13 +317,9 @@ fn query_tables(view: &RoleView<'_>, check_exposure: bool) -> QueryTables {
 /// `list_models`' text: the models, one line each, then the functions with
 /// their arguments and results.
 fn list_models(ctx: &mut Ctx<'_>, view: &RoleView<'_>) -> String {
-    let mut summary = |text: &str| {
+    let mut summary = |text: &str, base: Option<&str>| {
         let line = ctx.describe(LIST_MODELS, "summary", first_line(text));
-        if view.has_context {
-            crate::cards::escape(&line)
-        } else {
-            line.into_owned()
-        }
+        crate::cards::markdown_summary(&line, base).into_owned()
     };
     let mut out = String::with_capacity(64 * view.models.len() + 512);
     out.push_str(
@@ -347,10 +350,14 @@ fn list_models(ctx: &mut Ctx<'_>, view: &RoleView<'_>) -> String {
             let _ = write!(out, " (subgraph `{}`)", name.subgraph);
         }
         if let Some(description) = crate::visibility::description(
-            model.description,
+            model.model.description.as_deref(),
             model.context.as_ref().map(|c| c.summary.as_str()),
         ) {
-            let _ = write!(out, ": {}", summary(&description));
+            let _ = write!(
+                out,
+                ": {}",
+                summary(&description, model.model.description.as_deref())
+            );
         }
         out.push('\n');
     }
@@ -391,15 +398,19 @@ fn list_models(ctx: &mut Ctx<'_>, view: &RoleView<'_>) -> String {
                         .as_ref()
                         .and_then(|c| c.fields.get(field.name))
                     {
-                        let _ = write!(out, " ({})", summary(note));
+                        let _ = write!(out, " ({})", summary(note, None));
                     }
                 }
             }
             if let Some(description) = crate::visibility::description(
-                function.description,
+                command.description.as_deref(),
                 function.context.as_ref().map(|c| c.summary.as_str()),
             ) {
-                let _ = write!(out, ": {}", summary(&description));
+                let _ = write!(
+                    out,
+                    ": {}",
+                    summary(&description, command.description.as_deref())
+                );
             }
             out.push('\n');
         }

@@ -143,6 +143,20 @@ fn qualified_targets_are_unique_and_must_exist() {
     for (object, needle) in [
         (objects[0].clone(), "duplicate"),
         (
+            context(json!({"target":{"model":"Articles"},"summary":"  "})),
+            "definition.summary",
+        ),
+        (
+            context(json!({"target":{"model":"Articles"},"fields":{"title":{"meaning":""}}})),
+            "definition.fields.title.meaning",
+        ),
+        (
+            context(
+                json!({"target":{"model":"Articles"},"outsideDocs":[{"title":"Guide","url":"https://example.org","scope":[{"model":"Articles"},{"bad":"value"}]}]}),
+            ),
+            "outsideDocs[0].scope[1]",
+        ),
+        (
             context(json!({"target":{"model":"Articles","type":"Article"}})),
             "definition",
         ),

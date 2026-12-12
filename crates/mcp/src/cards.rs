@@ -271,6 +271,9 @@ fn build_card(
     let mut lines = String::new();
     let mut glossary = Vec::new();
     if let Some(filtered) = &model.context {
+        if !filtered.summary.is_empty() {
+            let _ = writeln!(lines, "- {}", escape(&filtered.summary));
+        }
         for line in &filtered.lines {
             let _ = writeln!(lines, "- {}", escape(line));
         }
@@ -310,7 +313,7 @@ fn build_card(
     });
     let name = model.model.model.name.name.as_str();
     let one_line = crate::visibility::description(
-        model.description,
+        model.model.description.as_deref(),
         model.context.as_ref().map(|c| c.summary.as_str()),
     )
     .map(|text| {
@@ -377,24 +380,12 @@ pub(crate) fn model_card(
         if matches!(text, Cow::Owned(_)) {
             cut_warning(what);
         }
-        if view.has_context {
-            escape(&text)
-        } else {
-            text.into_owned()
-        }
-    };
-    let write_cell = |out: &mut String, text: &str| {
-        // Mixed metadata already passed through Markdown escaping above.
-        if view.has_context {
-            out.push_str(text);
-        } else {
-            cell(out, text);
-        }
+        text.into_owned()
     };
     let name = &model.model.model.name;
     let mut out = String::with_capacity(1024 + 160 * model.fields.len());
     let _ = writeln!(out, "# {}\n", name.name);
-    if let Some(text) = model.description {
+    if let Some(text) = model.model.description.as_deref() {
         let text = describe("description", text);
         let _ = writeln!(out, "{}\n", text.trim());
     }
@@ -431,8 +422,8 @@ pub(crate) fn model_card(
             } else {
                 " | - | "
             });
-            if let Some(text) = field.description {
-                write_cell(
+            if let Some(text) = field.definition.description.as_deref() {
+                cell(
                     &mut out,
                     &describe(&format!("description of field {}", field.name), text),
                 );
@@ -475,7 +466,7 @@ pub(crate) fn model_card(
                 if relationship.comparable { "yes" } else { "-" }
             );
             if let Some(text) = relationship.description {
-                write_cell(
+                cell(
                     &mut out,
                     &describe(
                         &format!("description of relationship {}", relationship.name),
@@ -531,7 +522,7 @@ pub(crate) fn model_card(
                 },
             );
             if let Some(text) = argument.description {
-                write_cell(
+                cell(
                     &mut out,
                     &describe(&format!("description of argument {}", argument.name), text),
                 );
@@ -574,11 +565,11 @@ fn summary(view: &RoleView<'_>, model: &ModelView<'_>, one_line: Option<&str>) -
     let mut out = String::with_capacity(128 + 24 * model.fields.len());
     let _ = writeln!(out, "\n## {}\n", model.model.model.name.name);
     if let Some(text) = one_line {
-        if view.has_context {
-            let _ = writeln!(out, "{}\n", escape(text));
-        } else {
-            let _ = writeln!(out, "{text}\n");
-        }
+        let _ = writeln!(
+            out,
+            "{}\n",
+            markdown_summary(text, model.model.description.as_deref())
+        );
     }
     out.push_str("- Fields:");
     for (i, field) in model.fields.iter().enumerate() {
@@ -615,14 +606,46 @@ fn summary(view: &RoleView<'_>, model: &ModelView<'_>, one_line: Option<&str>) -
     out
 }
 
+/// Only the appended context is inline Markdown. OpenDD descriptions
+/// already support Markdown and must keep their original formatting.
+pub(crate) fn markdown_summary<'a>(line: &'a str, base: Option<&str>) -> Cow<'a, str> {
+    let prefix = base.map_or(0, |s| s.trim_start().len());
+    if prefix >= line.len() {
+        return Cow::Borrowed(line);
+    }
+    let (base, note) = line.split_at(prefix);
+    Cow::Owned(if base.is_empty() {
+        escape(note)
+    } else {
+        format!("{base} {}", escape(note))
+    })
+}
+
 /// Treat metadata as inline text, including in Markdown tables.
 pub(crate) fn escape(text: &str) -> String {
     let mut out = String::new();
-    for ch in text.trim().chars() {
-        if r"\`*_[]<>#|~".contains(ch) {
-            out.push('\\');
+    for part in text.trim().split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        // A Markdown autolink keeps URL punctuation literal. Never let
+        // metadata close the angle brackets or insert another tag.
+        if word.starts_with("http")
+            && !word.contains(['<', '>'])
+            && let Ok(uri) = word.parse::<http::Uri>()
+            && matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri.host().is_some()
+        {
+            let _ = write!(out, "<{word}>");
+            if word.len() != part.len() {
+                out.push(' ');
+            }
+            continue;
         }
-        out.push(if ch.is_control() { ' ' } else { ch });
+        for ch in part.chars() {
+            if r"\`*_[]<>#|~".contains(ch) {
+                out.push('\\');
+            }
+            out.push(if ch.is_control() { ' ' } else { ch });
+        }
     }
     out
 }

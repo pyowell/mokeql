@@ -578,7 +578,7 @@ pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> ModelKey 
         let _ = write!(key, "\u{5}{index}");
     }
     let fields = |key: &mut String, model: &ModelView<'_>| {
-        if view.has_context {
+        if model.context.as_ref().is_some_and(|c| c.guarded) {
             let _ = write!(
                 key,
                 "\u{7}{},{}",
@@ -606,18 +606,6 @@ pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> ModelKey 
     for argument in &model.arguments {
         key.push('\u{4}');
         key.push_str(argument.name.as_str());
-    }
-    // OpenDD descriptions can be withheld when they refer to hidden names.
-    // The text itself is fixed for this metadata version.
-    if view.redacted {
-        key.push('\u{6}');
-        for present in std::iter::once(model.description.is_some())
-            .chain(model.fields.iter().map(|f| f.description.is_some()))
-            .chain(model.relationships.iter().map(|r| r.description.is_some()))
-            .chain(model.arguments.iter().map(|a| a.description.is_some()))
-        {
-            key.push(if present { '1' } else { '0' });
-        }
     }
     (key, model.context.clone())
 }
@@ -656,7 +644,7 @@ pub(crate) fn compile(ctx: &mut Ctx<'_>, view: &RoleView<'_>, cache: &mut ModelC
                 ctx,
                 &name,
                 &tool,
-                function.description,
+                command.description.as_deref(),
                 function.context.as_deref(),
             );
             out.push(&name, tool, &json);
@@ -708,7 +696,7 @@ fn build_model(
     let mut tools = vec![(
         format!("query_{snake}"),
         CompiledTool::Query(tool.clone()),
-        model.description,
+        model.model.description.as_deref(),
     )];
     for (index, key) in tool.keys.iter().enumerate() {
         let key_name = key

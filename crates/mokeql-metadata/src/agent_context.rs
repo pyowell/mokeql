@@ -77,7 +77,7 @@ struct Document {
     #[serde(default)]
     global: bool,
     #[serde(default, deserialize_with = "super::present")]
-    scope: Option<Vec<DocumentTarget>>,
+    scope: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +101,7 @@ impl Definition {
         metadata: &Metadata,
         resolved: &mut Resolved,
         graph: &SubgraphName,
+        location: &str,
         ambiguous: &BTreeSet<&Qualified<ModelName>>,
     ) -> Result<()> {
         for model in ambiguous {
@@ -217,7 +218,14 @@ impl Definition {
                 "definition.arguments.{argument}: missing argument"
             );
         }
+        guidance.location = format!("{location}.definition");
         guidance.arguments = self.arguments;
+        ensure!(
+            self.summary
+                .as_ref()
+                .is_none_or(|text| !text.trim().is_empty()),
+            "definition.summary: empty"
+        );
         guidance.summary = self.summary;
         guidance.when_to_use = self.when_to_use;
         guidance.when_not_to_use = self.when_not_to_use;
@@ -228,6 +236,10 @@ impl Definition {
             ensure!(
                 object.is_some_and(|ty| ty.object_type.fields.contains_key(&name)),
                 "definition.fields.{name}: missing field"
+            );
+            ensure!(
+                !column.meaning.trim().is_empty(),
+                "definition.fields.{name}.meaning: empty"
             );
             let mut text = column.meaning;
             if let Some(unit) = column.unit {
@@ -251,6 +263,8 @@ impl Definition {
                 .ok_or_else(|| anyhow::anyhow!("{at}.url: expected an HTTP(S) URL with a host"))?;
             for (j, link) in doc.scope.unwrap_or_default().into_iter().enumerate() {
                 let path = format!("{at}.scope[{j}]");
+                let link =
+                    serde_json::from_value(link).map_err(|err| anyhow::anyhow!("{path}: {err}"))?;
                 match link {
                     DocumentTarget::Link(link) => scope.models.push(
                         link.resolve(metadata, graph)

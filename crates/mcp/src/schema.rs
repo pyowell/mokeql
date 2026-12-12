@@ -346,14 +346,18 @@ fn fields_property(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, field
     if let Some(mut property) = fields_array(&mut schema.properties, fields) {
         let help = "Fields to return; default all.";
         if let Some(context) = schema.context.filter(|c| !c.fields.is_empty()) {
-            let mut text = help.to_owned();
-            for (field, note) in &context.fields {
-                use std::fmt::Write as _;
-                let _ = write!(text, " {field}: {note}");
-                if text.len() >= ctx.settings.max_description_chars.saturating_mul(4) {
-                    break;
-                }
-            }
+            // Keep one extra character so describe can report a real cut.
+            let notes = context.fields.iter().flat_map(|(field, note)| {
+                " ".chars()
+                    .chain(field.as_str().chars())
+                    .chain(": ".chars())
+                    .chain(note.chars())
+            });
+            let text: String = help
+                .chars()
+                .chain(notes)
+                .take(ctx.settings.max_description_chars.saturating_add(1))
+                .collect();
             property.str("description", &ctx.describe(tool, "fields", &text));
         } else {
             property.str("description", help);

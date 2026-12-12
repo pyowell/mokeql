@@ -44,12 +44,13 @@ impl Extensions {
                 resolved.roles.insert(role, settings);
             }
         }
+        if self.contexts.is_empty() && self.glossaries.is_empty() {
+            return Ok(resolved);
+        }
         // Keep the common, globally unique case to one pass over model names.
         let mut ambiguous = BTreeSet::new();
         let mut names = BTreeSet::new();
-        if !(self.contexts.is_empty() && self.glossaries.is_empty())
-            && metadata.models.keys().any(|key| !names.insert(&key.name))
-        {
+        if metadata.models.keys().any(|key| !names.insert(&key.name)) {
             for role in &metadata.roles {
                 let settings = resolved.roles.get(role).unwrap_or(&resolved.defaults);
                 ambiguous.extend(settings.ambiguous_models(metadata, role));
@@ -57,7 +58,13 @@ impl Extensions {
         }
         for item in self.contexts {
             item.definition
-                .resolve(metadata, &mut resolved, &item.subgraph, &ambiguous)
+                .resolve(
+                    metadata,
+                    &mut resolved,
+                    &item.subgraph,
+                    &item.at,
+                    &ambiguous,
+                )
                 .map_err(|err| anyhow::anyhow!("{}: {err}", item.at))?;
         }
         for item in self.glossaries {
@@ -478,6 +485,22 @@ mod tests {
             let error = parse(&input.to_string()).unwrap_err().to_string();
             assert!(error.contains("McpConfg"), "{version}: {error}");
         }
+    }
+
+    // OpenDD diagnoses its own object array, with extension objects removed.
+    // Putting the extension last preserves the original OpenDD indexes.
+    #[test]
+    fn opendd_error_indexes_are_relative_to_the_split_array() {
+        let context = serde_json::json!({"kind":"AgentContext","version":"v1","definition":{"target":{"model":"Notes"}}});
+        let bad = serde_json::json!({"kind":"UnknownObject","version":"v1","definition":{}});
+        let error = |objects: Value| {
+            let input = serde_json::json!({"version":"v2","subgraphs":[{"name":"default","objects":objects}]});
+            parse(&input.to_string()).unwrap_err().to_string()
+        };
+        let alone = error(serde_json::json!([bad]));
+        assert!(alone.contains("objects[0]"), "{alone}");
+        assert_eq!(error(serde_json::json!([context, bad])), alone);
+        assert_eq!(error(serde_json::json!([bad, context])), alone);
     }
 
     #[test]

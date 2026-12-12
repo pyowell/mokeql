@@ -32,8 +32,6 @@ use open_dds::types::{CustomTypeName, FieldName, OperatorName};
 pub(crate) struct RoleView<'m> {
     pub models: Vec<ModelView<'m>>,
     pub functions: Vec<FunctionView<'m>>,
-    pub has_context: bool,
-    pub redacted: bool,
     pub warnings: Vec<crate::Warning>,
     pub glossaries: BTreeMap<String, Vec<Arc<Entry>>>,
     pub override_index: Option<usize>,
@@ -44,7 +42,6 @@ pub(crate) struct ModelView<'m> {
     pub model: &'m ModelWithPermissions,
     pub limits: Arc<Limits>,
     pub context: Option<Arc<Filtered>>,
-    pub description: Option<&'m str>,
     /// The connector link and type mappings the model reads through.
     pub source: &'m ModelSource,
     /// The model's object type.
@@ -64,7 +61,6 @@ pub(crate) struct ModelView<'m> {
 pub(crate) struct VisibleField<'m> {
     pub name: &'m FieldName,
     pub definition: &'m FieldDefinition,
-    pub description: Option<&'m str>,
     /// Its operators in `where`, when the model's boolean expression type makes it comparable.
     pub comparison: Option<&'m ComparisonExpressionInfo>,
     /// Whether the model's connector has an equality operator for it, so an
@@ -99,7 +95,6 @@ pub(crate) struct VisibleRelationship<'m> {
 /// A function the role may execute.
 pub(crate) struct FunctionView<'m> {
     pub command: &'m CommandWithPermissions,
-    pub description: Option<&'m str>,
     pub context: Option<Arc<Filtered>>,
     /// The arguments the role gives: those its permissions preset are left out.
     pub arguments: Vec<ArgumentView<'m>>,
@@ -223,13 +218,11 @@ pub(crate) fn role_view<'m>(
         models,
         functions,
         override_index,
-        has_context: false,
-        redacted: false,
         warnings: Vec::new(),
         glossaries: BTreeMap::new(),
     };
-    if !settings.context.is_empty() || view.has_descriptions() {
-        view.apply_context(metadata, settings, &index);
+    if !settings.context.is_empty() {
+        view.apply_context(metadata, role, settings, &index);
     }
     view
 }
@@ -273,7 +266,6 @@ fn model_view<'m>(
             VisibleField {
                 name,
                 definition,
-                description: definition.description.as_deref(),
                 comparison,
                 equality: connector_eq.is_some(),
                 eq_operator,
@@ -335,7 +327,6 @@ fn model_view<'m>(
     ModelView {
         limits,
         context: None,
-        description: model.description.as_deref(),
         model,
         source,
         object_type,
@@ -380,7 +371,6 @@ fn function_view<'m>(
                 .map(|(name, definition)| VisibleField {
                     name,
                     definition,
-                    description: definition.description.as_deref(),
                     comparison: None,
                     equality: false,
                     eq_operator: None,
@@ -409,7 +399,6 @@ fn function_view<'m>(
         .collect();
     Some(FunctionView {
         context: None,
-        description: command.command.description.as_deref(),
         command,
         arguments,
         output_fields,
@@ -523,62 +512,20 @@ pub(crate) fn description<'a>(
 }
 
 impl RoleView<'_> {
-    fn has_descriptions(&self) -> bool {
-        self.models.iter().any(|m| {
-            m.description.is_some()
-                || m.fields.iter().any(|f| f.description.is_some())
-                || m.relationships.iter().any(|r| r.description.is_some())
-                || m.arguments.iter().any(|a| a.description.is_some())
-        }) || self
-            .functions
-            .iter()
-            .any(|f| f.description.is_some() || f.arguments.iter().any(|a| a.description.is_some()))
-    }
-
     fn apply_context(
         &mut self,
         metadata: &Metadata,
+        role: &Role,
         settings: &McpSettings,
         index: &HashMap<&Qualified<ModelName>, usize>,
     ) {
         let data = &settings.context;
-        let (mut hidden, unattached) = hidden_names(metadata, self);
-        let safe = |text: &str, hidden: &HashSet<String>| {
-            !text
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .any(|word| hidden.contains(&word.to_ascii_lowercase()))
+        let mut screen = Screen {
+            hidden: hidden_names(metadata, self),
+            word: String::new(),
+            role,
+            warnings: Vec::new(),
         };
-        // Base descriptions can reference hidden entities even when no
-        // context survives. The presence of hidden metadata must not change bytes.
-        let mut redact = |description: &mut Option<&str>| {
-            if description.is_some_and(|s| !safe(s, &hidden)) {
-                *description = None;
-                self.redacted = true;
-            }
-        };
-        for function in &mut self.functions {
-            redact(&mut function.description);
-            for arg in &mut function.arguments {
-                redact(&mut arg.description);
-            }
-        }
-        for model in &mut self.models {
-            redact(&mut model.description);
-            for field in &mut model.fields {
-                redact(&mut field.description);
-            }
-            for relationship in &mut model.relationships {
-                redact(&mut relationship.description);
-            }
-            for argument in &mut model.arguments {
-                redact(&mut argument.description);
-            }
-        }
-        if data.is_empty() {
-            return;
-        }
-        hidden.extend(unattached);
-        let safe = |text: &str| safe(text, &hidden);
         let visible = |links: &[Link]| {
             links.iter().all(|(target, field)| {
                 index.get(target).is_some_and(|i| {
@@ -599,12 +546,20 @@ impl RoleView<'_> {
             }
             value.into_owned()
         };
-        for (name, terms) in &data.glossaries {
-            if !safe(name) {
+        for (n, (name, terms)) in data.glossaries.iter().enumerate() {
+            if !screen.allows(name, || format!("glossary {n} name")) {
                 continue;
             }
-            for term in terms {
-                if !visible(&term.links) || !safe(&term.term) || !safe(&term.definition) {
+            for (i, term) in terms.iter().enumerate() {
+                if !visible(&term.links) {
+                    continue;
+                }
+                let title =
+                    screen.allows(&term.term, || format!("glossary {name} terms[{i}].term"));
+                let definition = screen.allows(&term.definition, || {
+                    format!("glossary {name} terms[{i}].definition")
+                });
+                if !title || !definition {
                     continue;
                 }
                 let entry = Arc::new(Entry {
@@ -655,23 +610,29 @@ impl RoleView<'_> {
             )
             .cloned()
             .collect::<HashSet<_>>();
-        let guidance = |g: &Guidance| {
+        let guidance = |screen: &mut Screen<'_>, g: &Guidance, include_summary: bool| {
             let mut lines = Vec::new();
-            for (label, text) in [
-                ("", g.summary.as_ref()),
-                ("Use when: ", g.when_to_use.as_ref()),
-                ("Avoid when: ", g.when_not_to_use.as_ref()),
+            for (key, label, text) in [
+                (
+                    "summary",
+                    "",
+                    g.summary.as_ref().filter(|_| include_summary),
+                ),
+                ("whenToUse", "Use when: ", g.when_to_use.as_ref()),
+                ("whenNotToUse", "Avoid when: ", g.when_not_to_use.as_ref()),
             ] {
-                if let Some(s) = text.filter(|s| safe(s)) {
+                if let Some(s) =
+                    text.filter(|s| screen.allows(s, || format!("{}.{key}", g.location)))
+                {
                     lines.push(format!("{label}{}", clipped(s)));
                 }
             }
-            for rule in &g.business_rules {
-                if safe(rule) {
+            for (i, rule) in g.business_rules.iter().enumerate() {
+                if screen.allows(rule, || format!("{}.businessRules[{i}]", g.location)) {
                     lines.push(format!("Rule: {}", clipped(rule)));
                 }
             }
-            for doc in &g.documents {
+            for (i, doc) in g.documents.iter().enumerate() {
                 if visible(&doc.scope.models)
                     && doc.scope.commands.iter().all(|key| functions.contains(key))
                     && doc.scope.types.iter().all(|key| types.contains(key))
@@ -681,10 +642,17 @@ impl RoleView<'_> {
                                 && m.relationships.iter().any(|r| r.name == name)
                         })
                     })
-                    && safe(&doc.title)
-                    && safe(&doc.url)
-                    && doc.description.as_deref().is_none_or(safe)
                 {
+                    let location = |key| format!("{}.outsideDocs[{i}].{key}", g.location);
+                    let title = screen.allows(&doc.title, || location("title"));
+                    let url = screen.allows(&doc.url, || location("url"));
+                    let description = doc
+                        .description
+                        .as_deref()
+                        .is_none_or(|s| screen.allows(s, || location("description")));
+                    if !title || !url || !description {
+                        continue;
+                    }
                     let detail = doc
                         .description
                         .as_deref()
@@ -694,18 +662,33 @@ impl RoleView<'_> {
             }
             lines
         };
-        let annotate = |filtered: &mut Filtered,
+        let annotate = |screen: &mut Screen<'_>,
+                        filtered: &mut Filtered,
                         g: &Guidance,
                         args: &[ArgumentView<'_>],
                         fields: &[VisibleField<'_>]| {
-            filtered.lines.extend(guidance(g));
+            if let Some(s) = g
+                .summary
+                .as_deref()
+                .filter(|s| screen.allows(s, || format!("{}.summary", g.location)))
+            {
+                if !filtered.summary.is_empty() {
+                    filtered.summary.push(' ');
+                }
+                filtered.summary.push_str(&clipped(s));
+            }
+            filtered.lines.extend(guidance(screen, g, false));
             for arg in args {
-                if let Some(text) = g.arguments.get(arg.name).filter(|s| safe(s)) {
+                if let Some(text) = g.arguments.get(arg.name).filter(|s| {
+                    screen.allows(s, || format!("{}.arguments.{}", g.location, arg.name))
+                }) {
                     filtered.arguments.insert(arg.name.clone(), clipped(text));
                 }
             }
             for field in fields {
-                if let Some(text) = g.fields.get(field.name).filter(|s| safe(s)) {
+                if let Some(text) = g.fields.get(field.name).filter(|s| {
+                    screen.allows(s, || format!("{}.fields.{}", g.location, field.name))
+                }) {
                     filtered
                         .fields
                         .entry(field.name.clone())
@@ -724,20 +707,20 @@ impl RoleView<'_> {
                 .into_iter()
                 .flatten()
             {
-                annotate(&mut filtered, g, &model.arguments, &model.fields);
-                if let Some(s) = g.summary.as_deref().filter(|s| safe(s)) {
-                    if !filtered.summary.is_empty() {
-                        filtered.summary.push(' ');
-                    }
-                    filtered.summary.push_str(&clipped(s));
-                }
+                annotate(
+                    &mut screen,
+                    &mut filtered,
+                    g,
+                    &model.arguments,
+                    &model.fields,
+                );
             }
             for relationship in &model.relationships {
                 if let Some(g) = data
                     .relationships
                     .get(&(ty.clone(), relationship.name.clone()))
                 {
-                    let text = guidance(g).join(" ");
+                    let text = guidance(&mut screen, g, true).join(" ");
                     if !text.is_empty() {
                         filtered
                             .relationships
@@ -764,13 +747,19 @@ impl RoleView<'_> {
             .flatten()
             {
                 annotate(
+                    &mut screen,
                     &mut filtered,
                     g,
                     &function.arguments,
                     function.output_fields.as_deref().unwrap_or_default(),
                 );
             }
-            filtered.summary = filtered.lines.join(" ");
+            for line in filtered.lines.drain(..) {
+                if !filtered.summary.is_empty() {
+                    filtered.summary.push(' ');
+                }
+                filtered.summary.push_str(&line);
+            }
             if cut.replace(false) {
                 self.warnings.push(crate::Warning::DescriptionCut {
                     tool: command.name.name.to_string(),
@@ -806,15 +795,46 @@ impl RoleView<'_> {
                 model.context = Some(Arc::new(context));
             }
         }
-        self.has_context = !self.glossaries.is_empty()
-            || self.models.iter().any(|m| m.context.is_some())
-            || self.functions.iter().any(|f| f.context.is_some());
+        self.warnings.extend(screen.warnings);
+    }
+}
+
+/// Screen only new, otherwise visible prose. Reuse a scratch buffer for
+/// ASCII folding and never copy the withheld text into diagnostics.
+struct Screen<'a> {
+    hidden: HashSet<String>,
+    word: String,
+    role: &'a Role,
+    warnings: Vec<crate::Warning>,
+}
+
+impl Screen<'_> {
+    fn allows(&mut self, text: &str, location: impl FnOnce() -> String) -> bool {
+        if self.hidden.is_empty() {
+            return true;
+        }
+        for token in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if token.is_empty() {
+                continue;
+            }
+            self.word.clear();
+            self.word.push_str(token);
+            self.word.make_ascii_lowercase();
+            if self.hidden.contains(&self.word) {
+                self.warnings.push(crate::Warning::ContextWithheld {
+                    role: self.role.clone(),
+                    location: location(),
+                });
+                return false;
+            }
+        }
+        true
     }
 }
 
 /// Decide visibility by qualified identity first. A visible name on one
 /// object must never remove a hidden name on another from the prose filter.
-fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> (HashSet<String>, HashSet<String>) {
+fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> HashSet<String> {
     let models = view
         .models
         .iter()
@@ -850,27 +870,29 @@ fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> (HashSet<String>, H
     {
         hidden.insert(command.name.as_str().to_ascii_lowercase());
     }
-    // An object declared only in a shared connector schema, with neither
-    // permissions nor a model or command, isn't an MCP entity. Don't strip
-    // ordinary words like "address" from existing OpenDD descriptions on
-    // its account. New guidance also screens these unattached names.
+    // Nested types and procedure-only results never supply MCP columns.
+    // Only screen types bound to models or read-only functions.
     let bound = metadata
         .models
         .values()
+        .filter(|m| m.model.source.is_some())
         .map(|m| &m.model.data_type)
         .chain(
             metadata
                 .commands
                 .values()
+                .filter(|c| {
+                    c.command
+                        .source
+                        .as_deref()
+                        .is_some_and(|src| matches!(src.source, DataConnectorCommand::Function(_)))
+                })
                 .filter_map(|c| object_type_name(&c.command.output_type)),
         )
         .collect::<HashSet<_>>();
-    let mut unattached = HashSet::new();
-    for (ty, object) in &metadata.object_types {
-        let hidden = if bound.contains(ty) || !object.type_output_permissions.by_role.is_empty() {
-            &mut hidden
-        } else {
-            &mut unattached
+    for ty in bound {
+        let Some(object) = metadata.object_types.get(ty) else {
+            continue;
         };
         let visible = fields.get(ty);
         if visible.is_none() {
@@ -887,5 +909,19 @@ fn hidden_names(metadata: &Metadata, view: &RoleView<'_>) -> (HashSet<String>, H
             }
         }
     }
-    (hidden, unattached)
+    for model in &view.models {
+        for name in model.model.model.arguments.keys() {
+            if !model.arguments.iter().any(|a| a.name == name) {
+                hidden.insert(name.as_str().to_ascii_lowercase());
+            }
+        }
+    }
+    for function in &view.functions {
+        for name in function.command.command.arguments.keys() {
+            if !function.arguments.iter().any(|a| a.name == name) {
+                hidden.insert(name.as_str().to_ascii_lowercase());
+            }
+        }
+    }
+    hidden
 }
