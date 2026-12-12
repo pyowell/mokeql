@@ -63,6 +63,10 @@ pub struct AlternativeMode {
 /// Definition of the authentication configuration v4, used by the API server.
 pub struct AuthConfigV4 {
     pub mode: AuthModeConfigV3,
+    /// Protect HTTP MCP with bearer tokens issued for its public resource.
+    #[opendd(rename = "mcpOAuth")]
+    #[serde(rename = "mcpOAuth", skip_serializing_if = "Option::is_none")]
+    pub mcp_oauth: Option<McpOAuth>,
     #[schemars(title = "Alternative Modes")]
     #[schemars(description = "Optional alternative authentication modes")]
     pub alternative_modes: Option<Vec<AlternativeMode>>,
@@ -75,6 +79,36 @@ pub struct AuthConfigV4 {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_variable_to_trace_attribute_map:
         Option<Vec<SessionVariableToTraceAttributeMapping>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, opendds_derive::OpenDd)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpOAuth {
+    /// Exact public HTTPS endpoint, including any proxy prefix and /mcp.
+    pub resource: String,
+    /// If present, only these roles can use MCP. Each requires its scope in addition to mokeql:read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_scopes: Option<Vec<RoleScope>>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, opendds_derive::OpenDd)]
+#[serde(deny_unknown_fields)]
+pub struct RoleScope {
+    pub role: Role,
+    pub scope: String,
+}
+
+impl ResolvedAuthConfig {
+    pub fn mcp_oauth(&self) -> Option<(&McpOAuth, &jwt::JWTConfig)> {
+        match &self.auth_config {
+            AuthConfig::V4(AuthConfigV4 {
+                mode: AuthModeConfigV3::Jwt(jwt),
+                mcp_oauth: Some(policy),
+                ..
+            }) => Some((policy, jwt)),
+            _ => None,
+        }
+    }
 }
 
 /// Mapping of a session variable to a trace attribute.
@@ -287,6 +321,8 @@ impl Warning {
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum Error {
+    #[error("Invalid MCP OAuth configuration: {0}")]
+    InvalidMcpOAuth(&'static str),
     #[error("Invalid URL for auth webhook: {0}")]
     InvalidAuthWebhookUrl(String),
     #[error("{0}")]
@@ -353,9 +389,16 @@ pub fn parse_auth_config(raw_auth_config: &str) -> Result<AuthConfig, anyhow::Er
 /// Resolve `AuthConfig` which is not part of metadata. Hence we resolve/build
 /// it separately. This also emits warnings.
 pub fn resolve_auth_config(
-    auth_config: AuthConfig,
+    mut auth_config: AuthConfig,
     flags: &open_dds::flags::OpenDdFlags,
 ) -> Result<(ResolvedAuthConfig, Vec<Warning>), Error> {
+    let resource = std::env::var_os("MOKEQL_MCP_OAUTH_RESOURCE")
+        .map(|s| {
+            s.into_string()
+                .map_err(|_| Error::InvalidMcpOAuth("invalid resource encoding"))
+        })
+        .transpose()?;
+    resolve_mcp_oauth(&mut auth_config, resource)?;
     let warnings = validate_auth_config(&auth_config)?;
     let warnings = auth_config_warnings_as_error_by_compatibility(flags, warnings)?;
     let auth_config_flags = resolve_auth_config_flags(flags);
@@ -367,6 +410,99 @@ pub fn resolve_auth_config(
         },
         warnings,
     ))
+}
+
+fn resolve_mcp_oauth(auth: &mut AuthConfig, resource: Option<String>) -> Result<(), Error> {
+    use Error::InvalidMcpOAuth as invalid;
+    let AuthConfig::V4(config) = auth else {
+        return if resource.is_some() {
+            Err(invalid("requires auth v4"))
+        } else {
+            Ok(())
+        };
+    };
+    if let Some(resource) = resource {
+        match &config.mcp_oauth {
+            Some(policy) if policy.resource != resource => {
+                return Err(invalid("conflicting resource identifiers"));
+            }
+            None => {
+                config.mcp_oauth = Some(McpOAuth {
+                    resource,
+                    role_scopes: None,
+                })
+            }
+            Some(_) => (),
+        }
+    }
+    let Some(policy) = &config.mcp_oauth else {
+        return Ok(());
+    };
+    if let Some(mappings) = &policy.role_scopes {
+        let mut roles = std::collections::HashSet::new();
+        if mappings.is_empty()
+            || mappings.iter().any(|mapping| {
+                mapping.role.0.is_empty()
+                    || !roles.insert(&mapping.role)
+                    || mapping.scope.is_empty()
+                    || mapping.scope == "offline_access"
+                    || !mapping
+                        .scope
+                        .bytes()
+                        .all(|b| matches!(b, b'!' | b'#'..=b'[' | b']'..=b'~'))
+            })
+        {
+            return Err(invalid(
+                "expected unique roles and one valid access scope per role",
+            ));
+        }
+    }
+    let resource = https_identifier(&policy.resource)
+        .ok_or(invalid("expected a canonical public HTTPS resource"))?;
+    // axum 0.7 interprets ':' and '*' in route patterns. Mount only literal paths.
+    if !resource.path().ends_with("/mcp") || resource.path().contains([':', '*']) {
+        return Err(invalid("expected a literal path ending in /mcp"));
+    }
+    let AuthModeConfigV3::Jwt(jwt) = &config.mode else {
+        return Err(invalid("requires primary JWT authentication"));
+    };
+    if jwt.issuer.as_deref().and_then(https_identifier).is_none() {
+        return Err(invalid("requires an HTTPS issuer"));
+    }
+    if !matches!(
+        jwt.token_location,
+        jwt::JWTTokenLocation::BearerAuthorization
+    ) {
+        return Err(invalid("requires BearerAuthorization"));
+    }
+    let jwt::JWTKey::JwkFromUrl(url) = &jwt.key else {
+        return Err(invalid("requires jwkFromUrl"));
+    };
+    // A loopback key server can run on the same host without a TLS proxy.
+    let local = url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    if (!local && url.scheme() != "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid("requires an HTTPS or loopback JWKS URL"));
+    }
+    Ok(())
+}
+
+fn https_identifier(value: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(value).ok()?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !(url.as_str() == value
+            || (url.path() == "/" && url.as_str().strip_suffix('/') == Some(value)))
+    {
+        return None;
+    }
+    Some(url)
 }
 
 /// Builds each JWT mode's decoding key and caches once, at config load, so

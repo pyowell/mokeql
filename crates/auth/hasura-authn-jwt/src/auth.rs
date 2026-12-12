@@ -73,57 +73,58 @@ pub async fn authenticate_request(
                             )
                             .await?;
 
-                        // Look for the `x-hasura-role` in the decoded claims.
-                        let desired_role = hasura_claims
-                            .custom_claims
-                            .get(&SESSION_VARIABLE_ROLE)
-                            .map(|v| {
-                                Ok::<_, Error>(Role::new(v.0.as_str().ok_or_else(|| {
-                                    Error::ClaimMustBeAString {
-                                        claim_name: SESSION_VARIABLE_ROLE.to_string(),
-                                    }
-                                })?))
-                            })
-                            .transpose()?;
-
-                        match desired_role {
-                            Some(role) => {
-                                // `x-hasura-role` is found, check if it's the
-                                // role that can emulate by comparing it to
-                                // `allow_role_emulation_for`, otherwise
-                                // return the specific identity.
-                                if Some(&role) == allow_role_emulation_for {
-                                    Ok(Identity::RoleEmulationEnabled(role))
-                                } else if allow_switching_role {
-                                    if (hasura_claims.allowed_roles).contains(&role) {
-                                        // Returns the specified `x-hasura-role` if it exists in the list of allowed roles.
-                                        Ok(Identity::Specific {
-                                            default_role: role,
-                                            allowed_roles: build_allowed_roles(&hasura_claims)?,
-                                        })
-                                    } else {
-                                        Err(Error::DisallowedRole)
-                                    }
-                                } else {
-                                    // If the allow_switching_role flag is false,
-                                    // keep the old behavior for backward compatibility.
-                                    Ok(Identity::Specific {
-                                        default_role: hasura_claims.default_role.clone(),
-                                        allowed_roles: build_allowed_roles(&hasura_claims)?,
-                                    })
-                                }
-                            }
-                            // `x-hasura-role` is not found, so build the specific identity.
-                            None => Ok(Identity::Specific {
-                                default_role: hasura_claims.default_role.clone(),
-                                allowed_roles: build_allowed_roles(&hasura_claims)?,
-                            }),
-                        }
+                        identity(
+                            &hasura_claims,
+                            allow_role_emulation_for,
+                            allow_switching_role,
+                        )
                     }
                 })
             },
         )
         .await
+}
+
+/// The primary bearer mode, bound to one resource even when ordinary JWT
+/// authentication accepts a token without an audience.
+pub async fn authenticate_resource(
+    client: &reqwest::Client,
+    config: &JWTConfig,
+    token: &str,
+    resource: &str,
+    allow_switching_role: bool,
+) -> Result<(Identity, Option<std::sync::Arc<str>>), Error> {
+    let verified = verify(client, config, token, Policy::ProtectedResource(resource)).await?;
+    Ok((
+        identity(&verified.claims, None, allow_switching_role)?,
+        verified.scope,
+    ))
+}
+
+fn identity(
+    claims: &HasuraClaims,
+    emulate: Option<&Role>,
+    allow_switching_role: bool,
+) -> Result<Identity, Error> {
+    let mut default_role = claims.default_role.clone();
+    if let Some(value) = claims.custom_claims.get(&SESSION_VARIABLE_ROLE) {
+        let role = Role::new(value.0.as_str().ok_or_else(|| Error::ClaimMustBeAString {
+            claim_name: SESSION_VARIABLE_ROLE.to_string(),
+        })?);
+        if Some(&role) == emulate {
+            return Ok(Identity::RoleEmulationEnabled(role));
+        }
+        if allow_switching_role {
+            if !claims.allowed_roles.contains(&role) {
+                return Err(Error::DisallowedRole);
+            }
+            default_role = role;
+        }
+    }
+    Ok(Identity::Specific {
+        default_role,
+        allowed_roles: build_allowed_roles(claims)?,
+    })
 }
 
 #[cfg(test)]

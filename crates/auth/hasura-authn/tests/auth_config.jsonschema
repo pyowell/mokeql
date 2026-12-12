@@ -1328,6 +1328,17 @@
         "mode": {
           "$ref": "#/definitions/AuthModeConfigV3"
         },
+        "mcpOAuth": {
+          "description": "Protect HTTP MCP with bearer tokens issued for its public resource.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/McpOAuth"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "alternativeModes": {
           "type": [
             "array",
@@ -1346,6 +1357,49 @@
           "items": {
             "$ref": "#/definitions/SessionVariableToTraceAttributeMapping"
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "McpOAuth": {
+      "$id": "https://mokeql.com/jsonschemas/metadata/McpOAuth",
+      "title": "McpOAuth",
+      "type": "object",
+      "required": [
+        "resource"
+      ],
+      "properties": {
+        "resource": {
+          "description": "Exact public HTTPS endpoint, including any proxy prefix and /mcp.",
+          "type": "string"
+        },
+        "roleScopes": {
+          "description": "If present, only these roles can use MCP. Each requires its scope in addition to mokeql:read.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/RoleScope"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RoleScope": {
+      "$id": "https://mokeql.com/jsonschemas/metadata/RoleScope",
+      "title": "RoleScope",
+      "type": "object",
+      "required": [
+        "role",
+        "scope"
+      ],
+      "properties": {
+        "role": {
+          "$ref": "#/definitions/Role"
+        },
+        "scope": {
+          "type": "string"
         }
       },
       "additionalProperties": false
