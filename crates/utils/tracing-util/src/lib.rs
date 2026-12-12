@@ -1,4 +1,5 @@
-// MokeQL modified this upstream file: exports SpanGuard and the Server-Timing header; exports the engine's propagator set
+// MokeQL modified this upstream file: exports SpanGuard, Server-Timing, engine propagators and request-local audit reporting independent of trace sampling
+pub mod audit;
 mod http;
 mod request;
 mod server_timing;
