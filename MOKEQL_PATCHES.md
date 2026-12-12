@@ -19,7 +19,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `Dockerfile` | copies the xtask workspace crate into the build; builds and runs the engine binary as mokeql |
 | `README.md` | rewritten as MokeQL's README |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
-| `crates/auth/hasura-authn-core/src/lib.rs` | tests expect the role under x-mokeql-role |
+| `crates/auth/hasura-authn-core/src/lib.rs` | tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing |
 | `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies; depends on moka, sha2, foldhash and tokio for the verified-token and JWKS caches |
 | `crates/auth/hasura-authn-jwt/src/auth.rs` | tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims |
 | `crates/auth/hasura-authn-jwt/src/jwt.rs` | the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3); `nbf` is validated with the `exp` leeway (#159) |
@@ -42,7 +42,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/engine/src/lib.rs` | adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4) |
 | `crates/engine/src/middleware.rs` | keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019) |
 | `crates/engine/src/routes.rs` | serves the node's counters, including NDC flights, at /metrics (#166, #84) and a full node's 503 at /health (#175) |
-| `crates/engine/src/routes/graphql.rs` | serializes the GraphQL response in its own span of the latency budget; parses and normalizes through the tier 1 caches (ADR 0015); takes persisted queries by id (ADR 0019) |
+| `crates/engine/src/routes/graphql.rs` | times serialization, uses tier 1 caches (ADR 0015), takes persisted queries by id (ADR 0019) and reports typed operations and errors for HTTP auditing |
 | `crates/engine/src/state.rs` | builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext |
 | `crates/engine/src/types.rs` | adds the MCP catalog to the engine state, and the tier1 field, the tier 1 caches of this metadata version (ADR 0015) |
 | `crates/engine/tests/common.rs` | compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1); engine tests run with NDC request coalescing on |
@@ -87,7 +87,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/open-dds/src/traits.rs` | JSON Schema $id URLs use the base from mokeql-brand |
 | `crates/utils/opendds-derive/Cargo.toml` | depends on mokeql-brand for the JSON Schema $id base |
 | `crates/utils/opendds-derive/src/container.rs` | JSON Schema $id URLs use the base from mokeql-brand |
-| `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard and the Server-Timing header; exports the engine's propagator set |
+| `crates/utils/tracing-util/src/lib.rs` | exports SpanGuard, Server-Timing, engine propagators and request-local audit reporting independent of trace sampling |
 | `crates/utils/tracing-util/src/setup.rs` | the propagator set is a function of its own, so tests can install the one the engine uses |
 | `crates/utils/tracing-util/src/tracer.rs` | skips attribute formatting on unsampled spans, adds SpanGuard for the response write, and times stage spans for Server-Timing |
 | `custom-connector.Dockerfile` | copies the xtask workspace crate into the build; cooks the engine binary under its name, mokeql |
