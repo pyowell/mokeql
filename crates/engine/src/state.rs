@@ -115,7 +115,9 @@ fn build_state_with_settings(
     let resolved_metadata = Arc::new(resolved_metadata);
 
     let http_context = HttpContext {
-        client: reqwest::Client::new(),
+        client: reqwest::Client::builder()
+            .pool_max_idle_per_host(engine_types::ConnectorLimits::DEFAULT.max_concurrency)
+            .build()?,
         ndc_response_size_limit: Some(ndc_response_size_limit),
         // Request coalescing is on (docs/adr/0018-request-coalescing-at-the-connector-client.md).
         ndc_flights: Some(Arc::new(coalesce::ndc::NdcFlights::default())),

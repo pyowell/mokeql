@@ -16,7 +16,7 @@ use tracing_util::{AttributeVisibility, FutureExt as _, SpanVisibility, Successf
 
 use super::{
     NdcErrorResponse, NdcExplainResponse, NdcMutationRequest, NdcMutationResponse, NdcQueryRequest,
-    NdcQueryResponse,
+    NdcQueryResponse, limits,
 };
 
 // Add the new type imports
@@ -405,7 +405,7 @@ where
     // The same bytes and content type `.json(req)` sends, serialized once, so that the
     // coalescing key can share them.
     let request_body = body.clone();
-    let (client, request) = construct_request(
+    let Prepared { base, builder } = construct_request(
         configuration,
         ndc_version,
         reqwest::Method::POST,
@@ -417,11 +417,11 @@ where
             )
             .body(request_body)
         },
-    )
-    .build_split();
+    );
+    let (client, request) = builder.build_split();
 
     let Some(flights) = flights else {
-        return send_and_read(client, request, response_size_limit, to_error).await;
+        return send_and_read(base, client, request, response_size_limit, to_error).await;
     };
     let request = request?;
     let key = NdcKey::new(
@@ -438,8 +438,9 @@ where
         u128::from_be_bytes(span.span_context().trace_id().to_bytes())
     });
     let (flight, role) = flights.flight(key, move || {
+        let base = base.clone();
         async move {
-            let body = send_and_read(client, Ok(request), response_size_limit, to_error)
+            let body = send_and_read(&base, client, Ok(request), response_size_limit, to_error)
                 .await
                 .map_err(|error| NdcFlightError(Arc::new(error)));
             NdcFlightOutput {
@@ -643,7 +644,7 @@ pub async fn query_relational_stream(
                     let url =
                         append_path(configuration.base_path, &["query", "relational", "stream"])?;
 
-                    let request_builder = construct_request(
+                    let Prepared { base, builder } = construct_request(
                         configuration,
                         NdcVersion::V02,
                         reqwest::Method::POST,
@@ -651,25 +652,19 @@ pub async fn query_relational_stream(
                         |r| r.json(request),
                     );
 
-                    // Inject trace headers so streaming requests propagate the active trace
-                    // context to connectors, same as non-streaming requests.
-                    let trace_headers = tracing_util::get_trace_headers();
-                    let response = request_builder
-                        .headers(trace_headers)
-                        .send()
-                        .await
-                        .map_err(Error::Reqwest)?;
+                    let (client, request) = builder.build_split();
+                    let (response, permit) = send_request(base, client, request).await?;
 
                     if !response.status().is_success() {
                         return Err(Error::Connector(ConnectorError {
                             status: response.status(),
-                            error_response: NdcErrorResponse::V02(response.json().await?),
+                            error_response: NdcErrorResponse::V02(
+                                read_error(response, permit).await?,
+                            ),
                         }));
                     }
-                    let byte_stream = response
-                        .error_for_status()
-                        .map_err(Error::Reqwest)?
-                        .bytes_stream()
+                    let byte_stream = permit
+                        .until_eof(response.bytes_stream())
                         .map_err(std::io::Error::other);
                     let reader = StreamReader::new(byte_stream);
                     let lines = tokio_util::codec::FramedRead::new(
@@ -730,13 +725,18 @@ fn append_path(url: &reqwest::Url, path: &[&str]) -> Result<reqwest::Url, Error>
     Ok(url)
 }
 
+struct Prepared<'a> {
+    base: &'a reqwest::Url,
+    builder: reqwest::RequestBuilder,
+}
+
 fn construct_request(
-    configuration: Configuration,
+    configuration: Configuration<'_>,
     ndc_version: NdcVersion,
     method: reqwest::Method,
     url: reqwest::Url,
     modify: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
-) -> reqwest::RequestBuilder {
+) -> Prepared<'_> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span(
@@ -756,7 +756,10 @@ fn construct_request(
                 };
                 request_builder = request_builder.header(ndc_models::VERSION_HEADER_NAME, version);
                 // Return the prepared request
-                Successful::new(request_builder)
+                Successful::new(Prepared {
+                    base: configuration.base_path,
+                    builder: request_builder,
+                })
             },
         )
         .into_inner()
@@ -807,7 +810,7 @@ fn decode_query_response(
 
 /// Execute a request and deserialize the JSON response
 async fn execute_request<TResponse, TResponseError, F>(
-    request: reqwest::RequestBuilder,
+    request: Prepared<'_>,
     response_size_limit: Option<usize>,
     to_error: F,
 ) -> Result<TResponse, Error>
@@ -816,26 +819,18 @@ where
     TResponseError: DeserializeOwned,
     F: FnOnce(TResponseError) -> NdcErrorResponse + Send,
 {
-    let (client, request) = request.build_split();
-    let body = send_and_read(client, request, response_size_limit, to_error).await?;
+    let (client, built) = request.builder.build_split();
+    let body = send_and_read(request.base, client, built, response_size_limit, to_error).await?;
     deserialize_response(&body)
 }
 
-/// Sends a request and reads its response body: the connector round trip. An error response is
-/// read and decoded here.
-async fn send_and_read<TResponseError, F>(
+/// Wait inside connector time, after request construction and flight selection.
+async fn send_request(
+    base: &reqwest::Url,
     client: reqwest::Client,
     request: Result<reqwest::Request, reqwest::Error>,
-    response_size_limit: Option<usize>,
-    to_error: F,
-) -> Result<Bytes, Error>
-where
-    TResponseError: DeserializeOwned,
-    F: FnOnce(TResponseError) -> NdcErrorResponse + Send,
-{
-    let tracer = tracing_util::global_tracer();
-
-    let response = tracer
+) -> Result<(reqwest::Response, limits::Permit), Error> {
+    tracing_util::global_tracer()
         .in_span_async(
             "send_request",
             "Send request",
@@ -847,16 +842,32 @@ where
                     request
                         .headers_mut()
                         .extend(tracing_util::get_trace_headers());
-                    client.execute(request).await.map_err(Error::from)
+                    let permit = limits::acquire(base).await;
+                    let response = client.execute(request).await?;
+                    Ok::<_, Error>((response, permit))
                 })
             },
         )
-        .await?;
+        .await
+}
+
+async fn send_and_read<TResponseError, F>(
+    base: &reqwest::Url,
+    client: reqwest::Client,
+    request: Result<reqwest::Request, reqwest::Error>,
+    response_size_limit: Option<usize>,
+    to_error: F,
+) -> Result<Bytes, Error>
+where
+    TResponseError: DeserializeOwned,
+    F: FnOnce(TResponseError) -> NdcErrorResponse + Send,
+{
+    let (response, permit) = send_request(base, client, request).await?;
 
     // Connector network time ends when the whole body is read (and decompressed); decoding
     // it is a span of its own, so the two can be told apart. An error response is read and
     // decoded here, as it was before the split.
-    tracer
+    tracing_util::global_tracer()
         .in_span_async(
             "read_response_body",
             "Read the response body",
@@ -872,7 +883,8 @@ where
                             }
                         }
                     } else {
-                        Err(construct_error(response, to_error).await)
+                        let body = read_error(response, permit).await;
+                        Err(construct_error(response_status, body, to_error))
                     }
                 })
             },
@@ -890,14 +902,30 @@ fn deserialize_response<TResponse: DeserializeOwned>(body: &[u8]) -> Result<TRes
     )
 }
 
+/// Keep reqwest's JSON error type for streaming callers, but release the
+/// connector before decoding the buffered bytes.
+async fn read_error<T: DeserializeOwned>(
+    response: reqwest::Response,
+    permit: limits::Permit,
+) -> Result<T, reqwest::Error> {
+    let body = response.bytes().await?;
+    drop(permit);
+    reqwest::Response::from(http::Response::new(body))
+        .json()
+        .await
+}
+
 /// Build an error from the response status and content
-async fn construct_error<TResponseError, F>(response: reqwest::Response, to_error: F) -> Error
+fn construct_error<TResponseError, F>(
+    status: reqwest::StatusCode,
+    body: Result<serde_json::Value, reqwest::Error>,
+    to_error: F,
+) -> Error
 where
     TResponseError: DeserializeOwned,
     F: FnOnce(TResponseError) -> NdcErrorResponse,
 {
-    let status = response.status();
-    match response.json().await {
+    match body {
         Ok(body) => match TResponseError::deserialize(&body) {
             Ok(error_response) => {
                 let connector_error = ConnectorError {
@@ -1096,5 +1124,241 @@ mod tests {
             .unwrap();
         let res: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json, res);
+    }
+}
+
+#[cfg(test)]
+mod connector_limits {
+    use super::*;
+    use axum::{Router, body::Body, http::StatusCode};
+    use std::time::Duration;
+    use tokio::sync::{mpsc, oneshot};
+
+    const P: usize = 64;
+    const ROWS: &str = r#"[{"rows":[]}]"#;
+
+    // Each arrival is a body being polled after the response headers. The test
+    // chooses which one to finish, without sleeps or timing the network.
+    struct Stub {
+        url: reqwest::Url,
+        client: reqwest::Client,
+        arrivals: mpsc::UnboundedReceiver<oneshot::Sender<&'static str>>,
+    }
+
+    impl Stub {
+        async fn start() -> Self {
+            let (tx, arrivals) = mpsc::unbounded_channel();
+            let app = Router::new().fallback(move |headers: HeaderMap| {
+                let tx = tx.clone();
+                async move {
+                    let status = if headers.contains_key("x-mokeql-test-error") {
+                        StatusCode::BAD_REQUEST
+                    } else {
+                        StatusCode::OK
+                    };
+                    let body = Body::from_stream(futures::stream::once(async move {
+                        let (release, wait) = oneshot::channel();
+                        tx.send(release).unwrap();
+                        Ok::<_, std::convert::Infallible>(wait.await.unwrap_or_default())
+                    }));
+                    (status, body)
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/a", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                url,
+                client: reqwest::Client::new(),
+                arrivals,
+            }
+        }
+
+        fn config<'a>(&self, url: &'a reqwest::Url) -> Configuration<'a> {
+            Configuration {
+                base_path: url,
+                client: self.client.clone(),
+                headers: Cow::Owned(HeaderMap::new()),
+                response_size_limit: Some(1024),
+                flights: None,
+            }
+        }
+
+        async fn hold(
+            &mut self,
+            count: usize,
+        ) -> (tokio::task::JoinSet<()>, Vec<oneshot::Sender<&'static str>>) {
+            let mut reads = tokio::task::JoinSet::new();
+            for i in 0..count {
+                let client = self.client.clone();
+                let url = self.url.clone();
+                reads.spawn(async move {
+                    let mut headers = HeaderMap::new();
+                    headers.insert(
+                        "x-mokeql-connector-name",
+                        HeaderValue::from_static(if i % 2 == 0 { "a" } else { "alias" }),
+                    );
+                    let config = Configuration {
+                        base_path: &url,
+                        client,
+                        headers: Cow::Owned(headers),
+                        response_size_limit: None,
+                        flights: None,
+                    };
+                    if i % 2 == 0 {
+                        query_post(config, &query(true)).await.unwrap();
+                    } else {
+                        query_post_raw(config, &query(false)).await.unwrap();
+                    }
+                });
+            }
+            let mut held = Vec::new();
+            for _ in 0..count {
+                held.push(self.arrivals.recv().await.unwrap());
+            }
+
+            (reads, held)
+        }
+
+        async fn fill_and_release(&mut self) {
+            let (reads, mut held) = self.hold(P).await;
+            let extra = self.queue_extra().await;
+            held.pop().unwrap().send(ROWS).unwrap();
+            self.finish(extra, reads, held).await;
+        }
+
+        // A fresh HTTP client and a trailing slash still address connector A.
+        // Drive a request to B to completion while A's extra call is pending.
+        async fn queue_extra(
+            &mut self,
+        ) -> impl Future<Output = Result<NdcQueryResponse, Error>> + Unpin + use<> {
+            let mut alias = self.url.join("/a/").unwrap();
+            alias.set_query(self.url.query());
+            let mut extra = Box::pin(async move {
+                let fresh = Configuration {
+                    base_path: &alias,
+                    client: reqwest::Client::new(),
+                    headers: Cow::Owned(HeaderMap::new()),
+                    response_size_limit: None,
+                    flights: None,
+                };
+                query_post(fresh, &query(false)).await
+            });
+            assert!(futures::poll!(&mut extra).is_pending());
+            let request = query(false);
+            let other_url = if self.url.query().is_some() {
+                self.url.join("?tenant=y").unwrap()
+            } else {
+                self.url.join("/b").unwrap()
+            };
+            let other = self.config(&other_url);
+            let second = query_post(other, &request);
+            tokio::pin!(second);
+            tokio::select! {
+                biased;
+                result = &mut extra => panic!("A exceeded P: {result:?}"),
+                result = &mut second => panic!("B completed before release: {result:?}"),
+                arrival = self.arrivals.recv() => arrival.unwrap().send(ROWS).unwrap(),
+            }
+            tokio::select! {
+                biased;
+                result = &mut extra => panic!("A exceeded P: {result:?}"),
+                arrival = self.arrivals.recv() => panic!("unexpected arrival: {arrival:?}"),
+                result = &mut second => { result.unwrap(); }
+            }
+            extra
+        }
+
+        async fn finish(
+            &mut self,
+            mut extra: impl Future<Output = Result<NdcQueryResponse, Error>> + Unpin,
+            mut reads: tokio::task::JoinSet<()>,
+            held: Vec<oneshot::Sender<&'static str>>,
+        ) {
+            tokio::select! {
+                _ = &mut extra => panic!("extra finished without a body"),
+                arrival = self.arrivals.recv() => arrival.unwrap().send(ROWS).unwrap(),
+            }
+            extra.await.unwrap();
+            for release in held {
+                release.send(ROWS).unwrap();
+            }
+            while let Some(read) = reads.join_next().await {
+                read.unwrap();
+            }
+        }
+    }
+
+    fn query(v01: bool) -> NdcQueryRequest {
+        let body = serde_json::json!({
+            "collection": "movies", "arguments": {}, "collection_relationships": {}, "query": {}
+        });
+        if v01 {
+            NdcQueryRequest::V01(serde_json::from_value(body).unwrap())
+        } else {
+            NdcQueryRequest::V02(serde_json::from_value(body).unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn off_counts_each_body_across_aliases_and_versions_but_paths_are_independent() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut stub = Stub::start().await;
+            stub.fill_and_release().await;
+        })
+        .await
+        .expect("both paths make progress");
+    }
+
+    #[tokio::test]
+    async fn aliases_ignore_fragments_and_normalize_the_path_before_the_query() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut stub = Stub::start().await;
+            stub.url.set_query(Some("tenant=x"));
+            stub.url.set_fragment(Some("ignored"));
+            stub.fill_and_release().await;
+        })
+        .await
+        .expect("a different query has its own slots");
+    }
+
+    #[tokio::test]
+    async fn joined_error_body_keeps_one_slot_when_the_leader_leaves() {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut stub = Stub::start().await;
+            let flights = Arc::new(NdcFlights::default());
+            let url = stub.url.clone();
+            let mut config = stub.config(&url);
+            config.flights = Some(&flights);
+            config
+                .headers
+                .to_mut()
+                .insert("x-mokeql-test-error", HeaderValue::from_static("1"));
+            let request = query(false);
+            let mut leader = Box::pin(query_post_raw(config.clone(), &request));
+            let release = tokio::select! {
+                _ = &mut leader => panic!("leader finished without a body"),
+                arrival = stub.arrivals.recv() => arrival.unwrap(),
+            };
+            let mut joined = Box::pin(query_post(config, &request));
+            assert!(futures::poll!(&mut joined).is_pending());
+            assert_eq!(flights.counts(), coalesce::Counts { led: 1, joined: 1 });
+            drop(leader);
+            let (reads, held) = stub.hold(P - 1).await;
+            let extra = stub.queue_extra().await;
+            release
+                .send(r#"{"message":"bad query","details":null}"#)
+                .unwrap();
+            let Err(Error::Connector(error)) = joined.await else {
+                panic!("expected connector error")
+            };
+            assert_eq!(error.status, StatusCode::BAD_REQUEST);
+            assert_eq!(error.error_response.message(), "bad query");
+            stub.finish(extra, reads, held).await;
+        })
+        .await
+        .expect("one permit for the shared error body");
     }
 }
