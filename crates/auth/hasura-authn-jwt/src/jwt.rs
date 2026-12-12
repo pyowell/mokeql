@@ -949,7 +949,7 @@ mod tests {
     #[tokio::test]
     async fn the_default_claims_namespace_is_mokeqls() -> anyhow::Result<()> {
         let default_config = JWTConfig::example();
-        let mokeql_token = token_with_role_claims_at("claims.jwt.mokeql.example")?; // PLACEHOLDER: domain not chosen, see #33
+        let mokeql_token = token_with_role_claims_at("claims.jwt.mokeql.com")?;
         assert_eq!(
             default_role_with(&default_config, mokeql_token).await?,
             Role::new("user")

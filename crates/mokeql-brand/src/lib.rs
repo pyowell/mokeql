@@ -18,9 +18,7 @@
 //! the rest of the code never spells it.
 //!
 //! Names under MokeQL's domain (the default JWT claims namespace and the JSON
-//! Schema `$id` URLs, #17) are built from one `domain!` literal. No domain is
-//! chosen yet (#33): when one is, only that literal changes, and the generated
-//! JSON Schemas are regenerated.
+//! Schema `$id` URLs, #17) are built from one `domain!` literal (#33).
 //!
 //! One name is not `x-mokeql-*`: `PLUGIN_AUTH_HEADER`, a header the plugin
 //! examples choose rather than one the engine reads or sends (#46).
@@ -68,7 +66,7 @@ pub const UPSTREAM_NAME_PREFIX: &str = "x-hasura-";
 /// MokeQL's domain, as a literal so `concat!` can build the constants below.
 macro_rules! domain {
     () => {
-        "mokeql.example" // PLACEHOLDER: domain not chosen, see #33
+        "mokeql.com"
     };
 }
 

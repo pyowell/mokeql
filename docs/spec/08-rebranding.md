@@ -28,18 +28,18 @@ A case-insensitive grep for "hasura" across `v3/` at ef1cd49 finds 2,218 occurre
 |---|---|---|
 | `x-hasura-role` | `x-mokeql-role` | One const, `session_variables.rs` line 41 |
 | `x-hasura-default-role`, `x-hasura-allowed-roles` | `x-mokeql-default-role`, `x-mokeql-allowed-roles` | serde renames in `jwt.rs` |
-| `claims.jwt.hasura.io` | `claims.jwt.mokeql.example` (PLACEHOLDER: domain not chosen, see #33) | `jwt.rs` line 25 (domain to decide) |
+| `claims.jwt.hasura.io` | `claims.jwt.mokeql.com` | `jwt.rs` line 25 |
 | `X-Hasura-Auth-Mode` | `X-MokeQL-Auth-Mode` | `main.rs` line 81 |
 | `x-hasura-connector-name` | `x-mokeql-connector-name` | `execute/src/ndc.rs` line 28 (whether connectors read it is unverified) |
 | `hasura-m-auth` (examples) | `mokeql-plugin-auth` | `plugins.rs` examples, docs |
-| Schema `$id` base | `https://mokeql.example/jsonschemas/metadata/` (PLACEHOLDER: domain not chosen, see #33) | 3 Rust sites; regenerate `metadata.jsonschema` |
+| Schema `$id` base | `https://mokeql.com/jsonschemas/metadata/` | 3 Rust sites; regenerate `metadata.jsonschema` |
 | Hasura in descriptions and titles | MokeQL engine, MokeQL JSON:API (alpha) | `lib.rs` line 191, `compatibility_date.rs` line 88, `schema.rs` line 135 |
 | Binary `engine` | `mokeql` | `[[bin]] name` in `crates/engine/Cargo.toml` |
 | `ghcr.io/hasura/v3-custom-connector` | Our own image, built from `crates/custom-connector` | `docker-compose.yaml` line 222; ndc-postgres stays as a third-party image |
 | Docs and examples | `x-mokeql-*` session variables everywhere; new README; upstream changelog moved to `UPSTREAM-CHANGELOG.md` | Docs only |
 | New MokeQL settings | `MOKEQL_*` env vars (`MOKEQL_CACHE`, `MOKEQL_ADMIN_SECRET`...) | New code |
 
-> **Domain placeholder (Dec 5, 2026):** Paul does not own a domain yet ([#33](https://github.com/pyowell/mokeql/issues/33), open). Until he picks one, `mokeql.example` stands in for it, marked `PLACEHOLDER: domain not chosen, see #33` wherever it is used, so no rename waits on it; replacing it is one brand constant and a JSON Schema regeneration.
+> **Domain (Paul, Dec 12, 2026, [#33](https://github.com/pyowell/mokeql/issues/33))**. The JWT claims namespace and JSON Schema `$id` URLs use `mokeql.com`, including `https://mokeql.com/jsonschemas/EnvironmentValue`.
 
 > **One-time converter (Paul, Dec 5, 2026, [#34](https://github.com/pyowell/mokeql/issues/34)):** MokeQL ships a one-time converter (`mokeql migrate` or similar) that rewrites `x-hasura-*` session variables, claim settings and the other Hasura names in existing metadata to their MokeQL forms ([ADR 0011](../adr/0011-one-time-hasura-metadata-converter.md)). The engine itself still accepts no old names.
 

@@ -4,10 +4,10 @@ Part of [MokeQL spec v0.8](README.md).
 
 ## Open questions for Paul
 
-Paul answered these on Dec 5, 2026 (v0.8). Each question is kept as v0.7 asked it, with the answer and its ticket below it. Two are still open.
+Paul answered these on Dec 5 and Dec 12, 2026. Each question is kept as v0.7 asked it, with the answer and its ticket below it. Only the NOTICE copyright holder remains open.
 
 1. Which domain does MokeQL own for the JWT claims namespace and JSON Schema `$id` URLs? Both are user-visible and costly to change later.
-   **Still open** ([#33](https://github.com/pyowell/mokeql/issues/33), waiting on Paul): Paul does not own a domain yet. Until he picks one, work uses the placeholder `mokeql.example` (`claims.jwt.mokeql.example`, `https://mokeql.example/jsonschemas/metadata/`), marked `PLACEHOLDER: domain not chosen, see #33` wherever it is used, so nothing waits on it.
+   **Resolved (Dec 12, 2026)**. Paul chose `mokeql.com` for `claims.jwt.mokeql.com` and `https://mokeql.com/jsonschemas/metadata/` ([#33](https://github.com/pyowell/mokeql/issues/33)).
 2. Should MokeQL ship a one-time Rust `mokeql migrate` command that rewrites `x-hasura-*` session variables and claim settings in existing metadata, or is migrating from Hasura not a use case?
    **Resolved (Dec 5, 2026):** yes. A one-time converter (`mokeql migrate` or similar) rewrites `x-hasura-*` session variables, claim settings and the other Hasura names in existing metadata ([#34](https://github.com/pyowell/mokeql/issues/34); [ADR 0011](../adr/0011-one-time-hasura-metadata-converter.md); [08](08-rebranding.md)).
 3. How stale can each kind of data be (none, seconds, minutes)? This decides which models get a CachePolicy and whether event-driven invalidation is needed early.
