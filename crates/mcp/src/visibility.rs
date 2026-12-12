@@ -33,6 +33,8 @@ pub(crate) struct RoleView<'m> {
     pub models: Vec<ModelView<'m>>,
     pub functions: Vec<FunctionView<'m>>,
     pub has_context: bool,
+    pub redacted: bool,
+    pub warnings: Vec<crate::Warning>,
     pub glossaries: BTreeMap<String, Vec<Arc<Entry>>>,
     pub override_index: Option<usize>,
 }
@@ -222,9 +224,11 @@ pub(crate) fn role_view<'m>(
         functions,
         override_index,
         has_context: false,
+        redacted: false,
+        warnings: Vec::new(),
         glossaries: BTreeMap::new(),
     };
-    if !settings.context.is_empty() {
+    if !settings.context.is_empty() || view.has_descriptions() {
         view.apply_context(metadata, settings, &index);
     }
     view
@@ -519,6 +523,18 @@ pub(crate) fn description<'a>(
 }
 
 impl RoleView<'_> {
+    fn has_descriptions(&self) -> bool {
+        self.models.iter().any(|m| {
+            m.description.is_some()
+                || m.fields.iter().any(|f| f.description.is_some())
+                || m.relationships.iter().any(|r| r.description.is_some())
+                || m.arguments.iter().any(|a| a.description.is_some())
+        }) || self
+            .functions
+            .iter()
+            .any(|f| f.description.is_some() || f.arguments.iter().any(|a| a.description.is_some()))
+    }
+
     fn apply_context(
         &mut self,
         metadata: &Metadata,
@@ -532,6 +548,35 @@ impl RoleView<'_> {
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .any(|word| hidden.contains(&word.to_ascii_lowercase()))
         };
+        // Base descriptions can reference hidden entities even when no
+        // context survives. The presence of hidden metadata must not change bytes.
+        let mut redact = |description: &mut Option<&str>| {
+            if description.is_some_and(|s| !safe(s)) {
+                *description = None;
+                self.redacted = true;
+            }
+        };
+        for function in &mut self.functions {
+            redact(&mut function.description);
+            for arg in &mut function.arguments {
+                redact(&mut arg.description);
+            }
+        }
+        for model in &mut self.models {
+            redact(&mut model.description);
+            for field in &mut model.fields {
+                redact(&mut field.description);
+            }
+            for relationship in &mut model.relationships {
+                redact(&mut relationship.description);
+            }
+            for argument in &mut model.arguments {
+                redact(&mut argument.description);
+            }
+        }
+        if data.is_empty() {
+            return;
+        }
         let visible = |links: &[Link]| {
             links.iter().all(|(target, field)| {
                 index.get(target).is_some_and(|i| {
@@ -542,8 +587,16 @@ impl RoleView<'_> {
             })
         };
         let mut related: HashMap<usize, Vec<Arc<Entry>>> = HashMap::new();
-        let clipped =
-            |text: &str| crate::names::cut(text, settings.max_description_chars).into_owned();
+        // Bound text before it enters a shared key. Report a cut once per
+        // affected resource or command without retaining the original text.
+        let cut = std::cell::Cell::new(false);
+        let clipped = |text: &str| {
+            let value = crate::names::cut(text, settings.max_description_chars);
+            if matches!(value, std::borrow::Cow::Owned(_)) {
+                cut.set(true);
+            }
+            value.into_owned()
+        };
         for (name, terms) in &data.glossaries {
             if !safe(name) {
                 continue;
@@ -576,6 +629,12 @@ impl RoleView<'_> {
                         entries.push(entry.clone());
                     }
                 }
+            }
+            if cut.replace(false) {
+                self.warnings.push(crate::Warning::ResourceDescriptionCut {
+                    resource: format!("mokeql://glossary/{name}"),
+                    what: "term or definition".into(),
+                });
             }
         }
         let functions = self
@@ -684,6 +743,12 @@ impl RoleView<'_> {
                     }
                 }
             }
+            if cut.replace(false) {
+                self.warnings.push(crate::Warning::ResourceDescriptionCut {
+                    resource: format!("mokeql://context/{}", model.model.model.name.name),
+                    what: "context description".into(),
+                });
+            }
             contexts.push(filtered);
         }
         for function in &mut self.functions {
@@ -704,6 +769,12 @@ impl RoleView<'_> {
                 );
             }
             filtered.summary = filtered.lines.join(" ");
+            if cut.replace(false) {
+                self.warnings.push(crate::Warning::DescriptionCut {
+                    tool: command.name.name.to_string(),
+                    what: "function context".into(),
+                });
+            }
             if filtered != Filtered::default() {
                 function.context = Some(Arc::new(filtered));
             }
@@ -736,27 +807,6 @@ impl RoleView<'_> {
         self.has_context = !self.glossaries.is_empty()
             || self.models.iter().any(|m| m.context.is_some())
             || self.functions.iter().any(|f| f.context.is_some());
-        if !self.has_context {
-            return;
-        }
-        for function in &mut self.functions {
-            function.description = function.description.filter(|s| safe(s));
-            for arg in &mut function.arguments {
-                arg.description = arg.description.filter(|s| safe(s));
-            }
-        }
-        for model in &mut self.models {
-            model.description = model.description.filter(|s| safe(s));
-            for field in &mut model.fields {
-                field.description = field.description.filter(|s| safe(s));
-            }
-            for relationship in &mut model.relationships {
-                relationship.description = relationship.description.filter(|s| safe(s));
-            }
-            for argument in &mut model.arguments {
-                argument.description = argument.description.filter(|s| safe(s));
-            }
-        }
     }
 }
 

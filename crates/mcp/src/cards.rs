@@ -131,6 +131,7 @@ pub(crate) fn build(
     cache: &mut CardCache,
     warnings: &mut BTreeSet<Warning>,
 ) -> RoleResources {
+    warnings.extend(view.warnings.iter().cloned());
     let mut read =
         ResourceMap::with_capacity_and_hasher(view.models.len() + 1, BuildHasherDefault::default());
     let mut schema = String::with_capacity(256 * view.models.len() + 256);

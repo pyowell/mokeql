@@ -311,6 +311,14 @@ fn query_tables(view: &RoleView<'_>, check_exposure: bool) -> QueryTables {
 /// their arguments and results.
 fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
     let max = ctx.settings.max_description_chars;
+    let summary = |text: &str| {
+        let line = one_line(text, max);
+        if view.has_context {
+            crate::cards::escape(&line)
+        } else {
+            line
+        }
+    };
     let mut out = String::with_capacity(64 * view.models.len() + 512);
     out.push_str(
         "# Models\n\nThe models this role can read. describe_model gives a model's fields, \
@@ -343,16 +351,7 @@ fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
             model.description,
             model.context.as_ref().map(|c| c.summary.as_str()),
         ) {
-            let line = one_line(&description, max);
-            let _ = write!(
-                out,
-                ": {}",
-                if view.has_context {
-                    crate::cards::escape(&line)
-                } else {
-                    line
-                }
-            );
+            let _ = write!(out, ": {}", summary(&description));
         }
         out.push('\n');
     }
@@ -388,22 +387,20 @@ fn list_models(ctx: &Ctx<'_>, view: &RoleView<'_>) -> String {
                         out.push_str(", ");
                     }
                     let _ = write!(out, "`{}`", field.name);
+                    if let Some(note) = function
+                        .context
+                        .as_ref()
+                        .and_then(|c| c.fields.get(field.name))
+                    {
+                        let _ = write!(out, " ({})", summary(note));
+                    }
                 }
             }
             if let Some(description) = crate::visibility::description(
                 function.description,
                 function.context.as_ref().map(|c| c.summary.as_str()),
             ) {
-                let line = one_line(&description, max);
-                let _ = write!(
-                    out,
-                    ": {}",
-                    if view.has_context {
-                        crate::cards::escape(&line)
-                    } else {
-                        line
-                    }
-                );
+                let _ = write!(out, ": {}", summary(&description));
             }
             out.push('\n');
         }

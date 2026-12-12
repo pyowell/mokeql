@@ -538,6 +538,7 @@ async fn exposure_removes_linked_prose_and_command_scoped_documents() {
                     .unwrap();
             let docs = json!([{"title":"Contributor manual","url":"https://example.org/byline","scope":[{"command":"get_article_by_id"},{"type":"Author"},{"relationship":{"sourceType":"Article","name":"Author"}}]}]);
             let contexts = vec![
+                json!({"kind":"AgentContext","version":"v1","definition":{"target":{"type":"commandArticle"},"fields":{"title":{"meaning":"Story *headline*"}}}}),
                 json!({"kind":"AgentContext","version":"v1","definition":{"target":{"type":"Article"},"summary":"Published stories","outsideDocs":docs}}),
                 json!({"kind":"AgentContext","version":"v1","definition":{"target":{"relationship":{"sourceType":"Article","name":"Author"}},"summary":"Credited writer"}}),
                 json!({"kind":"AgentContext","version":"v1","definition":{"target":{"command":"get_article_by_id"},"summary":"Find a story","arguments":{"article_id":"Story number"}}}),
@@ -570,6 +571,9 @@ async fn exposure_removes_linked_prose_and_command_scoped_documents() {
             };
             if !compact {
                 assert_eq!(tools.to_string().contains("Credited writer"), allow);
+            } else {
+                let summary = tools["result"]["content"][0]["text"].as_str().unwrap();
+                assert_eq!(summary.contains(r"Story \*headline\*"), allow, "{summary}");
             }
             for needle in ["Find a story", "Story number"] {
                 assert_eq!(tools.to_string().contains(needle), allow, "{tools}");
@@ -627,10 +631,17 @@ async fn a_visible_column_elsewhere_cannot_make_hidden_prose_public() {
 
 #[tokio::test]
 async fn hidden_only_metadata_is_indistinguishable_from_absent() {
-    let graph: Value = serde_json::from_str(include_str!(
+    let mut graph: Value = serde_json::from_str(include_str!(
         "../../engine/tests/mokeql_names/metadata.json"
     ))
     .unwrap();
+    let notes = graph["subgraphs"][0]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|o| o["kind"] == "Model" && o["definition"]["name"] == "Notes")
+        .unwrap();
+    notes["definition"]["description"] = json!("See Articles");
     let hidden = json!({"kind":"Glossary","version":"v1","definition":{"name":"unlisted","terms":[{"term":"Private","definition":"Hidden","relatesTo":[{"model":"Articles"}]}]}});
     for threshold in [0, 25] {
         let config = json!({"compactThreshold":threshold});
@@ -647,14 +658,52 @@ async fn hidden_only_metadata_is_indistinguishable_from_absent() {
             modern: true,
         };
         for method in ["tools/list", "resources/list", "resources/templates/list"] {
+            assert!(
+                !second
+                    .send(method, json!({}))
+                    .await
+                    .0
+                    .to_string()
+                    .contains("Articles")
+            );
             assert_eq!(
                 first.send(method, json!({})).await,
                 second.send(method, json!({})).await
             );
         }
+        assert!(
+            !second
+                .read("mokeql://model/Notes")
+                .await
+                .0
+                .to_string()
+                .contains("Articles")
+        );
         assert_eq!(
             first.read("mokeql://model/Notes").await,
             second.read("mokeql://model/Notes").await
         );
     }
+}
+
+#[test]
+fn clipping_a_visible_glossary_definition_warns() {
+    let graph = open_dds::Metadata::from_json_str(include_str!(
+        "../../engine/tests/mokeql_names/metadata.json"
+    ))
+    .unwrap();
+    let (metadata, _) = metadata_resolve::resolve(
+        graph,
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .unwrap();
+    let mut settings = mcp::McpSettings::default();
+    std::sync::Arc::make_mut(&mut settings.context).add_term(
+        "writing",
+        "Entry".into(),
+        "é".repeat(settings.max_description_chars + 1),
+        vec![],
+    );
+    let (_, warnings) = mcp::Catalog::new(&metadata, &settings);
+    assert!(warnings.iter().any(|w| matches!(w, mcp::Warning::ResourceDescriptionCut {resource,..} if resource=="mokeql://glossary/writing")));
 }

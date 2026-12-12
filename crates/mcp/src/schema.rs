@@ -79,11 +79,7 @@ pub(crate) fn write_tool(
     entry.str("name", name);
     entry.str("title", &title);
     entry.str("description", &description);
-    let mut schema = Schema::new(
-        entry.key("inputSchema"),
-        context,
-        ctx.settings.max_description_chars,
-    );
+    let mut schema = Schema::new(entry.key("inputSchema"), context);
     match tool {
         CompiledTool::Query(model) => query_schema(&mut schema, ctx, name, model),
         CompiledTool::GetByKey(model, key) => get_schema(&mut schema, ctx, name, model, *key),
@@ -109,7 +105,7 @@ fn key_fields(model: &ModelTool, key: usize) -> Vec<&str> {
 
 /// The top-level filter of a query or aggregate. Keep the help beside the
 /// reference so clients can describe the option without expanding `$defs`.
-fn where_property(schema: &mut Schema<'_>, model: &ModelTool) {
+fn where_property(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
     let tables = &*model.tables;
     if where_def(&mut schema.defs, tables, "where", Some(model)) {
         let mut property = schema.properties.object("where");
@@ -131,9 +127,10 @@ fn where_property(schema: &mut Schema<'_>, model: &ModelTool) {
                 .join(", ");
             property.str(
                 "description",
-                &crate::names::cut(
+                &ctx.describe(
+                    tool,
+                    "where",
                     &format!("Required root filters: {names}. {description}"),
-                    schema.max,
                 ),
             );
         }
@@ -145,8 +142,8 @@ const ROW_OFFSET: &str = "Rows to skip.";
 
 fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &ModelTool) {
     let tables = &*model.tables;
-    fields_property(schema, &tables.fields);
-    where_property(schema, model);
+    fields_property(schema, ctx, tool, &tables.fields);
+    where_property(schema, ctx, tool, model);
     order_by_property(
         &mut schema.properties,
         tables,
@@ -158,7 +155,7 @@ fn query_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, model: &
         Some("Max rows to return."),
     );
     offset_property(&mut schema.properties, Some(ROW_OFFSET));
-    include_property(schema, &model.includes);
+    include_property(schema, ctx, tool, &model.includes);
     model_args_property(schema, ctx, tool, model);
     for (argument, field) in &model.flat_args.0 {
         let name = tables.fields.name(*field);
@@ -185,8 +182,8 @@ fn get_schema(
         property.end();
         schema.required.push(argument.to_string());
     }
-    fields_property(schema, &tables.fields);
-    include_property(schema, &model.includes);
+    fields_property(schema, ctx, tool, &tables.fields);
+    include_property(schema, ctx, tool, &model.includes);
     model_args_property(schema, ctx, tool, model);
 }
 
@@ -284,7 +281,7 @@ fn aggregate_schema(
     }
     aggregates.end();
 
-    where_property(schema, &aggregate.model);
+    where_property(schema, ctx, tool, &aggregate.model);
     if aggregate.group_by && !tables.fields.0.is_empty() {
         let mut group_by = schema.properties.object("group_by");
         group_by.raw("type", br#""array""#);
@@ -340,12 +337,12 @@ fn command_schema(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, comman
     if command.fields_argument
         && let Some(fields) = &command.output_fields
     {
-        fields_property(schema, fields);
+        fields_property(schema, ctx, tool, fields);
     }
 }
 
 /// `fields`: which fields to return, from the role-visible ones.
-fn fields_property(schema: &mut Schema<'_>, fields: &FieldTable) {
+fn fields_property(schema: &mut Schema<'_>, ctx: &mut Ctx<'_>, tool: &str, fields: &FieldTable) {
     if let Some(mut property) = fields_array(&mut schema.properties, fields) {
         let help = "Fields to return; default all.";
         if let Some(context) = schema.context.filter(|c| !c.fields.is_empty()) {
@@ -353,11 +350,11 @@ fn fields_property(schema: &mut Schema<'_>, fields: &FieldTable) {
             for (field, note) in &context.fields {
                 use std::fmt::Write as _;
                 let _ = write!(text, " {field}: {note}");
-                if text.len() >= schema.max.saturating_mul(4) {
+                if text.len() >= ctx.settings.max_description_chars.saturating_mul(4) {
                     break;
                 }
             }
-            property.str("description", &crate::names::cut(&text, schema.max));
+            property.str("description", &ctx.describe(tool, "fields", &text));
         } else {
             property.str("description", help);
         }
@@ -436,7 +433,12 @@ fn offset_property(properties: &mut Object<'_>, description: Option<&'static str
 }
 
 /// `include`: one `$defs` entry per relationship, one level deep.
-fn include_property(schema: &mut Schema<'_>, includes: &IncludeTable) {
+fn include_property(
+    schema: &mut Schema<'_>,
+    ctx: &mut Ctx<'_>,
+    tool: &str,
+    includes: &IncludeTable,
+) {
     if includes.0.is_empty() {
         return;
     }
@@ -449,7 +451,7 @@ fn include_property(schema: &mut Schema<'_>, includes: &IncludeTable) {
         let mut selection = relationships.object(name.as_str());
         selection.raw("type", br#""object""#);
         if let Some(note) = schema.context.and_then(|c| c.relationships.get(name)) {
-            selection.str("description", &crate::names::cut(note, schema.max));
+            selection.str("description", &ctx.describe(tool, "include", note));
         }
         let mut fields = selection.object("properties");
         fields_list(&mut fields, &include.tables.fields);
@@ -615,19 +617,17 @@ fn type_name(type_reference: &QualifiedTypeReference) -> String {
 /// An input schema being written: properties now, `required` and `$defs` at the end.
 struct Schema<'o> {
     context: Option<&'o Filtered>,
-    max: usize,
     properties: Object<'o>,
     required: Vec<String>,
     defs: Defs,
 }
 
 impl<'o> Schema<'o> {
-    fn new(out: &'o mut Vec<u8>, context: Option<&'o Filtered>, max: usize) -> Self {
+    fn new(out: &'o mut Vec<u8>, context: Option<&'o Filtered>) -> Self {
         out.extend_from_slice(br#"{"type":"object","properties":"#);
         out.push(b'{');
         Schema {
             context,
-            max,
             properties: Object { out, empty: true },
             required: Vec::new(),
             defs: Defs::default(),

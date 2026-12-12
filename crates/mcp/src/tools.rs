@@ -609,7 +609,7 @@ pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> ModelKey 
     }
     // OpenDD descriptions can be withheld when they refer to hidden names.
     // The text itself is fixed for this metadata version.
-    if view.has_context {
+    if view.redacted {
         key.push('\u{6}');
         for present in std::iter::once(model.description.is_some())
             .chain(model.fields.iter().map(|f| f.description.is_some()))
