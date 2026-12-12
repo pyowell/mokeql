@@ -236,28 +236,17 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
     Ok(state)
 }
 
+mod reload;
+
 #[allow(clippy::print_stdout)]
 async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     let state = load_state(server)?;
-    let mut app = get_base_routes(state.clone(), server.request_body_limit);
+    let introspection = match &server.introspection_metadata {
+        Some(path) => Some(get_metadata_routes(path).await?),
+        None => None,
+    };
 
-    app = app.merge(get_jsonapi_route(state.clone()));
-    app = app.merge(get_mcp_route(
-        state.clone(),
-        &server.cors_allow_origin,
-        server.request_body_limit,
-    ));
-
-    // If `--introspection-metadata` is specified we also serve the file indicated on `/metadata`
-    // and its hash on `/metadata-hash`.
-    if let Some(path) = &server.introspection_metadata {
-        app = app.merge(get_metadata_routes(path).await?);
-    }
-
-    // Admission control (ADR 0020, section 7): outermost on the request
-    // routes, before authentication and before any body is read; inside CORS,
-    // so a preflight takes no permit and a `503` carries the CORS headers.
-    app = app.layer(admission_layer_with(server.admission.limits()));
+    let (mut app, shutdown) = reload::install(server, state, introspection)?;
 
     // If `--enable-cors` is specified, we add a CORS layer to the app.
     if server.enable_cors {
@@ -289,12 +278,7 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
         listener,
         app,
         engine::node_connection_bound(server.max_connections),
-        axum_ext::shutdown_signal_with_handler(|| async move {
-            state
-                .graphql_websocket_server
-                .shutdown("Shutting server down")
-                .await;
-        }),
+        shutdown,
     )
     .await
     .unwrap();
