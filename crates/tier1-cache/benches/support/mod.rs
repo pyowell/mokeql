@@ -190,11 +190,10 @@ pub fn try_schema(
     Some((metadata, schema))
 }
 
-/// Everything one input's stages need, leaked so that nothing is dropped
-/// inside a measured function.
+/// Everything one input's stages need.
 pub struct Pipeline {
     pub metadata: Arc<metadata_resolve::Metadata>,
-    pub schema: &'static gql::schema::Schema<GDS>,
+    pub schema: Arc<gql::schema::Schema<GDS>>,
     pub session: Session,
     pub request: RawRequest,
 }
@@ -224,17 +223,17 @@ pub fn request(input: &Input) -> RawRequest {
     }
 }
 
-pub fn pipeline(name: &str) -> &'static Pipeline {
+pub fn pipeline(name: &str) -> Pipeline {
     let input = input(name);
     let tests = engine_tests();
     let (metadata, schema) = try_schema(&tests.join(input.case), &tests.join(COMMON_METADATA))
         .unwrap_or_else(|| panic!("the metadata of {} resolves", input.case));
-    Box::leak(Box::new(Pipeline {
+    Pipeline {
         metadata,
-        schema: Box::leak(Box::new(schema)),
+        schema: Arc::new(schema),
         session: admin(),
         request: request(input),
-    }))
+    }
 }
 
 pub fn parse(text: &str) -> gql::ast::executable::ExecutableDocument {
@@ -248,9 +247,9 @@ impl Pipeline {
     pub fn normalize(
         &self,
         document: gql::ast::executable::ExecutableDocument,
-    ) -> gql::normalized_ast::Operation<'static, GDS> {
+    ) -> gql::normalized_ast::Operation<'_, GDS> {
         graphql_frontend::normalize_request(
-            self.schema,
+            &self.schema,
             &self.session,
             document,
             &self.request,

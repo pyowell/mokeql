@@ -10,7 +10,7 @@
 //! - **the hit path**: what a hit runs instead of parsing and normalizing:
 //!   building the key, the lookup and the `Arc` clone;
 //! - **the miss overhead**: what a miss runs on top of them: building the
-//!   key, the failed lookup, the `Arc` and the insert.
+//!   key, the failed lookup, schema ownership, the `Arc` and the insert.
 //!
 //! The keep rule: on the median query, a hit costs at most half the stage,
 //! and a miss at most 10 % on top of it.
@@ -42,12 +42,17 @@ use graphql_schema::GDS;
 use iai_callgrind::{library_benchmark, library_benchmark_group, main};
 use lang_graphql::ast::executable::ExecutableDocument;
 use lang_graphql::normalized_ast::Operation;
-use support::{Pipeline, parse, pipeline};
+use support::{Pipeline, parse};
 use tier1_cache::{CachedOperation, NormalizedKey, Tier1Caches};
 
 // The engine binary's allocator.
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+// Keep the inputs alive outside the measured function.
+fn pipeline(name: &str) -> &'static Pipeline {
+    Box::leak(Box::new(support::pipeline(name)))
+}
 
 /// Entries in the cache besides the one measured.
 const OTHER_ENTRIES: usize = 63;
@@ -64,11 +69,19 @@ fn other_key(pipeline: &Pipeline, label: &str, n: usize) -> NormalizedKey {
     .expect("a key")
 }
 
+// Setup runs the stage on the same schema the cache owns. Attach its result
+// here so the miss pays for both the schema Arc and the shared operation.
+fn owned(caches: &Tier1Caches, operation: Operation<'static, GDS>) -> CachedOperation {
+    caches
+        .normalize(|_| Ok::<_, std::convert::Infallible>(operation))
+        .unwrap()
+}
+
 /// A cache for `pipeline`'s schema, filled with other entries and, when
 /// `with_it`, with this input's operation.
 fn cache(pipeline: &'static Pipeline, with_it: bool) -> &'static Tier1Caches {
-    let caches = Box::leak(Box::new(Tier1Caches::new(pipeline.schema)));
-    let operation: CachedOperation = Arc::new(pipeline.normalize(parse(&pipeline.request.query)));
+    let caches = Box::leak(Box::new(Tier1Caches::new(Arc::clone(&pipeline.schema))));
+    let operation = owned(caches, pipeline.normalize(parse(&pipeline.request.query)));
     for n in 0..OTHER_ENTRIES {
         caches.insert_operation(other_key(pipeline, "other", n), Arc::clone(&operation));
     }
@@ -97,15 +110,16 @@ fn miss(
     Operation<'static, GDS>,
 ) {
     let pipeline = pipeline(name);
+    let caches = cache(pipeline, false);
     let operation = pipeline.normalize(parse(&pipeline.request.query));
-    (cache(pipeline, false), pipeline, operation)
+    (caches, pipeline, operation)
 }
 
 /// A cache with `pending` misses inserted and not yet applied.
 fn pending(pending: usize) -> &'static Tier1Caches {
     let pipeline = pipeline("simple_select");
     let caches = cache(pipeline, false);
-    let operation: CachedOperation = Arc::new(pipeline.normalize(parse(&pipeline.request.query)));
+    let operation = owned(caches, pipeline.normalize(parse(&pipeline.request.query)));
     for n in 0..pending {
         let key = other_key(pipeline, "pending", n);
         assert!(caches.get_operation(&key).is_none());
@@ -174,7 +188,7 @@ fn normalize_miss_overhead(
     let key = pipeline.key();
     let found = caches.get_operation(&key);
     assert!(found.is_none());
-    caches.insert_operation(key, Arc::new(operation));
+    caches.insert_operation(key, owned(caches, operation));
     black_box(found)
 }
 
