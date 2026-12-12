@@ -2317,6 +2317,7 @@ dependencies = [
  "metadata-resolve",
  "mimalloc",
  "mokeql-brand",
+ "mokeql-metadata",
  "mokeql-migrate",
  "ndc-models 0.2.12",
  "nonempty",
@@ -4211,6 +4212,21 @@ dependencies = [
 [[package]]
 name = "mokeql-brand"
 version = "3.0.0"
+
+[[package]]
+name = "mokeql-metadata"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "ciborium",
+ "glob",
+ "jsonpath",
+ "mcp",
+ "metadata-resolve",
+ "open-dds",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "mokeql-migrate"

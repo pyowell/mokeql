@@ -1,9 +1,9 @@
 //! The settings the catalog is built with.
-//!
-//! In phase 2 they are `Default` constants only, the values of spec 10, spec 11
-//! and ADR 0016: no flag, environment variable or config file sets them until
-//! McpConfig does in phase 4 (decided on #32). Tests and benches build other
-//! values in process.
+//! The loader resolves McpConfig against OpenDD at startup.
+
+use metadata_resolve::Qualified;
+use open_dds::{commands::CommandName, models::ModelName};
+use std::collections::BTreeSet;
 
 /// How a role's tools are discovered (spec 10, "Tools generated from metadata").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,9 @@ pub struct McpSettings {
     pub ttl_ms: u64,
     /// Descriptions are cut to this many characters when the catalog is built.
     pub max_description_chars: usize,
+    /// Exposure can only remove models and commands from a role's view.
+    pub excluded_models: BTreeSet<Qualified<ModelName>>,
+    pub excluded_commands: BTreeSet<Qualified<CommandName>>,
 }
 
 impl McpSettings {
@@ -47,6 +50,8 @@ impl McpSettings {
 impl Default for McpSettings {
     fn default() -> Self {
         Self {
+            excluded_models: BTreeSet::new(),
+            excluded_commands: BTreeSet::new(),
             tool_mode: Self::DEFAULT_TOOL_MODE,
             compact_threshold: Self::DEFAULT_COMPACT_THRESHOLD,
             default_limit: Self::DEFAULT_LIMIT,

@@ -50,6 +50,7 @@ lang-graphql = { path = "../graphql/lang-graphql" }
 mcp = { path = "../mcp" }
 metadata-resolve = { path = "../metadata-resolve" }
 mokeql-brand = { path = "../mokeql-brand" }
+mokeql-metadata = { path = "../mokeql-metadata" }
 mokeql-migrate = { path = "../mokeql-migrate" }
 open-dds = { path = "../open-dds" }
 pre-parse-plugin = { path = "../plugins/pre-parse-plugin" }

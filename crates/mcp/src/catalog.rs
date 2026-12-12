@@ -145,6 +145,15 @@ impl Catalog {
         metadata: &metadata_resolve::Metadata,
         settings: &McpSettings,
     ) -> (Catalog, Vec<Warning>) {
+        Self::with_role_settings(metadata, settings, &BTreeMap::new())
+    }
+
+    /// Each override is a complete set of settings resolved for that role.
+    pub fn with_role_settings(
+        metadata: &metadata_resolve::Metadata,
+        settings: &McpSettings,
+        roles: &BTreeMap<Role, McpSettings>,
+    ) -> (Catalog, Vec<Warning>) {
         let mut warnings = BTreeSet::new();
         authorization_presets(metadata, &mut warnings);
         let mut cache = ModelCache::new();
@@ -155,7 +164,11 @@ impl Catalog {
             .iter()
             .enumerate()
             .map(|(index, role)| {
-                let selectable = selectable_models(metadata, role);
+                // Each explicit override has a unique identity for this catalog's lifetime.
+                let (settings, override_index) = roles
+                    .get(role)
+                    .map_or((settings, None), |s| (s, Some(index)));
+                let selectable = selectable_models(metadata, role, settings);
                 let per_model = match settings.tool_mode {
                     ToolMode::PerModel => true,
                     ToolMode::Auto => selectable.len() <= settings.compact_threshold,
@@ -163,7 +176,7 @@ impl Catalog {
                 };
                 // Every role's view is built: its context resources need it in
                 // either tool mode.
-                let view = role_view(metadata, role, selectable);
+                let view = role_view(metadata, role, selectable, settings, override_index);
                 let mut resources = cards::build(settings, role, &view, &mut cards, &mut warnings);
                 let describe = std::mem::take(&mut resources.describe);
                 let ctx = &mut Ctx {

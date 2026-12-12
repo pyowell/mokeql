@@ -211,17 +211,11 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
     let opendd_metadata_json =
         std::fs::read_to_string(&server.metadata_path).expect("could not read metadata");
 
-    let (resolved_metadata, auth_config) = engine::resolve_metadata(
+    let mut state = engine::EngineState::from_metadata(
         &opendd_metadata_json,
         &raw_auth_config,
         &metadata_resolve_configuration,
-    )
-    .map_err(StartupError::ReadSchema)?;
-
-    let mut state = engine::build_state(
         expose_internal_errors,
-        auth_config,
-        resolved_metadata,
         server.auth_mode_header.clone(),
         server.ndc_response_size_limit,
     )

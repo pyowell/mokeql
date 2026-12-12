@@ -9,6 +9,7 @@
 //! authorization have an empty `by_role` and are left out, as on GraphQL and
 //! JSON:API. Procedures never appear (MCP v1 is read-only, #39).
 
+use crate::McpSettings;
 use std::collections::HashMap;
 
 use metadata_resolve::{
@@ -28,6 +29,7 @@ use open_dds::types::{CustomTypeName, FieldName, OperatorName};
 pub(crate) struct RoleView<'m> {
     pub models: Vec<ModelView<'m>>,
     pub functions: Vec<FunctionView<'m>>,
+    pub override_index: Option<usize>,
 }
 
 /// A model the role may select from, with what of it the role sees.
@@ -111,7 +113,11 @@ impl Selectable<'_> {
 
 /// The models `role` may select from: select permission on the model, and
 /// output permissions on its object type.
-pub(crate) fn selectable_models<'m>(metadata: &'m Metadata, role: &Role) -> Selectable<'m> {
+pub(crate) fn selectable_models<'m>(
+    metadata: &'m Metadata,
+    role: &Role,
+    settings: &McpSettings,
+) -> Selectable<'m> {
     let mut selectable = Vec::new();
     for model in metadata.models.values() {
         let can_select = model
@@ -126,6 +132,7 @@ pub(crate) fn selectable_models<'m>(metadata: &'m Metadata, role: &Role) -> Sele
             continue;
         };
         if can_select
+            && !settings.excluded_models.contains(&model.model.name)
             && object_type
                 .type_output_permissions
                 .by_role
@@ -143,6 +150,8 @@ pub(crate) fn role_view<'m>(
     metadata: &'m Metadata,
     role: &Role,
     selectable: Selectable<'m>,
+    settings: &McpSettings,
+    override_index: Option<usize>,
 ) -> RoleView<'m> {
     let selectable = selectable.0;
     let index: HashMap<&Qualified<ModelName>, usize> = selectable
@@ -161,10 +170,15 @@ pub(crate) fn role_view<'m>(
     let functions = metadata
         .commands
         .values()
+        .filter(|command| !settings.excluded_commands.contains(&command.command.name))
         .filter_map(|command| function_view(metadata, role, command))
         .collect();
 
-    RoleView { models, functions }
+    RoleView {
+        models,
+        functions,
+        override_index,
+    }
 }
 
 fn model_view<'m>(

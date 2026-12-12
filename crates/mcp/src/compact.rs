@@ -65,6 +65,7 @@ pub(crate) struct CallCommand {
 /// What compact `query`'s guardrail walk reads: every model the role sees.
 #[derive(Debug, Clone)]
 pub(crate) struct QueryTables {
+    pub check_exposure: bool,
     pub models: HashMap<Qualified<ModelName>, CompactModel>,
 }
 
@@ -145,7 +146,7 @@ pub(crate) fn compile(
     });
     out.push(
         QUERY,
-        CompiledTool::CompactQuery(Arc::new(query_tables(view, &limits))),
+        CompiledTool::CompactQuery(Arc::new(query_tables(view, &limits, !ctx.settings.excluded_models.is_empty()))),
         &entry(
             QUERY,
             "Query",
@@ -268,8 +269,9 @@ fn query_description(ctx: &Ctx<'_>) -> String {
 }
 
 /// The tables of every model the role sees.
-fn query_tables(view: &RoleView<'_>, limits: &Arc<Limits>) -> QueryTables {
+fn query_tables(view: &RoleView<'_>, limits: &Arc<Limits>, check_exposure: bool) -> QueryTables {
     QueryTables {
+        check_exposure,
         models: view
             .models
             .iter()
