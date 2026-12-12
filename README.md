@@ -1,34 +1,44 @@
 <!-- MokeQL modified this upstream file: rewritten as MokeQL's README -->
 # MokeQL
 
-MokeQL is an instant MCP server and GraphQL engine built on Hasura v3. Its
-north star is speed: end-to-end latency, from request to response.
+MokeQL is a Rust engine that generates a GraphQL API and a read-only MCP
+server from the same OpenDD metadata. Define your models, relationships and
+permissions once. For example, the same model can give an app an `Album`
+GraphQL field and an AI client a `query_albums` tool.
 
-## Goals
+[**Self-host MokeQL**](docs/self-hosting.md) to build from source, run the
+Postgres example and connect a client.
 
-- **Instant MCP server.** Generate an MCP server from metadata, the same way
-  the GraphQL API is generated from metadata today.
-- **Metadata stays central.** Keep the existing permissions and relationships
-  metadata, and add context metadata that describes data for MCP clients and
-  agents.
-- **Fast.** Treat request-to-response latency as the main measure of every
-  change.
-- **Rust only.** The engine and everything around it is Rust.
-- **v3 only.** MokeQL is based on the Hasura v3 engine. Hasura v2 is out of
-  scope.
+## What v3 serves
 
-## Status
+- **GraphQL and JSON:API.** Send GraphQL requests to `/graphql` or browse
+  JSON:API routes under `/v1/rest` and `/v1/jsonapi`. MokeQL sends database
+  requests through NDC data connectors.
+- **MCP.** Connect over Streamable HTTP at `/mcp` with protocol version
+  `2026-07-28` or `2025-11-25`. Each role sees its own tools and resources.
+  Small catalogs list tools per model. Above 25 selectable models, compact
+  mode lets a client discover models on demand. Read `mokeql://schema` for
+  the overview and `mokeql://model/{name}` for a model card.
+- **Metadata migration.** Run `mokeql migrate <PATH>` to preview how existing
+  v3 metadata and auth configuration map to MokeQL names.
 
-Early. This is a standalone repository made by a `git subtree split` of the
-Hasura v3 engine (`v3/` of hasura/graphql-engine), with its git history kept.
-No MCP code has landed yet. The engine binary is `mokeql`; crate names are
-still the upstream ones. The specification is in
-[docs/spec/](docs/spec/README.md).
+## Latency and overload
 
-The engine reads an OpenDD metadata file and serves a GraphQL endpoint; queries
-are executed by NDC data connectors running alongside it. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for development setup, and
-[docs/architecture.md](docs/architecture.md) for an overview of the code.
+MokeQL's benchmarks measure end-to-end latency from the first request byte
+sent to the last response byte received by the client. The `Server-Timing` response
+header breaks down the work inside the engine.
+
+- Request coalescing shares identical connector queries while they are in
+  flight. It saves no results for later requests.
+- Admission control bounds concurrent requests and queueing. A full queue
+  or an expired wait returns HTTP 503. A separate connection bound limits
+  open connections per node.
+- CI blocks instruction-count increases above 3% on changes to Rust,
+  dependencies or the toolchain. The nightly benchmark compares p50 and
+  p99 latency on main with the last passing commit.
+
+See the [architecture](docs/architecture.md) for the code layout and the
+[specification](docs/spec/README.md) for the design and roadmap.
 
 ## Contributing
 

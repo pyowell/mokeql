@@ -74,6 +74,8 @@ Use `-x` so the upstream origin of each commit is recorded.
 
 ## Development setup
 
+To run the engine on your own server, see the [self-hosting guide](docs/self-hosting.md).
+
 ### Getting started
 
 #### Using Docker
