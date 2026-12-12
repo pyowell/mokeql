@@ -1,6 +1,7 @@
 //! Load MokeQL kinds alongside OpenDD metadata (ADR 0023).
 
 mod agent_context;
+mod agent_prompt;
 mod glossary;
 
 use anyhow::{Result, ensure};
@@ -16,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Extensions {
     mcp: Option<McpConfig>,
     contexts: Vec<Located<agent_context::Definition>>,
+    prompts: Vec<Located<agent_prompt::Definition>>,
     glossaries: Vec<Located<glossary::Definition>>,
 }
 
@@ -29,6 +31,7 @@ pub struct Resolved {
 impl Extensions {
     pub fn resolve(self, metadata: &metadata_resolve::Metadata) -> Result<Resolved> {
         let mut resolved = Resolved::default();
+        agent_prompt::resolve(self.prompts, metadata, &mut resolved.defaults)?;
         if let Some(config) = self.mcp {
             config.defaults.apply(metadata, &mut resolved.defaults)?;
             for (name, options) in config.roles {
@@ -252,6 +255,13 @@ const SUPERGRAPH: &[Kind] = &[Kind {
     },
 }];
 const SUBGRAPH: &[Kind] = &[
+    Kind {
+        name: "AgentPrompt",
+        register: |extensions, at, graph, value| {
+            extensions.prompts.push(located(at, graph, value)?);
+            Ok(())
+        },
+    },
     Kind {
         name: "AgentContext",
         register: |extensions, at, graph, value| {

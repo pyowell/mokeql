@@ -17,6 +17,7 @@ use crate::compact;
 use crate::decode::{Decoded, DecodedCall, ToolError};
 use crate::decoded_calls::{CallCache, DecodedCalls};
 use crate::jsonrpc::{LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use crate::settings::prompts::{EXTENSION, RolePrompts};
 use crate::settings::{McpSettings, ToolMode};
 use crate::tools::{self, CompiledTool, Ctx, ModelCache, RoleTools};
 use crate::visibility::{role_view, selectable_models};
@@ -209,7 +210,7 @@ impl Catalog {
                     role.clone(),
                     RoleCatalog::new(
                         settings,
-                        MetadataRole::Known(resources),
+                        MetadataRole::Known(role, resources),
                         Some(tools),
                         calls.for_role(u32::try_from(index).unwrap_or(u32::MAX)),
                     ),
@@ -298,14 +299,15 @@ fn authorization_presets(metadata: &metadata_resolve::Metadata, warnings: &mut B
 
 /// Whether a catalog is for a role of the metadata, with its context
 /// resources, or the one a role it does not know gets.
-enum MetadataRole {
-    Known(RoleResources),
+enum MetadataRole<'a> {
+    Known(&'a Role, RoleResources),
     Unknown,
 }
 
 /// One role's prebuilt results and compiled tools.
 #[derive(Debug)]
 pub(crate) struct RoleCatalog {
+    pub prompts: Option<Box<RolePrompts>>,
     pub discover: Prebuilt,
     pub tools_list: Prebuilt,
     pub resources_list: Prebuilt,
@@ -325,17 +327,31 @@ pub(crate) struct RoleCatalog {
 impl RoleCatalog {
     fn new(
         settings: &McpSettings,
-        role: MetadataRole,
+        mut role: MetadataRole<'_>,
         tools: Option<RoleTools>,
         calls: DecodedCalls,
     ) -> Self {
-        let capabilities = match &role {
-            MetadataRole::Known(_) => json!({
+        let (name, prompts) = match &mut role {
+            MetadataRole::Known(name, resources) => {
+                (Some(*name), RolePrompts::build(name, settings, resources))
+            }
+            MetadataRole::Unknown => (None, None),
+        };
+        let mut capabilities = match &role {
+            MetadataRole::Known(..) => json!({
                 "tools": { "listChanged": false },
                 "resources": { "listChanged": false },
             }),
             MetadataRole::Unknown => json!({ "tools": {} }),
         };
+        if prompts.is_some() {
+            capabilities["prompts"] = json!({"listChanged": false});
+        }
+        let has_skills = prompts.as_ref().is_some_and(|p| p.skills.is_some());
+        if has_skills {
+            // mcpfs 48b359f indexes this map by key, even for static files.
+            capabilities["extensions"] = json!({(EXTENSION): {"directoryRead": false}});
+        }
         let discover = [
             ("supportedVersions", to_vec(&json!([PROTOCOL_VERSION]))),
             ("capabilities", to_vec(&capabilities)),
@@ -350,18 +366,30 @@ impl RoleCatalog {
             None => (IndexMap::new(), b"[]".to_vec()),
         };
         let (resources, resources_array, templates_array) = match role {
-            MetadataRole::Known(RoleResources {
-                list,
-                templates,
-                read,
-                ..
-            }) => (read, list, templates),
+            MetadataRole::Known(
+                _,
+                RoleResources {
+                    list,
+                    templates,
+                    read,
+                    ..
+                },
+            ) => (read, list, templates),
             MetadataRole::Unknown => (ResourceMap::default(), b"[]".to_vec(), b"[]".to_vec()),
         };
         RoleCatalog {
-            discover: Prebuilt::result(&discover, settings),
+            discover: Prebuilt::scoped_result(
+                &discover,
+                settings,
+                name.filter(|_| prompts.is_some()),
+            ),
+            prompts,
             tools_list: Prebuilt::result(&[("tools", tools_array)], settings),
-            resources_list: Prebuilt::result(&[("resources", resources_array)], settings),
+            resources_list: Prebuilt::scoped_result(
+                &[("resources", resources_array)],
+                settings,
+                name.filter(|_| has_skills),
+            ),
             resource_templates: Prebuilt::result(
                 &[("resourceTemplates", templates_array)],
                 settings,
@@ -379,7 +407,7 @@ fn to_vec(value: &serde_json::Value) -> Vec<u8> {
 }
 
 /// The server's identity: `{"name": "MokeQL", "version": …}`.
-fn server_info() -> serde_json::Value {
+pub(crate) fn server_info() -> serde_json::Value {
     json!({
         "name": mokeql_brand::PRODUCT_NAME,
         "version": env!("CARGO_PKG_VERSION"),
@@ -412,7 +440,7 @@ const RESULT_TYPE: &[u8] = br#"{"resultType":"complete""#;
 pub(crate) struct Prebuilt {
     /// The bytes after `"result":`.
     pub body: Bytes,
-    /// A SHA-256 of `body`: it changes only when what the role sees changes.
+    /// SHA-256 of the visible bytes, scoped to the role for prompts and skills.
     pub etag: HeaderValue,
     /// Where in `body` the method's own members are: between `resultType`
     /// and `ttlMs`, without the commas around them.
@@ -426,6 +454,17 @@ impl Prebuilt {
     /// `private` because the catalog is per role. A list has no `nextCursor`:
     /// every list is one page.
     pub(crate) fn result(members: &[(&str, Vec<u8>)], settings: &McpSettings) -> Self {
+        Self::scoped_result(members, settings, None)
+    }
+
+    /// Existing catalogs keep their original byte-for-byte validators. A
+    /// prompt-bearing response gets a distinct validator even if another
+    /// role currently sees exactly the same prompts.
+    pub(crate) fn scoped_result(
+        members: &[(&str, Vec<u8>)],
+        settings: &McpSettings,
+        role: Option<&Role>,
+    ) -> Self {
         let size: usize = members.iter().map(|(_, value)| value.len() + 32).sum();
         let mut body = Vec::with_capacity(size + 192);
         body.extend_from_slice(RESULT_TYPE);
@@ -448,11 +487,12 @@ impl Prebuilt {
         )
         .expect("writing to a Vec");
         body.push(b'}');
-        Self::new(Bytes::from(body), member_range)
-    }
-
-    fn new(body: Bytes, members: std::ops::Range<usize>) -> Self {
-        let digest = Sha256::digest(&body);
+        let mut hasher = Sha256::new();
+        if let Some(role) = role {
+            hasher.update(role.0.as_bytes());
+            hasher.update([0]);
+        }
+        let digest = hasher.chain_update(&body).finalize();
         let mut etag = String::with_capacity(2 + 2 * digest.len());
         etag.push('"');
         for byte in digest {
@@ -462,9 +502,9 @@ impl Prebuilt {
         etag.push('"');
         let etag = HeaderValue::try_from(etag).expect("a quoted hex string is a header value");
         Self {
-            body,
+            body: Bytes::from(body),
             etag,
-            members,
+            members: member_range,
         }
     }
 

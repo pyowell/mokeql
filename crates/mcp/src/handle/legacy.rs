@@ -36,13 +36,13 @@ use serde_json::value::RawValue;
 use tracing_util::{SpanVisibility, Successful};
 
 use super::{
-    EngineContext, McpHeaders, PrebuiltReply, ReadCall, Request, Session, ToolCall, envelope,
-    error_response, json_response, notification_response, read_request, supported_versions,
+    EngineContext, McpHeaders, PrebuiltReply, ReadCall, Reply, Request, Session, ToolCall,
+    envelope, error_response, json_response, notification_response, prompt_reply, read_request,
 };
 use crate::call;
 use crate::catalog::{Prebuilt, RoleCatalog};
 use crate::decoded_calls::DecodedCalls;
-use crate::jsonrpc::{Era, INVALID_PARAMS, METHOD_NOT_FOUND, RpcError, result_head};
+use crate::jsonrpc::{Era, INVALID_PARAMS, RpcError, result_head};
 
 /// Answers one legacy-era request.
 pub(super) async fn response(
@@ -162,6 +162,8 @@ fn tool_call<'c>(
 
 /// What dispatch answers a legacy request with.
 enum LegacyResult {
+    /// Request-local prompt reply, including the envelope.
+    Rendered(Vec<u8>),
     /// A whole result object.
     Object(Bytes),
     /// A result's members, sent inside `{` and `}`.
@@ -195,22 +197,25 @@ fn dispatch(catalog: &RoleCatalog, request: &Request<'_>) -> Result<LegacyResult
             .ok_or_else(|| RpcError::new(INVALID_PARAMS, "Resource not found")),
         // `server/discover`, `subscriptions/listen` and the 2025-11-25
         // methods MokeQL does not serve (`logging/setLevel`,
-        // `resources/subscribe`, `prompts/list`, `completion/complete`).
-        _ => {
-            Err(RpcError::new(METHOD_NOT_FOUND, "Method not found").with_data(supported_versions()))
-        }
+        // `resources/subscribe`, `completion/complete`).
+        _ => match prompt_reply(catalog.prompts.as_deref(), request, Era::Legacy) {
+            Reply::Result(prebuilt) => Ok(LegacyResult::Members(prebuilt.legacy_members())),
+            Reply::Rendered(body) => Ok(LegacyResult::Rendered(body)),
+            Reply::Error(error) => Err(error),
+        },
     }
 }
 
 /// A legacy result in its reply: `200`, sent as chunks, so the prebuilt bytes
 /// are never copied. No `ETag`: it names the 2026-07-28 bytes.
 fn result_response(id: &RawValue, result: LegacyResult) -> Response {
-    let mut head = result_head(id);
-    let (body, tail): (Bytes, &'static [u8]) = match result {
-        LegacyResult::Object(object) => (object, &b"}"[..]),
+    let (head, body, tail) = match result {
+        LegacyResult::Rendered(body) => return super::rendered_response(body),
+        LegacyResult::Object(object) => (result_head(id), object, &b"}"[..]),
         LegacyResult::Members(members) => {
+            let mut head = result_head(id);
             head.push(b'{');
-            (members, &b"}}"[..])
+            (head, members, &b"}}"[..])
         }
     };
     let reply = PrebuiltReply::with_tail(head, body, tail);

@@ -26,6 +26,7 @@ use crate::jsonrpc::{
     ParamsRead, RpcError, SUPPORTED_VERSIONS, UNSUPPORTED_PROTOCOL_VERSION, error_bytes,
     is_valid_id, result_head,
 };
+use crate::settings::prompts::RolePrompts;
 use crate::tools::CompiledTool;
 
 mod legacy;
@@ -38,7 +39,7 @@ pub(crate) const MCP_NAME: &str = "mcp-name";
 
 /// The MCP headers of a request, each its first value, found in one pass over
 /// the header map: cheaper than a hashed lookup per name, which a request
-/// with `Mcp-Name` (`tools/call`, `resources/read`) would pay three times.
+/// with `Mcp-Name` (`tools/call`, `resources/read`, `prompts/get`) would pay three times.
 #[derive(Default)]
 pub(crate) struct McpHeaders<'h> {
     version: Option<&'h HeaderValue>,
@@ -143,6 +144,14 @@ pub async fn handle(
         Err(rejection) => error_response(rejection.status, rejection.id, &rejection.error),
         Ok(None) => notification_response(),
         Ok(Some((request, _))) => {
+            // Without a visible prompt this remains an unknown method.
+            if catalog.prompts.is_some()
+                && request.method == "prompts/get"
+                && let Err(rejection) =
+                    check_name(&mcp_headers, request.id, request.params.name.as_deref())
+            {
+                return error_response(rejection.status, rejection.id, &rejection.error);
+            }
             dispatch(catalog, engine, session, &request).into_response(request.id)
         }
     }
@@ -240,6 +249,9 @@ pub(crate) struct Request<'a> {
     pub id: &'a RawValue,
     pub method: Cow<'a, str>,
     pub params: Params<'a>,
+    /// A prompt-specific reader must distinguish omitted, null and repeated
+    /// `arguments`, which the generic tool envelope treats alike.
+    body: &'a [u8],
 }
 
 /// A request refused before dispatch.
@@ -600,7 +612,15 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
 
     let (params, extra) = read.params(id)?;
     if LEGACY {
-        return Ok(Some((Request { id, method, params }, extra)));
+        return Ok(Some((
+            Request {
+                id,
+                method,
+                params,
+                body,
+            },
+            extra,
+        )));
     }
     let Some(meta) = &params.meta else {
         return Err(Rejection::bad_request(
@@ -638,30 +658,47 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
         _ => None,
     };
     if let Some(body_name) = named {
-        let Some(header_name) = mcp_headers.name.and_then(mcp_name) else {
-            return Err(Rejection::bad_request(
-                Some(id),
-                HEADER_MISMATCH,
-                "Missing or malformed Mcp-Name header",
-            ));
-        };
-        let Some(body_name) = body_name else {
-            return Err(Rejection::bad_request(
-                Some(id),
-                INVALID_PARAMS,
-                "Missing params.name or params.uri",
-            ));
-        };
-        if header_name != *body_name {
-            return Err(Rejection::bad_request(
-                Some(id),
-                HEADER_MISMATCH,
-                "Mcp-Name does not match the body",
-            ));
-        }
+        check_name(mcp_headers, id, body_name.as_deref())?;
     }
 
-    Ok(Some((Request { id, method, params }, extra)))
+    Ok(Some((
+        Request {
+            id,
+            method,
+            params,
+            body,
+        },
+        extra,
+    )))
+}
+
+fn check_name<'a>(
+    headers: &McpHeaders<'_>,
+    id: &'a RawValue,
+    body_name: Option<&str>,
+) -> Result<(), Rejection<'a>> {
+    let Some(header_name) = headers.name.and_then(mcp_name) else {
+        return Err(Rejection::bad_request(
+            Some(id),
+            HEADER_MISMATCH,
+            "Missing or malformed Mcp-Name header",
+        ));
+    };
+    let Some(body_name) = body_name else {
+        return Err(Rejection::bad_request(
+            Some(id),
+            INVALID_PARAMS,
+            "Missing params.name or params.uri",
+        ));
+    };
+    if header_name != body_name {
+        return Err(Rejection::bad_request(
+            Some(id),
+            HEADER_MISMATCH,
+            "Mcp-Name does not match the body",
+        ));
+    }
+    Ok(())
 }
 
 /// Step 7: the answer from the role's catalog. Only JSON-RPC: the HTTP adapter
@@ -673,19 +710,11 @@ pub(crate) fn dispatch<'c>(
     _session: &Session,
     request: &Request<'_>,
 ) -> Reply<'c> {
-    let list = |prebuilt: &'c Prebuilt| -> Reply<'c> {
-        // No cursor was ever issued: every list is one page.
-        if request.params.cursor {
-            Reply::Error(RpcError::new(INVALID_PARAMS, "Invalid cursor"))
-        } else {
-            Reply::Result(prebuilt)
-        }
-    };
     match &*request.method {
         "server/discover" => Reply::Result(&catalog.discover),
-        "tools/list" => list(&catalog.tools_list),
-        "resources/list" => list(&catalog.resources_list),
-        "resources/templates/list" => list(&catalog.resource_templates),
+        "tools/list" => list(&catalog.tools_list, request.params.cursor),
+        "resources/list" => list(&catalog.resources_list, request.params.cursor),
+        "resources/templates/list" => list(&catalog.resource_templates, request.params.cursor),
         // A model the role cannot see has no card, so it is not found either.
         "resources/read" => match request
             .params
@@ -698,6 +727,49 @@ pub(crate) fn dispatch<'c>(
         },
         // `ping` and `subscriptions/listen` among them. `initialize` is always
         // legacy-era (`handle/legacy.rs`).
+        _ => prompt_reply(catalog.prompts.as_deref(), request, Era::Modern),
+    }
+}
+
+fn list(prebuilt: &Prebuilt, cursor: bool) -> Reply<'_> {
+    // No cursor was ever issued: every list is one page.
+    if cursor {
+        Reply::Error(RpcError::new(INVALID_PARAMS, "Invalid cursor"))
+    } else {
+        Reply::Result(prebuilt)
+    }
+}
+
+/// Shared by both eras and transports. Without a visible prompt the
+/// methods remain unknown, just as on a server without AgentPrompt.
+fn prompt_reply<'c>(
+    prompts: Option<&'c RolePrompts>,
+    request: &Request<'_>,
+    era: Era,
+) -> Reply<'c> {
+    let params = &request.params;
+    match (&*request.method, prompts) {
+        ("prompts/list", Some(prompts)) => list(&prompts.list, params.cursor),
+        ("prompts/get", Some(prompts)) => prompts
+            .get(params.name.as_deref(), request.body, request.id, era)
+            .map_or_else(Reply::Error, Reply::Rendered),
+        (
+            "skills/list",
+            Some(RolePrompts {
+                skills: Some(skills),
+                ..
+            }),
+        ) => list(&skills.list, params.cursor),
+        (
+            "skills/get",
+            Some(RolePrompts {
+                skills: Some(skills),
+                ..
+            }),
+        ) => match params.uri.as_deref().and_then(|uri| skills.by_uri.get(uri)) {
+            Some(skill) => Reply::Result(skill),
+            None => Reply::Error(RpcError::new(INVALID_PARAMS, "Skill not found")),
+        },
         _ => Reply::Error(
             RpcError::new(METHOD_NOT_FOUND, "Method not found").with_data(supported_versions()),
         ),
@@ -707,6 +779,7 @@ pub(crate) fn dispatch<'c>(
 /// What dispatch answers.
 pub(crate) enum Reply<'c> {
     Result(&'c Prebuilt),
+    Rendered(Vec<u8>),
     Error(RpcError),
 }
 
@@ -715,9 +788,19 @@ impl Reply<'_> {
     fn into_response(self, id: &RawValue) -> Response {
         match self {
             Self::Result(prebuilt) => prebuilt_response(id, prebuilt),
+            Self::Rendered(body) => rendered_response(body),
             Self::Error(error) => reply_error(id, &error),
         }
     }
+}
+
+fn rendered_response(body: Vec<u8>) -> Response {
+    let mut response = json_response(StatusCode::OK, body, None);
+    response.headers_mut().insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 /// `{"supported": [...]}`, the versions this server serves.
@@ -832,5 +915,83 @@ impl http_body::Body for PrebuiltReply {
 
     fn size_hint(&self) -> http_body::SizeHint {
         http_body::SizeHint::with_exact(self.remaining)
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+    use crate::McpSettings;
+    use serde_json::Value;
+
+    /// Exercise the shared JSON-RPC dispatcher with neither transport,
+    /// engine context, connector nor session.
+    #[test]
+    fn dispatch_prompts_and_skills_from_one_role_catalog() {
+        let graph = open_dds::Metadata::from_json_str(include_str!(
+            "../../engine/tests/mokeql_names/metadata.json"
+        ))
+        .unwrap();
+        let (metadata, _) = metadata_resolve::resolve(
+            graph,
+            &metadata_resolve::configuration::Configuration::default(),
+        )
+        .unwrap();
+        let mut settings = McpSettings::default();
+        let role = Role::new("editor");
+        Arc::make_mut(&mut settings.prompts)
+            .compile(
+                "guide".into(),
+                "An introduction.".into(),
+                std::iter::once(("extra".into(), "string".into(), false)),
+                "Start.{{extra}}",
+                [role.clone()].into(),
+            )
+            .unwrap();
+        let (catalog, _) = Catalog::new(&metadata, &settings);
+        let dispatch = |role: &Role, era: Era, method: &str, params: Value| {
+            let body = serde_json::to_vec(&json!({
+                "jsonrpc":"2.0","id":47,"method":method,"params":params
+            }))
+            .unwrap();
+            let Ok(Some((request, _))) =
+                read_request::<_, true>(&McpHeaders::default(), &body, envelope)
+            else {
+                panic!("valid request")
+            };
+            match prompt_reply(catalog.role(role).prompts.as_deref(), &request, era) {
+                Reply::Result(result) => serde_json::from_slice::<Value>(&result.body).unwrap(),
+                Reply::Rendered(bytes) => {
+                    serde_json::from_slice::<Value>(&bytes).unwrap()["result"].take()
+                }
+                Reply::Error(error) => json!(error.code),
+            }
+        };
+        for era in [Era::Modern, Era::Legacy] {
+            let list = dispatch(&role, era, "prompts/list", json!({}));
+            assert_eq!(list["prompts"][0]["name"], "guide");
+            let get = dispatch(
+                &role,
+                era,
+                "prompts/get",
+                json!({"name":"guide","arguments":{"extra":" Next."}}),
+            );
+            assert_eq!(get["messages"][0]["content"]["text"], "Start. Next.");
+            let skills = dispatch(&role, era, "skills/list", json!({}));
+            let skill = dispatch(
+                &role,
+                era,
+                "skills/get",
+                json!({"uri":"skill://guide/SKILL.md"}),
+            );
+            assert_eq!(skill["skill"]["uri"], "skill://guide/SKILL.md");
+            assert_eq!(skills["skills"][0], skill["skill"]);
+            for method in ["prompts/list", "prompts/get", "skills/list", "skills/get"] {
+                assert_eq!(
+                    dispatch(&Role::new("user"), era, method, json!({"name":"guide"})),
+                    METHOD_NOT_FOUND
+                );
+            }
+        }
     }
 }
