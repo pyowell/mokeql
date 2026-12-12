@@ -330,7 +330,10 @@ impl QueryTables {
                 })
             }
             Query::ModelAggregate(selection) => {
-                self.root(&mut selection.target)?;
+                let model = self.root(&mut selection.target)?;
+                if self.check_exposure {
+                    self.check_aggregates(model, &selection.selection)?;
+                }
                 Ok(QueryOutput {
                     shape: RootShape::Aggregates(aggregate_shape(&selection.selection)?),
                     process_response_as: ProcessResponseAs::Aggregates,
@@ -339,6 +342,14 @@ impl QueryTables {
             Query::ModelGroups(selection) => {
                 let model = self.root(&mut selection.target)?;
                 let dimensions = &mut selection.dimensions;
+                if self.check_exposure {
+                    self.check_aggregates(model, &selection.selection)?;
+                    for open_dds::query::Dimension::Field { column, .. } in
+                        dimensions.dimensions.values()
+                    {
+                        self.check_operand(Some(model), column)?;
+                    }
+                }
                 let limit = model.limits.limit(dimensions.limit.map(to_u64))?;
                 dimensions.limit = Some(to_usize(limit));
                 if dimensions.dimensions.is_empty() {
@@ -369,6 +380,14 @@ impl QueryTables {
     /// limit given in its target checked against the maximum.
     fn root(&self, target: &mut ModelTarget) -> Result<&CompactModel, String> {
         let model = self.model_named(&target.subgraph, &target.model_name)?;
+        if self.check_exposure {
+            self.check_inputs(
+                model,
+                &target.arguments,
+                target.filter.as_ref(),
+                &target.order_by,
+            )?;
+        }
         if let Some(limit) = target.limit {
             model.limits.limit(Some(to_u64(limit)))?;
         }
@@ -427,6 +446,9 @@ impl QueryTables {
             let column = alias.as_str().into();
             let source = match sub {
                 ObjectSubSelection::Field(field) => {
+                    if self.check_exposure {
+                        self.check_arguments(&field.target.arguments)?;
+                    }
                     let name = &field.target.field_name;
                     if !model.fields.contains(name) {
                         return Err(format!(
@@ -467,6 +489,9 @@ impl QueryTables {
                 }
                 ObjectSubSelection::RelationshipAggregate(relationship) => {
                     let (_, target_model) = self.relationship(model, &relationship.target)?;
+                    if self.check_exposure {
+                        self.check_aggregates(target_model, &relationship.selection)?;
+                    }
                     if let Some(limit) = relationship.target.limit {
                         target_model.limits.limit(Some(to_u64(limit)))?;
                     }
@@ -487,7 +512,23 @@ impl QueryTables {
         model: &CompactModel,
         target: &open_dds::query::RelationshipTarget,
     ) -> Result<(bool, &CompactModel), String> {
-        let name = &target.relationship_name;
+        let (array, related) = self.related(model, &target.relationship_name)?;
+        if self.check_exposure {
+            self.check_inputs(
+                related,
+                &target.arguments,
+                target.filter.as_ref(),
+                &target.order_by,
+            )?;
+        }
+        Ok((array, related))
+    }
+
+    fn related(
+        &self,
+        model: &CompactModel,
+        name: &open_dds::relationships::RelationshipName,
+    ) -> Result<(bool, &CompactModel), String> {
         let relationship = model.relationships.get(name).ok_or_else(|| {
             if model.relationships.is_empty() {
                 format!(
@@ -507,6 +548,120 @@ impl QueryTables {
             .get(&relationship.target)
             .expect("a visible relationship's target is a visible model");
         Ok((relationship.array, target_model))
+    }
+}
+
+// The planner checks OpenDD permissions. MCP exposure can be narrower, so
+// check relationship paths even when they do not appear in the output.
+impl QueryTables {
+    fn check_inputs(
+        &self,
+        model: &CompactModel,
+        arguments: &IndexMap<open_dds::arguments::ArgumentName, open_dds::query::Value>,
+        filter: Option<&BooleanExpression>,
+        order: &[open_dds::query::OrderByElement],
+    ) -> Result<(), String> {
+        self.check_arguments(arguments)?;
+        if let Some(filter) = filter {
+            self.check_filter(Some(model), filter)?;
+        }
+        for element in order {
+            self.check_operand(Some(model), &element.operand)?;
+        }
+        Ok(())
+    }
+
+    fn check_arguments(
+        &self,
+        arguments: &IndexMap<open_dds::arguments::ArgumentName, open_dds::query::Value>,
+    ) -> Result<(), String> {
+        for argument in arguments.values() {
+            if let open_dds::query::Value::BooleanExpression(expr) = argument {
+                self.check_filter(None, expr)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_aggregates(
+        &self,
+        model: &CompactModel,
+        aggregates: &IndexMap<Name, Aggregate>,
+    ) -> Result<(), String> {
+        for operand in aggregates.values().filter_map(|a| a.operand.as_ref()) {
+            self.check_operand(Some(model), operand)?;
+        }
+        Ok(())
+    }
+
+    // A nested field or argument has no model in the catalog. In that
+    // context a relationship cannot be established as exposed.
+    fn check_operand(&self, model: Option<&CompactModel>, operand: &Operand) -> Result<(), String> {
+        let related =
+            |target| self.relationship(model.ok_or("no exposed model for relationship")?, target);
+        let (nested, context) = match operand {
+            Operand::Field(field) => {
+                self.check_arguments(&field.target.arguments)?;
+                (field.nested.as_deref(), None)
+            }
+            Operand::Relationship(rel) => {
+                let (_, target) = related(&rel.target)?;
+                (rel.nested.as_deref(), Some(target))
+            }
+            Operand::RelationshipAggregate(rel) => {
+                let (_, target) = related(&rel.target)?;
+                (rel.aggregate.operand.as_ref(), Some(target))
+            }
+        };
+        if let Some(nested) = nested {
+            self.check_operand(context, nested)?;
+        }
+        Ok(())
+    }
+
+    fn check_filter(
+        &self,
+        model: Option<&CompactModel>,
+        expr: &BooleanExpression,
+    ) -> Result<(), String> {
+        use BooleanExpression as Expr;
+        match expr {
+            Expr::And(items) | Expr::Or(items) => {
+                for item in items {
+                    self.check_filter(model, item)?;
+                }
+            }
+            Expr::Not(item) => self.check_filter(model, item)?,
+            Expr::IsNull(operand) => self.check_operand(model, operand)?,
+            Expr::Comparison {
+                operand, argument, ..
+            } => {
+                self.check_operand(model, operand)?;
+                if let open_dds::query::Value::BooleanExpression(item) = argument.as_ref() {
+                    self.check_filter(None, item)?;
+                }
+            }
+            Expr::Relationship {
+                operand,
+                relationship_name,
+                predicate,
+            } => {
+                let parent = model
+                    .filter(|_| operand.is_none())
+                    .ok_or("no exposed model for relationship")?;
+                let (_, target) = self.related(parent, relationship_name)?;
+                self.check_filter(Some(target), predicate)?;
+            }
+            Expr::Exists {
+                operand, predicate, ..
+            } => {
+                if let Some(operand) = operand {
+                    self.check_operand(model, operand)?;
+                }
+                self.check_filter(None, predicate)?;
+            }
+        }
+        Ok(())
     }
 }
 

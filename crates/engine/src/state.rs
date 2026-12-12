@@ -1,6 +1,7 @@
 // MokeQL modified this upstream file: builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext
 use crate::{EngineState, StartupError};
 use engine_types::{ExposeInternalErrors, HttpContext};
+use hasura_authn::ResolvedAuthConfig;
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -12,13 +13,49 @@ pub fn print_warnings<T: Display>(warnings: Vec<T>) {
     }
 }
 
+impl EngineState {
+    /// The server's startup path. Resolve MokeQL references before building any catalog.
+    pub fn from_metadata(
+        metadata_json: &str,
+        raw_auth_config: &str,
+        configuration: &metadata_resolve::configuration::Configuration,
+        expose_internal_errors: ExposeInternalErrors,
+        auth_mode_header: String,
+        ndc_response_size_limit: usize,
+    ) -> anyhow::Result<Self> {
+        let (metadata, extensions) = mokeql_metadata::parse(metadata_json)?;
+        let (resolved, auth) = resolve(metadata, metadata_json, raw_auth_config, configuration)?;
+        let settings = extensions.resolve(&resolved)?;
+        build_state_with_settings(
+            expose_internal_errors,
+            auth,
+            resolved,
+            auth_mode_header,
+            ndc_response_size_limit,
+            &settings,
+        )
+    }
+}
+
 pub fn resolve_metadata(
     opendd_metadata_json: &str,
     raw_auth_config: &str,
     metadata_resolve_configuration: &metadata_resolve::configuration::Configuration,
-) -> Result<(metadata_resolve::Metadata, hasura_authn::ResolvedAuthConfig), anyhow::Error> {
-    // Metadata
-    let metadata = open_dds::Metadata::from_json_str(opendd_metadata_json)?;
+) -> Result<(metadata_resolve::Metadata, ResolvedAuthConfig), anyhow::Error> {
+    resolve(
+        open_dds::Metadata::from_json_str(opendd_metadata_json)?,
+        opendd_metadata_json,
+        raw_auth_config,
+        metadata_resolve_configuration,
+    )
+}
+
+fn resolve(
+    metadata: open_dds::Metadata,
+    opendd_metadata_json: &str,
+    raw_auth_config: &str,
+    metadata_resolve_configuration: &metadata_resolve::configuration::Configuration,
+) -> anyhow::Result<(metadata_resolve::Metadata, ResolvedAuthConfig)> {
     let flags = metadata.get_flags();
 
     // Auth Config
@@ -52,12 +89,29 @@ pub fn resolve_metadata(
 /// Build the engine state - include auth, metadata, and jsonapi context.
 pub fn build_state(
     expose_internal_errors: ExposeInternalErrors,
-    auth_config: hasura_authn::ResolvedAuthConfig,
+    auth_config: ResolvedAuthConfig,
     resolved_metadata: metadata_resolve::Metadata,
     auth_mode_header: String,
     ndc_response_size_limit: usize,
 ) -> Result<EngineState, anyhow::Error> {
-    // Metadata
+    build_state_with_settings(
+        expose_internal_errors,
+        auth_config,
+        resolved_metadata,
+        auth_mode_header,
+        ndc_response_size_limit,
+        &mokeql_metadata::Resolved::default(),
+    )
+}
+
+fn build_state_with_settings(
+    expose_internal_errors: ExposeInternalErrors,
+    auth_config: ResolvedAuthConfig,
+    resolved_metadata: metadata_resolve::Metadata,
+    auth_mode_header: String,
+    ndc_response_size_limit: usize,
+    settings: &mokeql_metadata::Resolved,
+) -> anyhow::Result<EngineState> {
     let resolved_metadata = Arc::new(resolved_metadata);
 
     let http_context = HttpContext {
@@ -78,7 +132,7 @@ pub fn build_state(
 
     let (jsonapi_catalog, _json_api_warnings) = jsonapi::Catalog::new(&resolved_metadata);
     let (mcp_catalog, _mcp_warnings) =
-        mcp::Catalog::new(&resolved_metadata, &mcp::McpSettings::default());
+        mcp::Catalog::with_role_settings(&resolved_metadata, &settings.defaults, &settings.roles);
 
     let state = EngineState {
         expose_internal_errors,

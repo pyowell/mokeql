@@ -22,6 +22,7 @@ members = [
   "crates/metadata-resolve",
   "crates/metadata-schema-generator",
   "crates/mokeql-brand",
+  "crates/mokeql-metadata",
   "crates/mokeql-migrate",
   "crates/open-dds",
   "crates/plan",

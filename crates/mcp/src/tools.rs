@@ -375,7 +375,7 @@ pub(crate) struct Include {
 }
 
 /// Row limits and required filters, checked during the decode. Filled from
-/// `McpSettings` until AgentContext and McpConfig exist (phase 4).
+/// `McpSettings` for the current role.
 #[derive(Debug, Clone)]
 pub(crate) struct Limits {
     pub default_limit: u32,
@@ -551,11 +551,8 @@ impl RoleTools {
 /// The tools of one model, built once and shared by every role that sees the
 /// model the same way: the same fields, relationships (and their targets'
 /// fields) and arguments. Roles mostly fall into a few such views, so this
-/// keeps the catalog build from growing with the number of roles. Anything
-/// else the tools are built from (limits, descriptions, operators) is the same
-/// for every role; a per-role value added later must join [`model_key`].
-/// The model cards (`cards.rs`) are cached under the same key, so the same
-/// holds for what a card is built from.
+/// keeps the catalog build from growing with the number of roles. Roles with their own
+/// McpConfig settings are isolated by [`model_key`] for both tools and cards.
 pub(crate) struct BuiltModel {
     /// Each tool, with its `tools/list` entry.
     tools: Vec<(String, CompiledTool, Vec<u8>)>,
@@ -573,6 +570,12 @@ pub(crate) fn model_key(view: &RoleView<'_>, model: &ModelView<'_>) -> String {
     use std::fmt::Write;
     let mut key = String::with_capacity(256);
     let _ = write!(key, "{}", model.model.model.name);
+    // The caches live for one catalog build. The override index identifies the
+    // entire resolved policy (exposure, limits and descriptions) in that build.
+    // Roles using the common settings keep the original key byte for byte.
+    if let Some(index) = view.override_index {
+        let _ = write!(key, "\u{5}{index}");
+    }
     let fields = |key: &mut String, model: &ModelView<'_>| {
         for field in &model.fields {
             key.push('\u{1}');
