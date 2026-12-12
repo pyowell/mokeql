@@ -2,11 +2,96 @@
 
 2026-12-12 · [#206](https://github.com/pyowell/mokeql/issues/206) · [Map #1](https://github.com/pyowell/mokeql/issues/1) · [Rust-only policy](../adr/0002-rust-only.md) · [Decision](../adr/0024-defer-sql-server-verification.md)
 
-**The Rust release is runnable, but we judge that it fails the maintenance gate in #206.** More than 15 months have passed since the last commit to the default branch. The vendor's proposed security fixes have yet to ship. The JDBC connector requires a Java driver. SQL Server support on `/graphql` and `/mcp` remains unverified.
+**Both frontends read the same SQL Server row and related artist.** The Rust release passed a [one-off verification](#one-off-verification), but we judge that it fails the maintenance gate in #206. More than 15 months have passed since the last commit to the default branch. The vendor's proposed security fixes have yet to ship. The JDBC connector requires a Java driver.
+
+## One-off verification
+
+Paul approved one synthetic-data run on December 12, 2026. All seven HTTP requests below returned 200 with the expected results. The two reads returned exactly the same row. We checked both results against the inserted values and against each other.
+
+| Component | Observed in this run |
+| --- | --- |
+| MokeQL | 3.0.0, debug build at [`b4e54f511`](https://github.com/pyowell/mokeql/commit/b4e54f5113620116ac1b831f41a5da3869544c05), Linux amd64, Rust 1.94.1 |
+| SQL Server | 2022 Developer, build `16.0.4335.5`, Microsoft's `mssql/server:2022-latest`, digest `sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff` |
+| Rust connector | `ndc-sqlserver:v2.0.2` (treated as **unmaintained** for this decision), manifest list digest `sha256:65046bf5d6b55e91cda331fc361217eca99018e34e294515decf0fc22817c6ae`. Its live `GET /capabilities` reported NDC `0.1.6` and relationship support. |
+
+The containers shared an isolated network in a disposable sandbox. We removed both containers and deleted the sandbox after the comparison. The digests identify the observations only.
+
+### Synthetic SQL
+
+We checked the server version with `SELECT SERVERPROPERTY('ProductVersion') AS version;` and ran this batch with `sqlcmd`.
+
+```sql
+CREATE DATABASE Probe206;
+GO
+USE Probe206;
+GO
+CREATE TABLE dbo.Artist (
+  ArtistId int PRIMARY KEY,
+  Name nvarchar(80) NOT NULL
+);
+CREATE TABLE dbo.Album (
+  AlbumId int PRIMARY KEY,
+  Title nvarchar(80) NOT NULL,
+  ArtistId int NOT NULL REFERENCES dbo.Artist(ArtistId)
+);
+INSERT INTO dbo.Artist VALUES (1, N'Copper Finch'), (2, N'Luna Azul');
+INSERT INTO dbo.Album VALUES
+  (11, N'Summer', 1), (12, N'Café 月', 2), (13, N'Winter', 1);
+GO
+```
+
+### Mapping and startup
+
+The matching v2.0.2 Rust CLI's `update` command discovered both tables. The connector's `GET /schema` exposed the primary keys and the foreign key from `Album.ArtistId` to `Artist.ArtistId`. We used those live schema and capability responses in a v0.1 `DataConnectorLink` named `db`.
+
+We adapted the [two relevant models in the relationship fixture](../../crates/engine/tests/execute/models/select_many/permission_filter/relationships/object/metadata.json) in a temporary metadata file. In subgraph `default`, `Artist` and `Albums` mapped to collections `Artist` and `Album`. Column names stayed unchanged. We defined the object relationship `Album.Artist` and reverse array `Artist.Albums` on `ArtistId`, mapped equality to `_eq` for `int` and `nvarchar`, and allowed the [no-auth admin role](../../static/auth/noauth_config_v3.json) to select every field and row.
+
+**Setup warning.** The fixture's nullable fields triggered five type warnings because the connector reported all five columns as non-null. The first startup still passed `/health`. After changing the temporary OpenDD types to `Int!` and `String!`, the server restarted without warnings. All requests below used that corrected mapping.
+
+### GraphQL
+
+We posted each query to `/graphql` as JSON in the `query` field.
+
+```graphql
+query Inspect { __schema { queryType { name fields { name } } } __type(name: "Album") { fields { name } } }
+query Read { Album(where: {AlbumId: {_eq: 12}}) { AlbumId Title Artist { Name } } }
+```
+
+Introspection returned query root `Query` with fields `Album`, `AlbumByID`, `Artist`, `ArtistByID`. Type `Album` exposed `AlbumId`, `Artist`, `ArtistId`, `Title`. The filtered relationship read returned this body.
+
+```json
+{"data":{"Album":[{"AlbumId":12,"Title":"Café 月","Artist":{"Name":"Luna Azul"}}]}}
+```
+
+### MCP
+
+Each line below was a separate POST to `/mcp` with `Content-Type: application/json`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2026-07-28` and `Mcp-Method` equal to `method`. For IDs 3–5, `Mcp-Name` matched `params.uri` or `params.name`.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":2,"method":"resources/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
+{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"uri":"mokeql://schema"}}
+{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"uri":"mokeql://model/Albums"}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":"query_albums","arguments":{"album_id":12,"fields":["AlbumId","Title"],"include":{"Artist":{"fields":["Name"]}}}}}
+```
+
+| ID | Result |
+| --- | --- |
+| 1 | Four tools in per-model mode — `query_artist`, `get_artist_by_artist_id`, `query_albums`, `get_albums_by_album_id`. |
+| 2 | Three Markdown resources — `mokeql://schema` (442 bytes), `mokeql://model/Artist` (791), `mokeql://model/Albums` (841). |
+| 3 | The schema listed both models and both directions of the relationship. |
+| 4 | The Albums card described `AlbumId: Int!` (unique), `Title: String!` and `ArtistId: Int!`, all sortable with `_eq` and `_is_null`. It listed the filterable, single-row `Artist` relationship and limits of 50 rows by default and 1,000 maximum. |
+| 5 | `query_albums` filtered on the flat argument `album_id` and included `Artist.Name`. The JSON-RPC response follows. |
+
+```json
+{"jsonrpc":"2.0","id":5,"result":{"resultType":"complete","content":[],"structuredContent":{"rows":[{"AlbumId":12,"Title":"Café 月","Artist":{"Name":"Luna Azul"}}]}}}
+```
+
+**Limits.** No endpoint request failed. The test covered one equality filter, an object relationship and a Unicode value for a single unrestricted role. It did not exercise role isolation, reverse relationship reads, decimals, dates, times, `uniqueidentifier`, null values, sorting, paging, aggregates or native queries. The aggregate caveat below comes from source inspection.
 
 ## Candidates and upkeep
 
-The [registry snapshot](https://github.com/hasura/ndc-hub/tree/d5eda144423f833f34329b4debb5137508f73421/registry) lists two SQL Server connectors. Both downloaded package archives matched their registry SHA-256 checksums. These packages describe prebuilt images. We did not run them.
+The [registry snapshot](https://github.com/hasura/ndc-hub/tree/d5eda144423f833f34329b4debb5137508f73421/registry) lists two SQL Server connectors. Both downloaded package archives matched their registry SHA-256 checksums. We ran only the Rust image.
 
 ### ndc-sqlserver v2.0.2 (registry name sqlserver) — defer adoption
 
