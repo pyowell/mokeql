@@ -180,19 +180,20 @@ async fn main() {
     )
     .unwrap();
 
-    if let Err(e) = tracing_util::global_tracer()
+    let result = tracing_util::global_tracer()
         .in_span_async(
             "app init",
             "App initialization",
             SpanVisibility::Internal,
             || Box::pin(start_engine(&server_options)),
         )
-        .await
-    {
-        println!("Error while starting up the engine: {e}");
-    }
+        .await;
 
     tracing_util::shutdown_tracer();
+    if let Err(e) = result {
+        println!("Error while starting up the engine: {e}");
+        std::process::exit(1);
+    }
 }
 
 fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupError> {

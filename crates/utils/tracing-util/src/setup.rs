@@ -11,7 +11,11 @@ use opentelemetry_sdk::error::OTelSdkError;
 use opentelemetry_sdk::propagation::{BaggagePropagator, TraceContextPropagator};
 use opentelemetry_sdk::trace::{SdkTracerProvider, SpanProcessor};
 use opentelemetry_semantic_conventions as semcov;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+// The global provider erases the SDK type needed to flush spans on shutdown.
+static TRACER_PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
 
 /// A configuration type to enable/disable baggage propagation
 #[derive(Debug, Copy, Clone)]
@@ -104,10 +108,10 @@ pub fn initialize_tracing(
         tracer_provider_builder = tracer_provider_builder.with_simple_exporter(stdout_exporter);
     }
 
-    let tracer_provider = tracer_provider_builder.build();
+    let tracer_provider = TRACER_PROVIDER.get_or_init(|| tracer_provider_builder.build());
 
     // Set the global tracer provider so everyone gets this setup.
-    global::set_tracer_provider(tracer_provider);
+    global::set_tracer_provider(tracer_provider.clone());
     Ok(())
 }
 
@@ -178,9 +182,9 @@ impl<T: TextMapPropagator> TextMapPropagator for InjectOnlyTextMapPropagator<T> 
 }
 
 pub fn shutdown_tracer() {
-    // In OpenTelemetry 0.31, shutdown_tracer_provider() has been removed.
-    // The tracer provider should be shut down explicitly by the application
-    // by calling shutdown() on the SdkTracerProvider instance.
-    // Since we set it as a global provider, we can't easily access it here.
-    // Applications should manage the lifecycle of the tracer provider themselves.
+    if let Some(provider) = TRACER_PROVIDER.get() {
+        // Shutdown flushes the batch processor. A failed export must not
+        // replace the engine's exit status when the collector is unavailable.
+        let _ = provider.shutdown();
+    }
 }

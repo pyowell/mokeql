@@ -1,0 +1,10 @@
+**
+!.cargo/config.toml
+!Cargo.toml
+!Cargo.lock
+!crates
+!xtask
+!LICENSE
+!NOTICE
+**/.env*
+**/target
