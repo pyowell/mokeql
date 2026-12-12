@@ -31,6 +31,7 @@ fn exchange(mut command: Command, requests: &[Value]) -> Vec<Value> {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.ends_with(b"\n"));
+    assert!(!output.stdout.contains(&b'\r'), "{output:?}");
     let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
         .unwrap()
         .lines()
@@ -155,14 +156,20 @@ fn malformed_modern_requests_do_not_fall_back_to_legacy_or_end_the_stream() {
 }
 
 // A loopback NDC connector keeps the full decode, plan and write path in
-// the offline suite. Its row includes a newline that must stay inside JSON.
+// the offline suite. Test both escaped string content and raw whitespace
+// inside a connector cell, which the rowset writer can pass through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_eras_return_the_same_rows_with_legacy_text_only_on_legacy_calls() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = axum::Router::new().route(
         "/query",
-        axum::routing::post(|| async { axum::Json(json!([{"rows":[{"id":"a\nb"}]}])) }),
+        axum::routing::post(|| async {
+            (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                "[{\"rows\":[{\"id\":\"a\\nb\"},{\"id\":[\n1,\r\n2\n]}]}]",
+            )
+        }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
@@ -182,13 +189,14 @@ async fn both_eras_return_the_same_rows_with_legacy_text_only_on_legacy_calls() 
     );
     std::fs::remove_file(path).unwrap();
     assert_eq!(replies.len(), 2);
-    let expected = json!({"rows":[{"id":"a\nb"}]});
+    let expected = json!({"rows":[{"id":"a\nb"},{"id":[1,2]}]});
     for reply in &replies {
         assert_eq!(reply["result"]["structuredContent"], expected, "{reply}");
     }
     assert_eq!(replies[0]["result"]["content"], json!([]));
-    assert_eq!(
-        replies[1]["result"]["content"],
-        json!([{"type":"text","text":expected.to_string()}])
-    );
+    let content = replies[1]["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0]["type"], "text");
+    let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, expected);
 }

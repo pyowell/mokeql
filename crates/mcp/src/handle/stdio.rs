@@ -2,8 +2,8 @@
 //! headerless tool-call path with HTTP.
 use super::{
     Catalog, EngineContext, Era, HeaderMap, INVALID_PARAMS, LEGACY_PROTOCOL_VERSION, McpHeaders,
-    PROTOCOL_VERSION, Rejection, Reply, Request, RpcError, Session, dispatch, envelope,
-    error_bytes, legacy, prebuilt_response, read_request, reply_error,
+    PROTOCOL_VERSION, Rejection, Request, RpcError, Session, dispatch, envelope, error_bytes,
+    legacy, read_request,
 };
 use bytes::Bytes;
 
@@ -41,10 +41,7 @@ pub async fn handle_stdio(
     } else if era == Era::Legacy {
         legacy::reply(catalog, &request)
     } else {
-        match dispatch(catalog, engine, session, &request) {
-            Reply::Result(prebuilt) => prebuilt_response(request.id, prebuilt),
-            Reply::Error(error) => reply_error(request.id, &error),
-        }
+        dispatch(catalog, engine, session, &request).into_response(request.id)
     };
     // All bodies above are in-memory bytes or infallible prebuilt chunks.
     Some(

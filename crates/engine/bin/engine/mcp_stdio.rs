@@ -96,7 +96,12 @@ async fn serve(args: Args) -> Result<()> {
             "request exceeds the request body limit"
         );
         if let Some(bytes) = mcp::handle_stdio(&state.mcp_catalog, engine, &session, &line).await {
-            output.write_all(&bytes)?;
+            // Raw connector cells may contain formatting between JSON tokens.
+            // Literal CR/LF are whitespace there. Newlines inside strings are
+            // escaped, so this preserves them and never reserializes numbers.
+            for part in bytes.split(|byte| matches!(byte, b'\r' | b'\n')) {
+                output.write_all(part)?;
+            }
             output.write_all(b"\n")?;
             output.flush()?;
         }
