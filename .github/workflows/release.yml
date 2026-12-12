@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'pyowell/mokeql' && !github.event.deleted
+    runs-on: boat-large
+    timeout-minutes: 60
+    env:
+      RELEASE_VERSION: ${{ github.event_name == 'push' && github.ref_name || 'dry-run' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Wait for boat to finish restoring the disk
+        run: .github/boat/wait-for-restore
+
+      - name: Build and package the production image's binary
+        shell: bash
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^[a-zA-Z0-9._+-]+$ ]]
+          docker build --platform linux/amd64 --build-arg RELEASE_VERSION \
+            -f docker/production/Dockerfile -t mokeql:release .
+          container=$(docker run -d --network none -v "$PWD/static:/sample:ro" mokeql:release \
+            --metadata-path /sample/metadata.json --authn-config-path /sample/auth/noauth_config_v3.json)
+          trap 'docker rm -f "$container"' EXIT
+          test "$(docker exec "$container" id -u)" -gt 0
+          for _ in {1..30}; do
+            health=$(docker inspect --format '{{.State.Health.Status}}' "$container")
+            if [[ "$health" == healthy ]]; then break; fi
+            sleep 1
+          done
+          docker logs "$container"
+          test "$health" = healthy
+
+          mkdir bundle dist
+          docker cp "$container:/usr/local/bin/mokeql" bundle/
+          docker cp "$container:/usr/share/doc/mokeql/." bundle/
+          archive="mokeql-$RELEASE_VERSION-linux-amd64.tar.gz"
+          tar -czf "dist/$archive" -C bundle mokeql LICENSE NOTICE
+          (cd dist && sha256sum "$archive" > SHA256SUMS)
+
+      - name: Smoke test the archive
+        shell: bash
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS)
+          mkdir unpacked
+          tar -xzf "dist/mokeql-$RELEASE_VERSION-linux-amd64.tar.gz" -C unpacked
+          cmp LICENSE unpacked/LICENSE
+          cmp NOTICE unpacked/NOTICE
+          test "$(unpacked/mokeql --version)" = "mokeql $RELEASE_VERSION"
+
+          auth=static/auth/noauth_config_v3.json
+          status=0
+          timeout 30s unpacked/mokeql --authn-config-path "$auth" --metadata-path "$auth" \
+            > invalid.log 2>&1 || status=$?
+          cat invalid.log
+          test "$status" = 1
+          grep -Fq 'Error while starting up the engine:' invalid.log
+
+          unpacked/mokeql --authn-config-path "$auth" --metadata-path static/metadata.json \
+            --host 127.0.0.1 --port 3000 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 --max-time 3 \
+            http://127.0.0.1:3000/health
+          kill -TERM "$pid"
+          wait "$pid"
+          trap - EXIT
+
+      - name: Pass the tested files to the release job
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-amd64
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-amd64
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" -R pyowell/mokeql --verify-tag \
+            --title "MokeQL $GITHUB_REF_NAME" --generate-notes \
+            "mokeql-$GITHUB_REF_NAME-linux-amd64.tar.gz" SHA256SUMS
