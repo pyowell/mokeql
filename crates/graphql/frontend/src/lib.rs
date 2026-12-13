@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015), and the persisted-query answer types (ADR 0019)
+// MokeQL modified this upstream file: exports execute_query_with_caches and parse_and_normalize, the tier 1 caches on the GraphQL path (ADR 0015), and the persisted-query answer types (ADR 0019); exposes plan execution to the GraphQL result cache
 mod error;
 mod execute;
 mod explain;
@@ -15,7 +15,7 @@ pub use explain::execute_explain;
 pub use explain::types::{ExplainResponse, redact_ndc_explain};
 pub use process_response::process_response;
 pub use query::{
-    execute_query, execute_query_internal, execute_query_with_caches,
+    execute_plan, execute_query, execute_query_internal, execute_query_with_caches,
     set_request_metadata_attributes, set_usage_attributes,
 };
 pub use steps::{build_ir, build_request_plan, generate_ir, normalize_request, parse_query};

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015) and runs persisted queries by id (ADR 0019)
+// MokeQL modified this upstream file: adds execute_query_with_caches, which parses and normalizes through the tier 1 caches (ADR 0015) and runs persisted queries by id (ADR 0019); exposes plan execution to the GraphQL result cache
 use super::steps;
 use indexmap::IndexMap;
 
@@ -173,78 +173,18 @@ pub async fn execute_query_internal_with_caches(
                     let request_plan =
                         steps::build_request_plan(&ir, metadata, session, request_headers)?;
 
-                    let display_name = match normalized_request.name {
-                        Some(ref name) => std::borrow::Cow::Owned(format!("Execute {name}")),
-                        None => std::borrow::Cow::Borrowed("Execute request plan"),
-                    };
-
-                    // execute the query plan
-                    let response = tracer
-                        .in_span_async("execute", display_name, SpanVisibility::User, || {
-                            // Set usage analytics attributes on the current span
-                            set_usage_attributes(normalized_request, &ir);
-
-                            Box::pin(async {
-                                let execute_query_result = match request_plan {
-                                    graphql_ir::RequestPlan::MutationPlan(mutation_plan) => {
-                                        execute_mutation_plan(
-                                            http_context,
-                                            &metadata.plugin_configs,
-                                            session,
-                                            request_headers,
-                                            mutation_plan,
-                                            project_id,
-                                        )
-                                        .await
-                                    }
-                                    graphql_ir::RequestPlan::QueryPlan(query_plan) => {
-                                        execute_query_plan(
-                                            http_context,
-                                            &metadata.plugin_configs,
-                                            session,
-                                            request_headers,
-                                            query_plan,
-                                            project_id,
-                                        )
-                                        .await
-                                    }
-                                    graphql_ir::RequestPlan::SubscriptionPlan(
-                                        alias,
-                                        subscription_plan,
-                                    ) => {
-                                        // subscriptions are not supported over HTTP
-                                        let result =
-                                            Err(execute::FieldError::SubscriptionsNotSupported);
-                                        let root_field_result = RootFieldResult {
-                                            is_nullable: subscription_plan
-                                                .subscription_execution
-                                                .process_response_as
-                                                .is_nullable(),
-                                            result,
-                                            headers: None,
-                                        };
-                                        ExecuteQueryResult {
-                                            root_fields: IndexMap::from([(
-                                                alias,
-                                                root_field_result,
-                                            )]),
-                                        }
-                                    }
-                                };
-
-                                GraphQLResponse::from_result(
-                                    execute_query_result,
-                                    expose_internal_errors,
-                                )
-                            })
-                        })
-                        .await;
-
-                    // Set the response status in this (parent) span. Otherwise folks might not
-                    // find the error-ing traces they are looking for. Do we want to insist all
-                    // parent spans of error-ing spans are also error? Then handle in the tracing
-                    // code.
-                    set_status_on_current_span(&response);
+                    let response = execute_plan(
+                        expose_internal_errors,
+                        http_context,
+                        metadata,
+                        session,
+                        request_headers,
+                        project_id,
+                        normalized_request,
+                        &ir,
+                        request_plan,
+                    )
+                    .await;
                     Ok(Ok((normalized_request.ty, response)))
                 })
             },
@@ -310,4 +250,82 @@ pub fn set_usage_attributes<'s, 'n>(
             );
         }
     }
+}
+
+/// Execute an already planned operation, including its usage and error spans.
+pub async fn execute_plan(
+    expose_internal_errors: ExposeInternalErrors,
+    http_context: &HttpContext,
+    metadata: &metadata_resolve::Metadata,
+    session: &Session,
+    request_headers: &http::HeaderMap,
+    project_id: Option<&ProjectId>,
+    normalized_request: &gql::normalized_ast::Operation<'_, GDS>,
+    ir: &graphql_ir::IR<'_, '_>,
+    request_plan: graphql_ir::RequestPlan<'_, '_, '_>,
+) -> GraphQLResponse {
+    let tracer = tracing_util::global_tracer();
+    let display_name = match normalized_request.name {
+        Some(ref name) => std::borrow::Cow::Owned(format!("Execute {name}")),
+        None => std::borrow::Cow::Borrowed("Execute request plan"),
+    };
+
+    // execute the query plan
+    let response = tracer
+        .in_span_async("execute", display_name, SpanVisibility::User, || {
+            // Set usage analytics attributes on the current span
+            set_usage_attributes(normalized_request, ir);
+
+            Box::pin(async {
+                let execute_query_result = match request_plan {
+                    graphql_ir::RequestPlan::MutationPlan(mutation_plan) => {
+                        execute_mutation_plan(
+                            http_context,
+                            &metadata.plugin_configs,
+                            session,
+                            request_headers,
+                            mutation_plan,
+                            project_id,
+                        )
+                        .await
+                    }
+                    graphql_ir::RequestPlan::QueryPlan(query_plan) => {
+                        execute_query_plan(
+                            http_context,
+                            &metadata.plugin_configs,
+                            session,
+                            request_headers,
+                            query_plan,
+                            project_id,
+                        )
+                        .await
+                    }
+                    graphql_ir::RequestPlan::SubscriptionPlan(alias, subscription_plan) => {
+                        // subscriptions are not supported over HTTP
+                        let result = Err(execute::FieldError::SubscriptionsNotSupported);
+                        let root_field_result = RootFieldResult {
+                            is_nullable: subscription_plan
+                                .subscription_execution
+                                .process_response_as
+                                .is_nullable(),
+                            result,
+                            headers: None,
+                        };
+                        ExecuteQueryResult {
+                            root_fields: IndexMap::from([(alias, root_field_result)]),
+                        }
+                    }
+                };
+
+                GraphQLResponse::from_result(execute_query_result, expose_internal_errors)
+            })
+        })
+        .await;
+
+    // Set the response status in this (parent) span. Otherwise folks might not
+    // find the error-ing traces they are looking for. Do we want to insist all
+    // parent spans of error-ing spans are also error? Then handle in the tracing
+    // code.
+    set_status_on_current_span(&response);
+    response
 }

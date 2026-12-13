@@ -48,6 +48,7 @@ pub struct Runtime {
     generation: u64,
     metadata: Arc<Metadata>,
     policies: IndexMap<Model, Policy>,
+    headers: BTreeSet<String>,
     collections: BTreeMap<Connector, BTreeMap<CollectionName, Option<Model>>>,
     counters: BTreeMap<Role, BTreeMap<Model, Arc<Counters>>>,
     cache: Cache,
@@ -152,7 +153,12 @@ impl Runtime {
                 )
             })
             .collect();
+        let headers = policies
+            .values()
+            .flat_map(|p| p.headers.iter().cloned())
+            .collect();
         Some(Arc::new(Self {
+            headers,
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             metadata: metadata.clone(),
             policies,
@@ -165,6 +171,40 @@ impl Runtime {
     /// Frontends sharing this store must namespace their operation keys.
     pub fn store(&self) -> (&Cache, u64) {
         (&self.cache, self.generation)
+    }
+
+    /// A frontend probing before planning must partition by every possible
+    /// forwarded header. Only the actual plan decides which must be present.
+    pub fn header_names(&self) -> impl Iterator<Item = &str> {
+        self.headers.iter().map(String::as_str)
+    }
+
+    pub fn covers(&self, metadata: &Metadata, model: &Model) -> bool {
+        std::ptr::eq(metadata, self.metadata.as_ref()) && self.policies.contains_key(model)
+    }
+
+    /// Apply the same relationship, predicate and quota rules to a plan
+    /// produced by another frontend. The caller must exclude commands.
+    pub fn query_policy<'a>(
+        &self,
+        metadata: &Metadata,
+        role: &Role,
+        models: impl IntoIterator<Item = &'a Model>,
+        trees: impl IntoIterator<Item = &'a QueryExecutionTree>,
+    ) -> Option<(Policy, Vec<Arc<Counters>>)> {
+        if !std::ptr::eq(metadata, self.metadata.as_ref()) {
+            return None;
+        }
+        let mut coverage = Coverage {
+            runtime: self,
+            models: BTreeSet::new(),
+        };
+        for model in models {
+            coverage
+                .models
+                .insert(self.policies.get_key_value(model)?.0);
+        }
+        coverage.resolve_trees(trees, role)
     }
 
     pub(crate) fn write_metrics(&self, output: &mut String) {
@@ -350,8 +390,16 @@ impl Coverage<'_> {
         Some(cached_response(request.id, era, reply))
     }
 
-    fn resolve(mut self, queries: &Queries, role: &Role) -> Option<(Policy, Vec<Arc<Counters>>)> {
-        for tree in queries.values() {
+    fn resolve(self, queries: &Queries, role: &Role) -> Option<(Policy, Vec<Arc<Counters>>)> {
+        self.resolve_trees(queries.values(), role)
+    }
+
+    fn resolve_trees<'a>(
+        mut self,
+        trees: impl IntoIterator<Item = &'a QueryExecutionTree>,
+        role: &Role,
+    ) -> Option<(Policy, Vec<Arc<Counters>>)> {
+        for tree in trees {
             self.tree(tree)?;
         }
         let counters = self.runtime.counters.get(role)?;

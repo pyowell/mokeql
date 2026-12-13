@@ -148,6 +148,11 @@ impl Counters {
         }
         .fetch_add(1, Relaxed);
     }
+
+    /// A covered operation that must never enter a flight (e.g. a write).
+    pub fn record_bypass(&self) {
+        self.bypasses.fetch_add(1, Relaxed);
+    }
 }
 
 // Moka maintains its weighted target asynchronously. Reserve before insertion
@@ -248,7 +253,7 @@ impl Cache {
         load: impl FnOnce() -> F,
     ) -> Reply {
         let reply = if let Ok(key) = key
-            && let Some(hit) = self.lookup(key)
+            && let Some(hit) = self.lookup(key, false)
         {
             hit
         } else if let Ok(key) = key
@@ -263,7 +268,7 @@ impl Cache {
                     let pending = load();
                     async move {
                         // Another flight could have finished between lookup and joining.
-                        if let Some(hit) = cache.lookup(key) {
+                        if let Some(hit) = cache.lookup(key, false) {
                             return hit;
                         }
                         cache.fill(Ok(key), &policy, &counters, pending.await)
@@ -285,13 +290,26 @@ impl Cache {
         reply
     }
 
-    fn lookup(&self, key: Key) -> Option<Reply> {
+    /// A pre-plan hit uses the model counters recorded at admission. A miss
+    /// is not an event until the plan proves coverage and calls resolve.
+    pub fn probe(&self, key: Key) -> Option<Reply> {
+        self.lookup(key, true)
+    }
+
+    fn lookup(&self, key: Key, record_hit: bool) -> Option<Reply> {
         let entry = self.entries.get(&key)?;
         let age = entry.created.elapsed();
         if age >= entry.ttl {
             return None;
         }
-        let body = entry.payload.read().unwrap().as_ref()?.body.clone();
+        let guard = entry.payload.read().unwrap();
+        let payload = guard.as_ref()?;
+        if record_hit {
+            for counter in &payload.counters {
+                counter.record(Status::Hit);
+            }
+        }
+        let body = payload.body.clone();
         Some(Reply {
             status: Status::Hit,
             age,

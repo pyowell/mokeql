@@ -106,6 +106,17 @@ forwarded header across the plan. Authorization and planning run before
 lookup. A hit skips connector execution, **including pre-NDC request
 hooks**. Do not opt in if a hook must run on every call.
 
+On `/graphql`, the same policy rules apply to queries rooted in models.
+Authentication, pre-parse hooks and normalization run before lookup.
+A hit returns the stored JSON bytes without planning or running pre-NDC
+hooks. Pre-response hooks still run. The key also includes the operation
+name, ordered selection and variable values. A forwarded header used by
+another covered model can cause an extra miss. Only headers required by
+this query must be present. Any `errors` prevent storage, even alongside
+`data` (`partial`). Mutations and subscriptions never use cached results.
+Covered operations report cache status in the HTTP headers and a `cache`
+entry in `Server-Timing`. There is no GraphQL `_meta` field.
+
 The default result limit is 1,000,000 bytes, with a maximum of 16,000,000.
 This covers the serialized result before the request id and cache metadata.
 Each model shares a 24 MiB quota across roles. An entry charges its full
