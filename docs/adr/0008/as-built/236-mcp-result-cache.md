@@ -117,38 +117,51 @@ position and binary. The early build predated final input normalization
 and the borrowed root policy check. Its harness used a copy of the metadata
 and omitted the identity check on that copy.
 
-### Balanced comparison
+### Balanced comparisons
 
-The second series rotated the initial order one position left after each
+Two further series rotated the initial order one position left after each
 pair of rounds and reversed it for even rounds. Each arm ran four times
-in every position. The harness passed the same metadata instance to the
-catalog and the call, checked each measured hit or miss in the server
-and checked that the arm reached the final request. This build includes
-input normalization and root eligibility before allocating the cache future.
-Subsequent lint cleanups cover catalog installation and TTL subtraction.
-All 288,000 measured calls succeeded across 24 rounds of 2,000 per arm.
+in every position per series. The harness passed the same metadata instance
+to the catalog and the call, checked each measured hit or miss in the server
+and checked that the arm reached the final request. Each series completed
+24 rounds of 2,000 requests per arm without errors.
 
-The [trimmed report](236-mcp-result-cache.json) retains both series.
+Before review, paired no-policy/main was 100.4% / 104.7%, with control p99
+ratios of 64.4%–154.6%. The table shows the final code at `421041323`,
+including the model quota, epoch guard, canonical filters and standalone
+result writer. The [trimmed report](236-mcp-result-cache.json) retains
+per-tool results for this series and combined results for both earlier
+series. All 1,056,000 measured requests across the three series succeeded.
+
 Each cell shows p50 / p99. Times in µs are medians of per-run client
 percentiles. Percentages are medians of within-round ratios. The first
 and next pages use offsets 0 and 5. A and B are the main controls.
 
 | Invoice | Main µs | No policy µs | Hit µs | Miss µs | No policy/main % | Hit/miss % | Hit/main % | B/A % |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| all | 1016.5 / 1819.0 | 989.5 / 1908.9 | 151.8 / 270.1 | 1105.0 / 1950.6 | 100.4 / 104.7 | 14.6 / 14.0 | 14.8 / 14.6 | 97.1 / 98.8 |
-| lookup | 1011.8 / 1806.1 | 993.9 / 1940.0 | 155.7 / 270.9 | 1105.4 / 1932.2 | 99.3 / 100.5 | 14.9 / 14.2 | 15.2 / 14.7 | 98.4 / 100.9 |
-| first | 1050.8 / 1855.7 | 1015.5 / 1905.2 | 153.4 / 263.6 | 1132.8 / 1972.8 | 100.1 / 105.8 | 14.2 / 13.8 | 14.4 / 14.2 | 97.1 / 99.0 |
-| next | 1034.3 / 1869.4 | 1001.5 / 1935.9 | 151.9 / 272.1 | 1123.5 / 1936.0 | 101.5 / 104.9 | 14.6 / 14.1 | 14.8 / 15.0 | 96.6 / 100.1 |
-| count | 972.2 / 1701.0 | 950.3 / 1760.9 | 145.1 / 254.5 | 1054.2 / 1755.8 | 101.2 / 103.4 | 14.8 / 14.6 | 14.7 / 14.7 | 97.0 / 99.3 |
+| all | 1229.4 / 1803.0 | 1310.3 / 1847.0 | 147.3 / 222.3 | 1514.8 / 2025.9 | 102.4 / 102.1 | 10.0 / 11.2 | 12.0 / 12.6 | 91.9 / 93.8 |
+| lookup | 1243.8 / 1824.7 | 1315.6 / 1875.0 | 150.4 / 225.4 | 1524.0 / 2031.0 | 102.3 / 104.0 | 10.2 / 11.9 | 12.1 / 13.2 | 92.2 / 93.1 |
+| first | 1267.2 / 1829.4 | 1336.5 / 1883.0 | 147.2 / 220.1 | 1549.6 / 2026.0 | 102.0 / 102.9 | 9.8 / 11.1 | 11.6 / 12.4 | 92.3 / 95.0 |
+| next | 1260.8 / 1797.0 | 1335.9 / 1862.2 | 147.8 / 224.3 | 1551.9 / 2000.0 | 102.3 / 103.0 | 9.8 / 11.2 | 11.8 / 12.6 | 91.7 / 91.9 |
+| count | 1177.8 / 1729.7 | 1249.8 / 1746.3 | 139.5 / 212.6 | 1429.3 / 1930.8 | 101.8 / 100.2 | 10.1 / 11.3 | 11.9 / 12.3 | 92.0 / 94.4 |
 
 Hits beat both main and misses in every round for the combined workload.
-The paired miss/main ratio was 107.0% / 101.5%. A cold key pays for
+The paired miss/main ratio was 110.5% / 110.4%. A cold key pays for
 planning, key construction, execution and admission. The measured miss
-overhead reinforces the decision to leave Invoice off.
+overhead reinforces the recommendation to leave Invoice off.
 
-Without a policy, p50 was higher in 12 of 24 rounds and p99 in 13.
-The p99 ratio was 108.3% in forward order and 98.2% in reverse order.
-The same-binary B/A p99 ratios ranged from 64.4% to 154.6%.
-These measurements do not establish zero latency regression. The 3%
-instruction gate measures a separate property. Neither run exercised a
-fleet, a production trace or 500,000 concurrent sessions.
+Without a policy, p50 was higher in 13 of 24 rounds and p99 in 15.
+The p99 ratio was 103.9% in forward order and 102.1% in reverse order.
+The same-binary B/A p99 ratios ranged from 69.3% to 107.9%.
+These measurements do not establish zero latency regression. None of
+the runs exercised a fleet, a production trace or 500,000 concurrent sessions.
+
+### Instruction counts
+
+The repository's `cargo xtask bench-gate` passed before review. Rebuilding
+the reviewed head and rerunning all 122 gated benchmarks against its saved
+main baseline passed the same 3% limit. Maximum instruction increases were
+2.10% in `iai_tier1`, 1.53% in MCP tools/list and 0.06% in MCP decode.
+The gate covers decode and catalog paths. It has no end-to-end instruction
+benchmark for an uncovered tools/call. The baseline predates the intervening
+transport test, dev dependency and documentation change in #243.
