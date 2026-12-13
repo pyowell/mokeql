@@ -1,9 +1,9 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008)
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008), with opt-in role labels on result-cache metrics (ADR 0020)
 use clap::builder::{OsStringValueParser, TypedValueParser as _};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
-    StartupError, VERSION, admission_layer_with, get_base_routes, get_cors_layer,
-    get_jsonapi_route, get_mcp_route, get_metadata_routes,
+    StartupError, VERSION, admission_layer_with, get_cors_layer, get_jsonapi_route, get_mcp_route,
+    get_metadata_routes,
     internal_flags::{UnstableFeature, resolve_unstable_features},
 };
 use engine_types::ExposeInternalErrors;
@@ -109,6 +109,17 @@ struct ServerOptions {
         value_parser = OsStringValueParser::new().map(|value| value != "off")
     )]
     cache: bool,
+
+    /// Include configured role names in result-cache counters. Enable only
+    /// when a network allow list or authentication protects /metrics.
+    #[arg(
+        long,
+        env = "MOKEQL_METRICS_ROLE_LABELS",
+        default_value = "off",
+        action = clap::ArgAction::Set,
+        value_parser = clap::builder::PossibleValuesParser::new(["off", "on"]).map(|value| value == "on")
+    )]
+    metrics_role_labels: bool,
 
     /// Maximum size of request body in bytes
     #[arg(long, value_name = "REQUEST_BODY_LIMIT in bytes", env = "REQUEST_BODY_LIMIT", default_value_t = 10 * MB)]
@@ -323,6 +334,24 @@ mod tests {
             .http_context
             .ndc_flights
             .is_some()
+    }
+
+    #[test]
+    fn metrics_role_labels_reject_unknown_values() {
+        for value in ["ON", "true", "1", ""] {
+            let error = ServerOptions::try_parse_from([
+                "mokeql",
+                "--metadata-path",
+                "metadata.json",
+                "--authn-config-path",
+                "auth.json",
+                "--metrics-role-labels",
+                value,
+            ])
+            .err()
+            .expect("only on or off are valid");
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        }
     }
 
     #[test]

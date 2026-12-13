@@ -132,6 +132,26 @@ the same status and age under `_meta.cache`. Bypasses have zero max-age.
 | `partial` | The result writer failed. The engine discards any partial bytes. |
 
 The next successful fill after a local write invalidates older entries.
-External writes still rely on the TTL. `/metrics` exports counts by
-configured model and role. Evictions distinguish expiration, size pressure
-and local writes. Protect this endpoint if model or role names are sensitive.
+External writes still rely on the TTL.
+
+## Metrics
+
+By default, `GET /metrics` sums counts across roles for each model with
+a policy. A metadata reload resets these counters.
+
+```text
+mokeql_result_cache_total{model="default.Notes",event="hit"} 42
+mokeql_result_cache_evictions_total{model="default.Notes",cause="expired"} 3
+```
+
+Events are `hit`, `miss`, `bypass` and `coalesced`. Eviction causes are
+`expired`, `size` and `write` (a local write).
+
+**Enable role labels only when a network allow list or authentication
+protects `/metrics`.** The engine serves this route without authentication.
+`--metrics-role-labels on` or `MOKEQL_METRICS_ROLE_LABELS=on` adds a
+`role` label to both families, exposing configured roles even when their
+counts are zero. Only `on` and `off` are accepted. The default is `off`.
+The flag overrides the environment. Changing the setting requires a restart.
+Both modes expose model names and keep the role and every session variable
+in the cache key.

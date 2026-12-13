@@ -6,8 +6,8 @@
 //! The engine exports no other metrics yet (its OpenTelemetry export
 //! carries traces only), so this route is the smallest path to them. Like
 //! `/health`, it reads no body, needs no authentication and is exempt from
-//! admission control. Result-cache labels name configured models and roles,
-//! never tokens, session variables or request data.
+//! admission control. Result-cache labels name configured models and, only
+//! by explicit opt-in, roles. They never include tokens or session values.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -16,16 +16,23 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::IntoResponse;
 
-type Metrics = (Option<Arc<coalesce::ndc::NdcFlights>>, Arc<mcp::Catalog>);
+#[derive(Clone)]
+pub(super) struct Metrics {
+    pub flights: Option<Arc<coalesce::ndc::NdcFlights>>,
+    pub cache: Option<Arc<mcp::ResultCache>>,
+    pub role_labels: bool,
+}
 
-pub async fn handle_metrics(State((flights, catalog)): State<Metrics>) -> impl IntoResponse {
+pub(super) async fn handle_metrics(State(metrics): State<Metrics>) -> impl IntoResponse {
     let mut body = String::new();
     authn_jwt::metrics::write_prometheus(&mut body);
     crate::admission_control::write_prometheus(&mut body);
     crate::serve::write_prometheus(&mut body);
     crate::serve::audit::write_prometheus(&mut body);
-    catalog.write_result_cache_metrics(&mut body);
-    if let Some(flights) = flights {
+    if let Some(cache) = metrics.cache {
+        cache.write_prometheus(&mut body, metrics.role_labels);
+    }
+    if let Some(flights) = metrics.flights {
         let counts = flights.counts();
         for (role, count) in [("led", counts.led), ("joined", counts.joined)] {
             writeln!(body, "# TYPE mokeql_ndc_flights_{role}_total counter").unwrap();

@@ -371,7 +371,7 @@ async fn remote_permission_hook_isolates_results_in_both_eras_and_modes() {
             for (event, count) in [("hit", 2), ("miss", 4), ("bypass", 2)] {
                 assert!(
                     metrics.contains(&format!(
-                        r#"model="default.{model}",role="admin",event="{event}"}} {count}"#
+                        r#"model="default.{model}",event="{event}"}} {count}"#
                     )),
                     "{metrics}"
                 );
@@ -449,11 +449,77 @@ async fn kill_switch_removes_the_entire_cache_path() {
 }
 
 #[tokio::test]
+async fn result_cache_metrics_sum_roles_without_naming_them_by_default() {
+    let mut metadata = fixture().await;
+    let roles = ["cinema_curator_236", "festival_judge_236"];
+    for object in metadata["subgraphs"][0]["objects"].as_array_mut().unwrap() {
+        if let Some(Value::Array(permissions)) = object.pointer_mut("/definition/permissions") {
+            let template = permissions[0].clone();
+            *permissions = roles
+                .map(|role| {
+                    let mut grant = template.clone();
+                    grant["role"] = json!(role);
+                    grant
+                })
+                .into();
+        }
+    }
+    let state = build(&metadata, mcp::ToolMode::PerModel);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-mokeql-site", "blue".parse().unwrap());
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"query_movies","arguments":{"fields":["title"]}}});
+    let fill = async |role: &str| {
+        let vars = json!({"x-mokeql-role":{"Parsed":role}});
+        let (reply, _) = post_as(&state, &headers, &request, role, vars).await;
+        assert_eq!(reply[mokeql_brand::CACHE_HEADER], "miss");
+    };
+    // Fill both partitions, then trigger write invalidation on the next fill.
+    fill(roles[0]).await;
+    fill(roles[1]).await;
+    state
+        .http_context
+        .ndc_flights
+        .as_ref()
+        .unwrap()
+        .bump_epoch();
+    fill(roles[0]).await;
+    let addr = in_process::serve(engine::get_base_routes(state, 1024)).await;
+    let metrics = reqwest::get(format!("http://{addr}/metrics"))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for role in roles {
+        assert!(!metrics.contains(role), "scrape exposed {role}");
+    }
+    assert!(!metrics.contains("role="));
+    for model in ["Movies", "MovieAnalytics"] {
+        for (family, label, count) in [
+            ("total", "event=\"miss\"", 3),
+            ("evictions_total", "cause=\"write\"", 2),
+        ] {
+            let sample = format!(
+                r#"mokeql_result_cache_{family}{{model="default.{model}",{label}}} {count}"#
+            );
+            assert_eq!(
+                metrics.lines().filter(|line| *line == sample).count(),
+                1,
+                "{metrics}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn metadata_activates_cache_and_metrics_on_the_running_engine() {
     let state = EngineState::from_metadata(
         &fixture().await.to_string(),
         &in_process::noauth_config(),
-        &Default::default(),
+        &metadata_resolve::configuration::Configuration::default(),
         engine_types::ExposeInternalErrors::Expose,
         "x-mokeql-auth-mode".into(),
         30 * 1024 * 1024,
@@ -513,10 +579,10 @@ async fn metadata_activates_cache_and_metrics_on_the_running_engine() {
     assert!(!events.contains("mokeql_result_cache_evictions_total{"));
     for model in ["Movies", "MovieAnalytics"] {
         for cause in ["size", "expired", "write"] {
-            assert!(metrics.contains(&format!(r#"mokeql_result_cache_evictions_total{{model="default.{model}",role="admin",cause="{cause}"}} 0"#)), "{metrics}");
+            assert!(metrics.contains(&format!(r#"mokeql_result_cache_evictions_total{{model="default.{model}",cause="{cause}"}} 0"#)), "{metrics}");
         }
         for (event, count) in [("hit", 1), ("miss", 1), ("bypass", 0)] {
-            assert!(metrics.contains(&format!(r#"mokeql_result_cache_total{{model="default.{model}",role="admin",event="{event}"}} {count}"#)), "{metrics}");
+            assert!(metrics.contains(&format!(r#"mokeql_result_cache_total{{model="default.{model}",event="{event}"}} {count}"#)), "{metrics}");
         }
     }
 }
