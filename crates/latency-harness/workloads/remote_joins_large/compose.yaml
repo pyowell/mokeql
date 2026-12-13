@@ -1,0 +1,14 @@
+# Reuse the small remote-join stack, seeding distinct keys before the ready marker.
+services:
+  postgres:
+    extends:
+      file: ../../../../docker-compose.yaml
+      service: postgres
+    volumes:
+      - ./keys.sql:/docker-entrypoint-initdb.d/02-keys.sql:ro
+  postgres_connector_ndc_v01:
+    extends:
+      file: ../../../../docker-compose.yaml
+      service: postgres_connector_ndc_v01
+volumes:
+  postgres:

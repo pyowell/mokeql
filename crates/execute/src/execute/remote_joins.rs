@@ -76,7 +76,6 @@
 //! a command's value (`__value`) still gets the RHS rows written in.
 use metadata_resolve::{Qualified, QualifiedTypeName, QualifiedTypeReference};
 use open_dds::types::CustomTypeName;
-use serde_json as json;
 use std::collections::{BTreeMap, HashMap};
 use tracing_util::SpanVisibility;
 
@@ -88,8 +87,10 @@ use engine_types::{HttpContext, ProjectId};
 use hasura_authn_core::Session;
 use metadata_resolve::LifecyclePluginConfigs;
 
+use chunks::VariableSets;
 use collect::ExecutableJoinNode;
 use plan_types::{JoinLocations, RemoteJoinVariableSet};
+mod chunks;
 mod collect;
 mod join;
 #[cfg(test)]
@@ -168,6 +169,9 @@ pub async fn execute_join_locations(
             SpanVisibility::Internal,
             || {
                 if let ProcessResponseAs::CommandResponse { .. } = lhs_response_type {
+                    let VariableSets::Maps(variable_sets) = variable_sets else {
+                        unreachable!("command values always use variable maps")
+                    };
                     // A command's value: from `Vec<RowSet>` create
                     // `HashMap<Argument, RowSet>`, the right-hand rows parsed (with
                     // the joins of their own sub-tree), and write them into the value.
@@ -206,7 +210,7 @@ pub async fn execute_join_locations(
 /// sub-tree already done, ready to be merged into the left-hand rows.
 struct FetchedJoinNode {
     /// In the order they were sent, which is the order of the RHS `RowSet`s.
-    variable_sets: Vec<RemoteJoinVariableSet>,
+    variable_sets: VariableSets,
     location_path: Vec<collect::LocationInfo>,
     null_rows_on_path: bool,
     join_node: plan_types::RemoteJoin,
@@ -231,64 +235,54 @@ async fn fetch_join_node(
         variable_sets,
         location_path,
         null_rows_on_path,
-        mut join_node,
+        join_node,
         sub_tree,
         remote_alias,
     } = executable_join_node;
 
     // if we do not get any join arguments back, we have nothing on the RHS
     // to execute. Skip execution.
-    if variable_sets.is_empty() {
+    let count = variable_sets.len();
+    if count == 0 {
         return Ok(None);
     }
-    // Fix the order once: the variables are sent in it, and the RHS `RowSet`s
-    // come back in it.
-    let variable_sets: Vec<RemoteJoinVariableSet> = variable_sets.into_iter().collect();
+    let fetch = |batch| {
+        let query = variable_sets.query(&join_node, batch);
+        async {
+            let ndc_query = query?;
+            tracer
+                .in_span_async(
+                    "execute_remote_join_query",
+                    "Execute remote query for join",
+                    SpanVisibility::Internal,
+                    || {
+                        Box::pin(execute_ndc_query(
+                            http_context,
+                            plugins,
+                            session,
+                            request_headers,
+                            &ndc_query,
+                            &join_node.target_data_connector,
+                            execution_span_attribute,
+                            remote_alias.clone(),
+                            project_id,
+                        ))
+                    },
+                )
+                .await
+        }
+    };
 
-    // patch the target/RHS IR with variable values
-    let foreach_variables: Vec<BTreeMap<plan_types::VariableName, json::Value>> = variable_sets
-        .iter()
-        .map(|variable_set| {
-            variable_set
-                .iter()
-                .map(|(variable_name, variable)| {
-                    let mapped_variable_value = map_remote_join_variable_value_to_target_connector(
-                        &variable.value,
-                        &variable.variable_type,
-                        &join_node.object_type_field_mappings,
-                    )?;
-                    Ok((variable_name.clone(), mapped_variable_value))
-                })
-                .collect::<Result<_, _>>()
-        })
-        .collect::<Result<_, error::FieldError>>()?;
-
-    join_node.target_ndc_execution.variables = Some(foreach_variables);
-
-    let ndc_query =
-        super::ndc_request::make_ndc_query_request(join_node.target_ndc_execution.clone())?;
-
-    // execute the remote query
-    let mut target_response = tracer
-        .in_span_async(
-            "execute_remote_join_query",
-            "Execute remote query for join",
-            SpanVisibility::Internal,
-            || {
-                Box::pin(execute_ndc_query(
-                    http_context,
-                    plugins,
-                    session,
-                    request_headers,
-                    &ndc_query,
-                    &join_node.target_data_connector,
-                    execution_span_attribute,
-                    remote_alias.clone(),
-                    project_id,
-                ))
-            },
-        )
-        .await?;
+    let mut target_response = if count <= chunks::THRESHOLD {
+        fetch(0..count).await?
+    } else {
+        Box::pin(chunks::fetch(
+            count,
+            http_context.ndc_response_size_limit,
+            fetch,
+        ))
+        .await?
+    };
 
     // if the sub-tree is not empty, recursively process the sub-tree; which
     // will modify the `target_response` with all joins down the tree

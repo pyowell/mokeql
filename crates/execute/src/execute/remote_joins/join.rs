@@ -8,7 +8,7 @@ use serde_json as json;
 use std::collections::{BTreeMap, HashMap};
 
 use plan_types::{FUNCTION_IR_VALUE_COLUMN_NAME, ProcessResponseAs};
-use rowset_writer::{Leaf, RawResponse, RemoteRows, Through};
+use rowset_writer::{Leaf, RawResponse, Through};
 
 use super::collect::LocationInfo;
 use super::{collect, error};
@@ -22,13 +22,13 @@ use plan_types::{LocationKind, RemoteJoin, RemoteJoinVariableSet};
 /// A row's key is its join columns' values, in the order of the variables of
 /// the variable set (a missing column is null), as `collect` made the
 /// variable sets.
-pub(crate) fn record_remote_rows(
+pub(super) fn record_remote_rows(
     location_path: &[LocationInfo],
     null_rows_on_path: bool,
     join_node: &RemoteJoin,
     remote_alias: &str,
     lhs_response: &mut RawResponse,
-    variable_sets: Vec<RemoteJoinVariableSet>,
+    variable_sets: super::VariableSets,
     rhs_response: RawResponse,
 ) -> Result<(), error::FieldError> {
     // Upstream's join failed on a local relationship with null rows on the
@@ -52,13 +52,7 @@ pub(crate) fn record_remote_rows(
         .collect();
     // In the order the variable sets were sent, which is the order of the
     // RHS `RowSet`s.
-    let keys = variable_sets.into_iter().map(|variable_set| {
-        variable_set
-            .into_values()
-            .map(|variable| variable.value)
-            .collect()
-    });
-    let rows = RemoteRows::new(key_columns.into_values().collect(), keys, rhs_response);
+    let rows = variable_sets.remote_rows(key_columns.into_values().collect(), rhs_response);
     let path: Vec<(&str, Through)> = location_path
         .iter()
         .map(|location| {
