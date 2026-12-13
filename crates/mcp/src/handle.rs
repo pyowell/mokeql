@@ -109,7 +109,6 @@ pub async fn handle(
     headers: &HeaderMap,
     body: Bytes,
 ) -> Response {
-    let catalog = catalog.role(&session.role);
     let mcp_headers = McpHeaders::find(headers);
     if mcp_headers
         .method
@@ -144,6 +143,7 @@ pub async fn handle(
         Err(rejection) => error_response(rejection.status, rejection.id, &rejection.error),
         Ok(None) => notification_response(),
         Ok(Some((request, _))) => {
+            let catalog = catalog.role(&session.role);
             // Without a visible prompt this remains an unknown method.
             if catalog.prompts.is_some()
                 && request.method == "prompts/get"
@@ -160,20 +160,21 @@ pub async fn handle(
 /// `tools/call`: the body read and its arguments decoded under the `decode`
 /// span, then the call planned, executed and written (`call.rs`).
 async fn call_response(
-    catalog: &RoleCatalog,
+    catalog: &Catalog,
     engine: EngineContext<'_>,
     session: &Session,
     headers: &HeaderMap,
     mcp_headers: &McpHeaders<'_>,
     body: &[u8],
 ) -> Response {
+    let role = catalog.role(&session.role);
     // The whole body is the call's decode: its own span, under `mcp`.
     let read = tracing_util::global_tracer()
         .in_span(
             "decode",
             "Decode the tool call",
             tracing_util::SpanVisibility::User,
-            || tracing_util::Successful::new(read_call(catalog, &catalog.calls, mcp_headers, body)),
+            || tracing_util::Successful::new(read_call(role, &role.calls, mcp_headers, body)),
         )
         .into_inner();
     match read {
@@ -198,7 +199,7 @@ async fn call_response(
 }
 
 async fn tool_response(
-    catalog: &RoleCatalog,
+    catalog: &Catalog,
     engine: EngineContext<'_>,
     session: &Session,
     headers: &HeaderMap,
@@ -542,6 +543,20 @@ impl<'a> ReadBody<'a> for CallBody<'a> {
     }
 }
 
+/// An exact match already proves the version is ASCII. Only unexpected
+/// values need a scan to distinguish malformed from unsupported versions.
+#[inline]
+fn version_header<'a>(
+    value: &'a HeaderValue,
+    expected: &'static str,
+) -> Result<&'a str, http::header::ToStrError> {
+    if value.as_bytes() == expected.as_bytes() {
+        Ok(expected)
+    } else {
+        value.to_str()
+    }
+}
+
 /// Steps 4 to 6: the MCP headers, then the body, then `_meta`. Only borrowed `&str`
 /// and `&RawValue` are kept; nothing allocates except on the error paths (and a
 /// string with escapes, or a base64 `Mcp-Name`). `None` for a notification.
@@ -557,7 +572,6 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
     read: impl FnOnce(&'a [u8]) -> Result<B, Rejection<'a>>,
 ) -> Result<Option<(Request<'a>, B::Extra)>, Rejection<'a>> {
     // Step 4: the headers every 2026-07-28 POST must carry, and the version.
-    let mut version = "";
     let mut method_header = None;
     if LEGACY {
         // Only an `initialize` comes here with `Mcp-Method`.
@@ -570,7 +584,10 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
             method_header = Some(value);
         }
     } else {
-        let Some(header) = mcp_headers.version.and_then(|value| value.to_str().ok()) else {
+        let Some(header) = mcp_headers
+            .version
+            .and_then(|value| version_header(value, PROTOCOL_VERSION).ok())
+        else {
             return Err(Rejection::missing_header(
                 "Missing or malformed MCP-Protocol-Version header",
             ));
@@ -583,7 +600,6 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
         if header != PROTOCOL_VERSION {
             return Err(Rejection::unsupported_version(header));
         }
-        version = header;
         method_header = Some(header_method);
     }
 
@@ -630,7 +646,10 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
         ));
     }
     if LEGACY && method != "initialize" {
-        match mcp_headers.version.map(HeaderValue::to_str) {
+        match mcp_headers
+            .version
+            .map(|value| version_header(value, LEGACY_PROTOCOL_VERSION))
+        {
             None | Some(Ok(LEGACY_PROTOCOL_VERSION)) => {}
             Some(Ok(requested)) => return Err(Rejection::unsupported_version(requested)),
             Some(Err(_)) => {
@@ -679,7 +698,7 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
             "Missing params._meta[\"io.modelcontextprotocol/clientCapabilities\"]",
         ));
     }
-    if &**meta_version != version {
+    if &**meta_version != PROTOCOL_VERSION {
         return Err(Rejection::bad_request(
             Some(id),
             HEADER_MISMATCH,

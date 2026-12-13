@@ -29,6 +29,8 @@ use crate::visibility::{role_view, selectable_models};
 #[derive(Debug)]
 pub struct Catalog {
     roles: BTreeMap<Role, RoleCatalog>,
+    /// One per generation. Only a decoded tool call consults it.
+    pub(crate) results: Option<Box<crate::call::cache::Runtime>>,
     /// What a role with no entry gets: discover with only `tools: {}`, and empty lists.
     unknown_role: RoleCatalog,
 }
@@ -165,14 +167,11 @@ impl Catalog {
             ),
         >,
     ) {
-        let cache = crate::call::cache::Runtime::new(metadata, policies);
-        for role in self.roles.values_mut() {
-            role.results.clone_from(&cache);
-        }
+        self.results = crate::call::cache::Runtime::new(metadata, policies);
     }
 
     pub fn write_result_cache_metrics(&self, output: &mut String) {
-        if let Some(cache) = self.roles.values().find_map(|r| r.results.as_ref()) {
+        if let Some(cache) = &self.results {
             cache.write_metrics(output);
         }
     }
@@ -253,6 +252,7 @@ impl Catalog {
             .collect();
         let catalog = Catalog {
             roles,
+            results: None,
             unknown_role: RoleCatalog::new(
                 settings,
                 MetadataRole::Unknown,
@@ -345,7 +345,6 @@ enum MetadataRole<'a> {
 /// One role's prebuilt results and compiled tools.
 #[derive(Debug)]
 pub(crate) struct RoleCatalog {
-    pub results: Option<std::sync::Arc<crate::call::cache::Runtime>>,
     pub prompts: Option<Box<RolePrompts>>,
     pub discover: Prebuilt,
     pub tools_list: Prebuilt,
@@ -418,7 +417,6 @@ impl RoleCatalog {
             None => (IndexMap::new(), b"[]".to_vec()),
         };
         RoleCatalog {
-            results: None,
             discover: Prebuilt::scoped_result(
                 &discover,
                 settings,

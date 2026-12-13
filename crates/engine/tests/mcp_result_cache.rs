@@ -157,6 +157,26 @@ async fn run_call(
         params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}});
     }
     let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params});
+    let (response_headers, answer) = post_mcp(state, &headers, &request, tenant).await;
+    assert_eq!(answer["id"], id, "{answer}");
+    if headers.get("x-mokeql-site").is_some_and(|v| v == "broken") {
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+    } else {
+        assert!(
+            answer["result"]["structuredContent"].is_object(),
+            "{answer}"
+        );
+    }
+    assert_eq!(answer["result"]["resultType"].is_string(), modern);
+    (response_headers, answer["result"].clone())
+}
+
+async fn post_mcp(
+    state: &EngineState,
+    headers: &HeaderMap,
+    request: &Value,
+    tenant: &str,
+) -> (HeaderMap, Value) {
     let session = serde_json::from_value(
         json!({"role":"admin","variables":{"x-mokeql-role":{"Unparsed":"admin"},
             "x-mokeql-tenant":{"Unparsed":tenant}}}),
@@ -170,25 +190,56 @@ async fn run_call(
             expose_internal_errors: state.expose_internal_errors,
         },
         &session,
-        &headers,
+        headers,
         request.to_string().into(),
     )
     .await;
     let (parts, body) = response.into_parts();
     let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
     assert_eq!(parts.headers["content-length"], bytes.len().to_string());
-    let answer: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(answer["id"], id, "{answer}");
-    if headers.get("x-mokeql-site").is_some_and(|v| v == "broken") {
-        assert_eq!(answer["result"]["isError"], true, "{answer}");
-    } else {
-        assert!(
-            answer["result"]["structuredContent"].is_object(),
-            "{answer}"
-        );
+    (parts.headers, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn tools_list_leaves_the_result_cache_untouched_in_both_eras() {
+    let metadata = fixture().await;
+    for mode in [mcp::ToolMode::PerModel, mcp::ToolMode::Compact] {
+        let state = build(&metadata, mode);
+        let metrics = || {
+            let mut output = String::new();
+            state.mcp_catalog.write_result_cache_metrics(&mut output);
+            output
+        };
+        let before = metrics();
+        assert!(before.contains("event=\"miss\""));
+        for (modern, version) in [(true, "2026-07-28"), (false, "2025-11-25")] {
+            let mut headers = HeaderMap::new();
+            headers.insert("mcp-protocol-version", version.parse().unwrap());
+            let mut request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+            if modern {
+                headers.insert("mcp-method", "tools/list".parse().unwrap());
+                request["params"] = json!({"_meta":{
+                    "io.modelcontextprotocol/protocolVersion":version,
+                    "io.modelcontextprotocol/clientCapabilities":{}
+                }});
+            }
+            let (reply, answer) = post_mcp(&state, &headers, &request, "one").await;
+            assert!(answer["result"]["tools"].is_array(), "{answer}");
+            assert_eq!(reply.contains_key("etag"), modern);
+            for name in ["x-mokeql-cache", "age", "cache-control"] {
+                assert!(!reply.contains_key(name), "{name}");
+            }
+            assert!(answer["result"]["_meta"].get("cache").is_none());
+            // A malformed version must still fail header validation in either era.
+            headers.insert(
+                "mcp-protocol-version",
+                axum::http::HeaderValue::from_bytes(b"2026-07-2\xff").unwrap(),
+            );
+            let (_, error) = post_mcp(&state, &headers, &request, "one").await;
+            assert_eq!(error["error"]["code"], -32020, "{error}");
+            assert_eq!(metrics(), before);
+        }
     }
-    assert_eq!(answer["result"]["resultType"].is_string(), modern);
-    (parts.headers, answer["result"].clone())
 }
 
 #[tokio::test]

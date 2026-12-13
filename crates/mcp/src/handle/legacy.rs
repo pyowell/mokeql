@@ -39,13 +39,13 @@ use super::{
     EngineContext, McpHeaders, PrebuiltReply, ReadCall, Reply, Request, Session, ToolCall,
     envelope, error_response, notification_response, prompt_reply, read_request,
 };
-use crate::catalog::{Prebuilt, RoleCatalog};
+use crate::catalog::{Catalog, Prebuilt, RoleCatalog};
 use crate::decoded_calls::DecodedCalls;
 use crate::jsonrpc::{Era, INVALID_PARAMS, RpcError, result_head};
 
 /// Answers one legacy-era request.
 pub(super) async fn response(
-    catalog: &RoleCatalog,
+    catalog: &Catalog,
     engine: EngineContext<'_>,
     session: &Session,
     headers: &HeaderMap,
@@ -60,7 +60,7 @@ pub(super) async fn response(
         Ok(Some(read)) => read,
     };
     if request.method != "tools/call" {
-        return reply(catalog, &request);
+        return reply(catalog.role(&session.role), &request);
     }
     call_response(
         catalog,
@@ -83,7 +83,7 @@ pub(super) fn reply(catalog: &RoleCatalog, request: &Request<'_>) -> Response {
 
 /// Transports without Mcp-Name resolve the tool from the envelope, in either era.
 pub(super) async fn call_response(
-    catalog: &RoleCatalog,
+    catalog: &Catalog,
     engine: EngineContext<'_>,
     session: &Session,
     headers: &HeaderMap,
@@ -91,13 +91,14 @@ pub(super) async fn call_response(
     arguments: Option<&RawValue>,
     era: Era,
 ) -> Response {
+    let role = catalog.role(&session.role);
     // The call's decode: its own span, under `mcp`, as for a 2026-07-28 call.
     let call = tracing_util::global_tracer()
         .in_span(
             "decode",
             "Decode the tool call",
             SpanVisibility::User,
-            || Successful::new(tool_call(catalog, &catalog.calls, request, arguments)),
+            || Successful::new(tool_call(role, &role.calls, request, arguments)),
         )
         .into_inner();
     let Some((tool, call)) = call else {

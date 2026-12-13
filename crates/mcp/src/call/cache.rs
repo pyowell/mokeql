@@ -93,7 +93,7 @@ impl Runtime {
     pub(crate) fn new(
         metadata: &Arc<Metadata>,
         policies: impl IntoIterator<Item = (Model, Policy)>,
-    ) -> Option<Arc<Self>> {
+    ) -> Option<Box<Self>> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         if std::env::var_os("MOKEQL_CACHE").is_some_and(|v| v == "off") {
             return None;
@@ -155,7 +155,7 @@ impl Runtime {
                 )
             })
             .collect();
-        Some(Arc::new(Self {
+        Some(Box::new(Self {
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             metadata: metadata.clone(),
             policies,
