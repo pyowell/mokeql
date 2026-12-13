@@ -1,0 +1,42 @@
+{
+  "name": "remote_joins_large",
+  "description": "The one_remote query over 1,000 and 10,000 distinct AlbumId values. Synthetic tracks with negative IDs sort before Chinook and match one album each across the two connector links.",
+  "endpoint": "/graphql",
+  "requests": [
+    {
+      "name": "albums_1000",
+      "query": "query Albums1000 { Track(limit: 1000, order_by: {TrackId: Asc}) { TrackId Name Album { AlbumId Title } } }"
+    },
+    {
+      "name": "albums_10000",
+      "query": "query Albums10000 { Track(limit: 10000, order_by: {TrackId: Asc}) { TrackId Name Album { AlbumId Title } } }"
+    }
+  ],
+  "warmup": { "requests": 10 },
+  "measure": { "requests": 200 },
+  "profiles": [
+    { "name": "one-core-c1", "concurrency": 1, "engine_cores": "one" },
+    { "name": "one-core-c8", "concurrency": 8, "engine_cores": "one" }
+  ],
+  "stack": {
+    "compose": {
+      "file": "crates/latency-harness/workloads/remote_joins_large/compose.yaml",
+      "services": ["postgres", "postgres_connector_ndc_v01"],
+      "ready": ["http://localhost:8080/capabilities"]
+    },
+    "engine": {
+      "metadata": [
+        "crates/latency-harness/workloads/remote_joins/metadata.json",
+        "crates/engine/tests/execute/common_metadata/two_postgres_connector_schema.json"
+      ],
+      "authn_config": "static/auth/noauth_config_v3.json",
+      "port": 3000,
+      "env": {
+        "OTEL_TRACES_SAMPLER": "parentbased_always_off",
+        "OTEL_BSP_SCHEDULE_DELAY": "200",
+        "OTEL_BSP_MAX_QUEUE_SIZE": "65536",
+        "OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "4096"
+      }
+    }
+  }
+}

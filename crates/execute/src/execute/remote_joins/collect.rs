@@ -5,14 +5,14 @@
 //! then traverses the response to collect all the values defined in the
 //! relationship field mapping.
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use metadata_resolve::QualifiedTypeReference;
 use metadata_resolve::data_connectors::CommandsResponseConfig;
 use nonempty::NonEmpty;
 use serde_json as json;
 use std::collections::{BTreeMap, HashSet};
 
-use super::error;
+use super::{chunks::VariableSets, error};
 use plan_types::{CommandReturnKind, ProcessResponseAs, VariableName};
 use plan_types::{FUNCTION_IR_VALUE_COLUMN_NAME, RemoteJoinVariable};
 use plan_types::{
@@ -26,12 +26,35 @@ pub(crate) struct ExecutableJoinNode {
     pub(crate) join_node: RemoteJoin,
     pub(crate) remote_alias: String,
     pub(crate) location_path: Vec<LocationInfo>,
-    pub(crate) variable_sets: HashSet<RemoteJoinVariableSet>,
+    pub(super) variable_sets: VariableSets,
     /// Whether a local relationship on the way to the join had null rows in
     /// some left-hand row: upstream's join failed on it ("expected row;
     /// encountered null") once it had rows to join, so the join does too.
     pub(crate) null_rows_on_path: bool,
     pub(crate) sub_tree: JoinLocations,
+}
+
+fn collect_column(
+    response: &rowset_writer::RawResponse,
+    field: &JoinField<'_>,
+) -> Result<VariableSets, error::FieldError> {
+    // Keys are distinct column values, bounded by the left row count.
+    // Keep first occurrence order so identical inputs can share flights.
+    let mut values = IndexSet::new();
+    for set in response.rowsets() {
+        for row in set.rows.iter().flatten() {
+            values.insert(column_value(
+                response.body(),
+                row,
+                field.source_field_alias,
+            )?);
+        }
+    }
+    Ok(VariableSets::Column {
+        name: field.variable_name.clone(),
+        field_type: field.field_type.clone(),
+        values,
+    })
 }
 
 /// Indicates a field alias which might have more nesting inside
@@ -103,7 +126,7 @@ fn collect_argument_from_rows(
     lhs_response_type: &ProcessResponseAs,
     join_fields: &Vec<JoinField<'_>>,
     path: &[LocationInfo],
-) -> Result<(HashSet<RemoteJoinVariableSet>, bool), error::FieldError> {
+) -> Result<(VariableSets, bool), error::FieldError> {
     let mut arguments = HashSet::new();
     let mut null_rows = false;
     let body = lhs_response.body();
@@ -120,6 +143,15 @@ fn collect_argument_from_rows(
                             &mut arguments,
                             &mut null_rows,
                         )?;
+                        // Only switch once we know the *distinct* count.
+                        // Revisit the prefix for first occurrence order.
+                        if arguments.len() > super::chunks::THRESHOLD
+                            && path.is_empty()
+                            && let [field] = join_fields.as_slice()
+                        {
+                            drop(arguments);
+                            return Ok((collect_column(lhs_response, field)?, false));
+                        }
                     }
                     ProcessResponseAs::Aggregates => {
                         return Err(error::FieldInternalError::InternalGeneric {
@@ -155,7 +187,10 @@ fn collect_argument_from_rows(
             }
         }
     }
-    Ok((arguments, null_rows))
+    Ok((
+        VariableSets::Maps(arguments.into_iter().collect()),
+        null_rows,
+    ))
 }
 
 /// From each row gather arguments based on join fields
@@ -272,10 +307,7 @@ pub(crate) fn extract_raw_variable_set(
         variable_name,
     } in join_fields
     {
-        let value = match row.get(body, source_field_alias.0.as_str()) {
-            Some(cell) => cell.to_value()?,
-            None => json::Value::Null,
-        };
+        let value = column_value(body, row, source_field_alias)?;
         variable_set.insert(
             variable_name.clone(),
             RemoteJoinVariable {
@@ -285,6 +317,15 @@ pub(crate) fn extract_raw_variable_set(
         );
     }
     Ok(variable_set)
+}
+
+fn column_value(
+    body: &[u8],
+    row: &rowset_writer::RawRow,
+    alias: &SourceFieldAlias,
+) -> Result<json::Value, json::Error> {
+    row.get(body, &alias.0)
+        .map_or(Ok(json::Value::Null), |cell| cell.to_value())
 }
 
 /// Get all the field aliases in LHS used for the join (i.e. fields used in the
