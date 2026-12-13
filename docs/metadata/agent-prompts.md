@@ -77,8 +77,8 @@ call. The `user` role sees only `weekly_report` and has no skills capability.
   `[A-Za-z_][A-Za-z0-9_]*` and have at most 128 bytes.
 - Write `{{argName}}` exactly. Repeat a placeholder to insert the value
   again. Write `{{{{` for literal `{{`. Each declaration needs at least one
-  placeholder and each placeholder needs a declaration. Invalid metadata
-  stops loading with the object location and the reason.
+  placeholder and each placeholder needs a declaration. At startup, invalid
+  metadata stops loading with the object location and the reason.
 - Every MCP argument value travels as a JSON **string**. The prompt list
   gives the expected type in each argument's description. Omit an optional
   argument to insert the empty string. Missing required, extra, repeated

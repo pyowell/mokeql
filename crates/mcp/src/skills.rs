@@ -17,6 +17,7 @@ const MIME_TYPE: &str = "text/markdown";
 #[derive(Debug)]
 pub(crate) struct RoleSkills {
     pub list: Prebuilt,
+    /// Keyed by exact file URI, one per visible prompt with no required arguments.
     pub by_uri: BTreeMap<Box<str>, Prebuilt>,
 }
 

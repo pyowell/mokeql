@@ -48,6 +48,7 @@ struct Argument {
 /// Each slot inserts one argument at a UTF-8 boundary in that same text.
 #[derive(Debug, PartialEq, Eq)]
 struct Template {
+    /// Keyed by argument name, at most MAX_ARGUMENTS declarations per template.
     arguments: IndexMap<String, Argument>,
     text: String,
     slots: Vec<Slot>,
@@ -132,6 +133,7 @@ impl Kind {
 pub(crate) struct RolePrompts {
     pub list: Prebuilt,
     pub skills: Option<RoleSkills>,
+    /// Keyed by prompt name, one entry per visible declaration in this generation.
     allowed: BTreeMap<Box<str>, RolePrompt>,
 }
 
@@ -243,6 +245,7 @@ struct GetRequest {
 
 #[derive(Deserialize)]
 struct GetParams {
+    /// Keyed by argument name, at most MAX_ARGUMENTS entries for this request.
     #[serde(default, deserialize_with = "read_arguments")]
     arguments: BTreeMap<String, String>,
 }
