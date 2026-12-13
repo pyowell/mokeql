@@ -342,7 +342,7 @@ impl Writer {
                     let result = event
                         .line(&mut buffer)
                         .and_then(|()| sink.write_all(&buffer));
-                    // Never report a sink's free-form error (or retry a partial line).
+                    // Never print a sink error or replay the record after write_all fails.
                     let counter = if result.is_ok() {
                         &WRITTEN
                     } else {
@@ -376,7 +376,9 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{body::Body, http::Request};
     use std::sync::mpsc::{Receiver, channel};
+    use tower::ServiceExt as _;
 
     async fn protected_mcp(scope: &str) -> (axum::Router, String) {
         use axum::{Json, Router, routing::get};
@@ -446,11 +448,24 @@ mod tests {
         (crate::get_mcp_route(state, &[], 1024 * 1024), token)
     }
 
+    async fn dispatch_mcp(
+        app: axum::Router,
+        request: Request<Body>,
+        log: &Log,
+    ) -> axum::response::Response<crate::serve::TrackedBody> {
+        crate::serve::Tracked {
+            audit: Guard::start(Some(log), request.uri().path()),
+            future: app.oneshot(request),
+            in_flight: None,
+            http2: false,
+        }
+        .await
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn oauth_scope_denial_reports_the_resolved_role_without_claims() {
-        use axum::{body::Body, http::Request};
         use serde_json::Value;
-        use tower::ServiceExt as _;
 
         let (app, token) = protected_mcp("secret-scope").await;
         let request = Request::post("/mcp")
@@ -460,14 +475,7 @@ mod tests {
             .unwrap();
         let (lines, received) = channel();
         let (log, writer) = Writer::start(TestSink { stall: None, lines }).unwrap();
-        let response = crate::serve::Tracked {
-            future: app.oneshot(request),
-            audit: Guard::start(Some(&log), "/mcp"),
-            in_flight: None,
-            http2: false,
-        }
-        .await
-        .unwrap();
+        let response = dispatch_mcp(app, request, &log).await;
         assert_eq!(response.status(), 403);
         assert!(
             response.headers()["www-authenticate"]
@@ -500,9 +508,6 @@ mod tests {
 
     #[tokio::test]
     async fn queued_http_event_keeps_only_the_authorized_role_as_text() {
-        use axum::{body::Body, http::Request};
-        use tower::ServiceExt as _;
-
         let (app, token) = protected_mcp("mokeql:read secret-scope").await;
         let request = Request::post("/mcp")
             .header("authorization", format!("Bearer {token}"))
@@ -514,14 +519,7 @@ mod tests {
             ))
             .unwrap();
         let (log, events) = capture_queue();
-        let response = crate::serve::Tracked {
-            future: app.oneshot(request),
-            audit: Guard::start(Some(&log), "/mcp"),
-            in_flight: None,
-            http2: false,
-        }
-        .await
-        .unwrap();
+        let response = dispatch_mcp(app, request, &log).await;
         assert_eq!(response.status(), 200);
         let body = axum::body::to_bytes(Body::new(response.into_body()), 4096)
             .await

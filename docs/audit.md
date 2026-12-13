@@ -84,8 +84,9 @@ The node exports four unlabelled counters at `/metrics`.
 - `mokeql_audit_written_total` counts completed writes.
 - `mokeql_audit_dropped_total` counts events refused by a full or closed
   channel and queued events abandoned at the shutdown deadline.
-- `mokeql_audit_write_failures_total` counts failed records. No retry follows
-  a failed or partial write.
+- `mokeql_audit_write_failures_total` counts failed records. The writer
+  continues short writes and retries interrupted ones. After a terminal
+  error it never replays the record. A partial line can remain in stdout.
 - `mokeql_audit_drain_timeouts_total` counts expired shutdown waits.
 
 After connections finish, shutdown waits up to 250 ms for the writer.

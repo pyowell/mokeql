@@ -2,10 +2,12 @@
 #![cfg(unix)]
 
 use std::net::{SocketAddr, TcpListener};
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::{EncodingKey, Header, encode};
+use rustix::process::Signal;
 use serde_json::{Value, json};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_mokeql");
@@ -16,7 +18,6 @@ enum Input {
 }
 
 fn check_exit(status: ExitStatus) {
-    use std::os::unix::process::ExitStatusExt as _;
     if let Some(signal) = status.signal() {
         panic!("infrastructure failure: server terminated by signal {signal}");
     }
@@ -31,9 +32,26 @@ struct Node {
 }
 
 impl Drop for Node {
+    #[allow(clippy::print_stderr)]
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Check for a crash before our own cleanup can mask the signal.
+        let status = if let Ok(Some(status)) = self.child.try_wait() {
+            status
+        } else {
+            let killed = self.child.kill().is_ok();
+            let Ok(status) = self.child.wait() else {
+                return;
+            };
+            if killed && status.signal() == Some(Signal::KILL.as_raw()) {
+                return;
+            }
+            status
+        };
+        if !std::thread::panicking() {
+            check_exit(status);
+        } else if let Some(signal) = status.signal() {
+            eprintln!("infrastructure failure: server terminated by signal {signal}");
+        }
     }
 }
 
@@ -90,7 +108,7 @@ impl Node {
         input: Option<Input>,
     ) -> Self {
         let address = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
+            .expect("infrastructure failure reserving the server port")
             .local_addr()
             .unwrap();
         command
@@ -144,7 +162,9 @@ impl Node {
         )
         .unwrap();
         let mut node = Self {
-            child: command.spawn().unwrap(),
+            child: command
+                .spawn()
+                .expect("infrastructure failure starting the test server"),
             address,
             token,
             client: reqwest::Client::builder()
@@ -154,12 +174,8 @@ impl Node {
         };
         if let Some(input) = stdin {
             use std::io::Write as _;
-            node.child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
+            let mut pipe = node.child.stdin.take().unwrap();
+            node.checked(pipe.write_all(input.as_bytes()));
         }
         let started = Instant::now();
         while node
@@ -239,6 +255,16 @@ impl Node {
         assert_eq!(ids.len(), events.len(), "duplicate audit request ID");
         (events, err)
     }
+}
+
+#[tokio::test]
+#[should_panic(expected = "infrastructure failure: server terminated by signal 9")]
+async fn teardown_reports_an_unexpected_server_signal() {
+    let mut node = Node::start(BINARY, true).await;
+    node.child.kill().unwrap();
+    let status = node.child.wait().unwrap();
+    assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
+    drop(node);
 }
 
 #[tokio::test]
@@ -458,44 +484,59 @@ async fn concurrent_http_200_outcomes_belong_to_their_callers() {
 #[tokio::test]
 async fn early_denials_and_malformed_requests_never_trust_input() {
     let mut node = Node::start(BINARY, true).await;
-    for path in ["/graphql", "/mcp"] {
+    let mut cases = Vec::new();
+    for (path, bad_body) in [("/graphql", "malformed"), ("/mcp", "json_rpc_error")] {
         let url = format!("http://{}{path}", node.address);
-        let denied = node
-            .send(node.client.post(url).bearer_auth("secret-token"))
-            .await;
-        assert_eq!(denied.status(), 400);
-        let denied = node
-            .send(node.post(path).header("x-mokeql-role", "secret-role"))
-            .await;
-        assert_eq!(denied.status(), 401);
-        let request = node
-            .post(path)
-            .header("content-type", "application/json")
-            .body("{secret-body");
-        assert_eq!(node.send(request).await.status(), 400);
+        cases.extend([
+            (
+                node.client.post(url).bearer_auth("secret-token"),
+                400,
+                "denied",
+                None,
+            ),
+            (
+                node.post(path).header("x-mokeql-role", "secret-role"),
+                401,
+                "denied",
+                None,
+            ),
+            (
+                node.post(path)
+                    .header("content-type", "application/json")
+                    .body("{secret-body"),
+                400,
+                bad_body,
+                Some("user"),
+            ),
+        ]);
     }
-    let request = node.post("/mcp").header("origin", "https://secret.invalid");
-    assert_eq!(node.send(request).await.status(), 403);
-    let request = node.mcp("secret-method", false, json!({"secret-param":true}));
-    let response = node.send(request).await;
-    assert_eq!(response.status(), 200);
+    cases.extend([
+        (
+            node.post("/mcp").header("origin", "https://secret.invalid"),
+            403,
+            "denied",
+            None,
+        ),
+        (
+            node.mcp("secret-method", false, json!({"secret-param":true})),
+            200,
+            "json_rpc_error",
+            Some("user"),
+        ),
+    ]);
+    let mut expected = Vec::new();
+    for (request, status, outcome, role) in cases {
+        assert_eq!(node.send(request).await.status(), status);
+        expected.push((status, outcome, role));
+    }
     let mut records = node.records().await;
     records.sort_by_key(|event| event["request_id"].as_u64().unwrap());
     assert_eq!(records.len(), 8);
-    for (i, event) in records.iter().enumerate() {
-        assert_eq!(
-            event["outcome"],
-            match i {
-                2 => "malformed",
-                5 | 7 => "json_rpc_error",
-                _ => "denied",
-            }
-        );
-        if matches!(i, 2 | 5 | 7) {
-            assert_eq!(event["role"], "user");
-        } else {
-            assert!(event["role"].is_null());
-        }
+    assert_eq!(records.len(), expected.len());
+    for (event, (status, outcome, role)) in records.iter().zip(expected) {
+        assert_eq!(event["status"], status);
+        assert_eq!(event["outcome"], outcome);
+        assert_eq!(event["role"], json!(role));
     }
 }
 
