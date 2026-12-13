@@ -2,7 +2,10 @@
 
 mod agent_context;
 mod agent_prompt;
+mod cache_policy;
 mod glossary;
+
+pub use cache_policy::{CacheKeySpec, CachePolicy};
 
 use anyhow::{Result, ensure};
 use mcp::McpSettings;
@@ -18,19 +21,24 @@ pub struct Extensions {
     mcp: Option<McpConfig>,
     contexts: Vec<Located<agent_context::Definition>>,
     prompts: Vec<Located<agent_prompt::Definition>>,
+    policies: Vec<Located<cache_policy::Definition>>,
     glossaries: Vec<Located<glossary::Definition>>,
 }
 
-/// Effective catalog settings. A role without an override uses the defaults.
+/// Resolved MokeQL kinds. A role without a catalog override uses the defaults.
 #[derive(Debug, Default)]
 pub struct Resolved {
     pub defaults: McpSettings,
     pub roles: BTreeMap<Role, McpSettings>,
+    /// At most one policy per qualified model, independent of session count.
+    pub cache_policies:
+        BTreeMap<metadata_resolve::Qualified<open_dds::models::ModelName>, CachePolicy>,
 }
 
 impl Extensions {
     pub fn resolve(self, metadata: &metadata_resolve::Metadata) -> Result<Resolved> {
         let mut resolved = Resolved::default();
+        cache_policy::resolve(self.policies, metadata, &mut resolved)?;
         agent_prompt::resolve(self.prompts, metadata, &mut resolved.defaults)?;
         if let Some(config) = self.mcp {
             config.defaults.apply(metadata, &mut resolved.defaults)?;
@@ -255,6 +263,13 @@ const SUPERGRAPH: &[Kind] = &[Kind {
     },
 }];
 const SUBGRAPH: &[Kind] = &[
+    Kind {
+        name: "CachePolicy",
+        register: |extensions, at, graph, value| {
+            extensions.policies.push(located(at, graph, value)?);
+            Ok(())
+        },
+    },
     Kind {
         name: "AgentPrompt",
         register: |extensions, at, graph, value| {
