@@ -168,24 +168,21 @@ impl Runtime {
     }
 
     pub(crate) fn write_metrics(&self, output: &mut String) {
-        // Each Prometheus family must be contiguous, including its TYPE line.
-        output.push_str("# TYPE mokeql_result_cache_total counter\n");
-        self.write_family(output, Counters::write_prometheus);
-        output.push_str("# TYPE mokeql_result_cache_evictions_total counter\n");
-        self.write_family(output, Counters::write_evictions);
+        self.write_prometheus(output, false);
     }
 
-    fn write_family(&self, output: &mut String, write: fn(&Counters, &mut String, &str, &str)) {
-        for (role, models) in &self.counters {
-            for (model, counters) in models {
-                write(
-                    counters,
-                    output,
-                    &format!("{}.{}", model.subgraph, model.name),
-                    &role.0,
-                );
-            }
-        }
+    /// Enable role labels only when access to the metrics route is restricted.
+    pub fn write_prometheus(&self, output: &mut String, role_labels: bool) {
+        let rows = self.counters.iter().flat_map(|(role, models)| {
+            models.iter().map(move |(model, counters)| {
+                (
+                    format!("{}.{}", model.subgraph, model.name),
+                    role.0.as_str(),
+                    counters.as_ref(),
+                )
+            })
+        });
+        mokeql_cache::write_result_cache_metrics(output, role_labels, rows);
     }
 
     // Check a per-model tool by borrowed name before allocating the cache

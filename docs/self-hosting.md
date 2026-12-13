@@ -422,6 +422,8 @@ Size limits are in bytes.
 | `--request-body-limit` | `REQUEST_BODY_LIMIT` | `10485760` (10 MiB) | Maximum request body on base routes and `/mcp`. |
 | `--ndc-response-size-limit` | `NDC_RESPONSE_SIZE_LIMIT` | `31457280` (30 MiB) | Maximum response from a data connector. |
 | `--coalesce` | `MOKEQL_COALESCE` | `on` | Share identical in-flight connector queries. Only the exact value `off` disables this. |
+| `--cache` | `MOKEQL_CACHE` | `on` | Allow [CachePolicy](metadata/cache-policy.md) for MCP reads. Only the exact value `off` disables result caching and its metrics. Models without a policy stay uncached. |
+| `--metrics-role-labels` | `MOKEQL_METRICS_ROLE_LABELS` | `off` | Set to `on` to expose configured role names on both result-cache counters. **Enable only when a network allow list or authentication protects `/metrics`.** |
 | — | `MOKEQL_AUDIT_LOG` | `off` | Set to `on` for the [HTTP audit log](audit.md) on stdout. Unrecognized values warn and leave auditing off. |
 | `--max-connections` | `MOKEQL_MAX_CONNECTIONS` | `65536` | Open connections per node, including idle ones. |
 | `--max-in-flight` | `MOKEQL_MAX_IN_FLIGHT` | `256` | Requests a node can serve concurrently before queueing. |
@@ -537,6 +539,8 @@ authentication.
 | --- | --- |
 | `GET /health` | HTTP 200 below the connection bound. At the bound it returns an empty 503, even on an existing connection. The probe's own connection counts. A full admission queue alone leaves health at 200. |
 | `GET /metrics` | Prometheus text for connections, admission, the verified-token cache and, when enabled, coalescing. Available even on a full node. |
+| `mokeql_result_cache_total{model,event}` | Hits, misses, bypasses and coalesced calls for models with a policy. Counts sum across roles by default and reset on reload. |
+| `mokeql_result_cache_evictions_total{model,cause}` | Evictions due to expiry, size pressure or local writes. Counts sum across roles by default and reset on reload. |
 | `Server-Timing` | Stage durations in milliseconds, including `admission_wait` when queued. `total` ends before writing the response body. Measure end-to-end latency at the client. |
 
 Overload responses carry HTTP 503, `Retry-After: 1` and

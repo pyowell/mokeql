@@ -28,6 +28,25 @@ use crate::{
 use super::types::RequestType;
 
 pub fn get_base_routes(state: EngineState, request_body_limit: usize) -> Router {
+    state.into_base_routes(request_body_limit, false)
+}
+
+impl EngineState {
+    /// Bind the metrics policy once per generation. Only protected deployments
+    /// should expose role names on the unauthenticated metrics route.
+    pub fn into_base_routes(self, request_body_limit: usize, metrics_role_labels: bool) -> Router {
+        let metrics_route = Router::new()
+            .route("/metrics", get(metrics::handle_metrics))
+            .with_state(metrics::Metrics {
+                flights: self.http_context.ndc_flights.clone(),
+                cache: self.mcp_catalog.result_cache().cloned(),
+                role_labels: metrics_role_labels,
+            });
+        base_routes(self, request_body_limit, metrics_route)
+    }
+}
+
+fn base_routes(state: EngineState, request_body_limit: usize, metrics_route: Router) -> Router {
     let graphql_ws_route = Router::new()
         .route("/graphql", get(handle_websocket_request))
         .layer(axum::middleware::from_fn(|request, next| {
@@ -83,14 +102,6 @@ pub fn get_base_routes(state: EngineState, request_body_limit: usize) -> Router 
 
     // MokeQL: a full node answers 503 (#175).
     let health_route = Router::new().route("/health", get(health::handle_health));
-
-    // MokeQL: the node's counters (#166).
-    let metrics_route = Router::new()
-        .route("/metrics", get(metrics::handle_metrics))
-        .with_state((
-            state.http_context.ndc_flights.clone(),
-            state.mcp_catalog.clone(),
-        ));
 
     let pre_route_router = Router::new()
         .route("/*path", axum::routing::any(pre_route_handler))

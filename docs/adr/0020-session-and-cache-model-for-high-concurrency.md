@@ -275,3 +275,4 @@ These are for Paul. Each is decided later, not here.
 - [As built: the load test caps TIME_WAIT itself, and the load generator's bind failures are infrastructure (#184)](0020/as-built/184-time-wait-cap-and-load-generator-failures.md)
 - [As built: per-node connector limits and idle connections (#213)](0020/as-built/213-connector-limits.md)
 - [As built: NDC connector transport (#232)](0020/as-built/232-connector-transport.md)
+- [As built: opt-in role labels for result-cache counters (#236)](0020/as-built/236-metrics-role-labels.md)

@@ -195,7 +195,7 @@ impl Engine {
     }
 
     async fn launch(command: Command, metadata: &Value, auth: &Value) -> (Self, Duration) {
-        Self::launch_with_log(command, metadata, auth, None).await
+        Self::launch_with_log(command, metadata, auth, None, &[]).await
     }
 
     async fn launch_with_log(
@@ -203,6 +203,7 @@ impl Engine {
         metadata: &Value,
         auth: &Value,
         stderr: Option<Stdio>,
+        env: &[(&str, &str)],
     ) -> (Self, Duration) {
         let files = tempfile::tempdir().expect("infrastructure failure creating engine directory");
         let dir = files.path();
@@ -217,6 +218,7 @@ impl Engine {
         let start = Instant::now();
         let child = command
             .env_clear()
+            .envs(env.iter().copied())
             .current_dir(dir)
             .args(["--host", "127.0.0.1", "--port", &address.port().to_string()])
             .args([
@@ -341,8 +343,8 @@ impl Engine {
         }
     }
 
-    async fn metric(&self, name: &str) -> u64 {
-        let text = reqwest::get(format!("http://{}/metrics", self.address))
+    async fn metrics(&self) -> String {
+        reqwest::get(format!("http://{}/metrics", self.address))
             .await
             .inspect_err(|_| self.running())
             .unwrap()
@@ -350,8 +352,13 @@ impl Engine {
             .unwrap()
             .text()
             .await
-            .unwrap();
-        text.lines()
+            .unwrap()
+    }
+
+    async fn metric(&self, name: &str) -> u64 {
+        self.metrics()
+            .await
+            .lines()
             .find_map(|line| {
                 let (key, value) = line.split_once(' ')?;
                 (key == name).then(|| value.parse().unwrap())
@@ -375,6 +382,69 @@ impl Engine {
 #[cfg(target_os = "linux")]
 #[path = "metadata_reload/traffic.rs"]
 mod traffic;
+
+#[tokio::test]
+async fn result_cache_role_labels_follow_startup_options_across_sighup() {
+    let mut graph = graph();
+    let _gate = connector(&mut graph).await;
+    graph["subgraphs"][0]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind":"CachePolicy", "version":"v1",
+            "definition":{"target":{"model":"Notes"},"ttl":"30s","mode":"always"}
+        }));
+    for (env, flag, labels) in [
+        (None, None, false),
+        (Some("on"), None, true),
+        (Some("on"), Some("off"), false),
+        (Some("off"), Some("on"), true),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mokeql"));
+        if let Some(value) = flag {
+            command.args(["--metrics-role-labels", value]);
+        }
+        let vars = env.map(|value| ("MOKEQL_METRICS_ROLE_LABELS", value));
+        let (engine, _) =
+            Engine::launch_with_log(command, &graph, &noauth("editor"), None, vars.as_slice())
+                .await;
+        let mut socket = engine.connect().await;
+        for generation in 1..=2 {
+            if generation == 2 {
+                engine.reload(&graph, generation).await;
+            }
+            for status in ["miss", "hit", "hit"] {
+                let reply = answer(&mut socket, call("query_notes")).await;
+                assert_eq!(
+                    reply["result"]["_meta"]["cache"]["status"], status,
+                    "{reply}"
+                );
+            }
+            let metrics = engine.metrics().await;
+            let samples = if labels {
+                &[(",role=\"editor\"", 2, 1), (",role=\"user\"", 0, 0)][..]
+            } else {
+                assert!(!metrics.contains("role="), "{metrics}");
+                &[("", 2, 1)][..]
+            };
+            for (role, hits, misses) in samples {
+                for (event, count) in [("hit", hits), ("miss", misses)] {
+                    let expected = format!(
+                        r#"mokeql_result_cache_total{{model="default.Notes"{role},event="{event}"}} {count}"#
+                    );
+                    assert!(
+                        metrics.lines().any(|line| line == expected),
+                        "{expected} missing from {metrics}"
+                    );
+                }
+                let eviction = format!(
+                    r#"mokeql_result_cache_evictions_total{{model="default.Notes"{role},cause="size"}} 0"#
+                );
+                assert!(metrics.lines().any(|line| line == eviction), "{metrics}");
+            }
+        }
+    }
+}
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -645,6 +715,7 @@ async fn a_stalled_diagnostic_reader_cannot_block_reload_or_retry() {
         &graph,
         &noauth("editor"),
         Some(writer.into()),
+        &[],
     )
     .await;
     check_retry_without_logs(&engine, &graph).await;
@@ -658,6 +729,7 @@ async fn a_closed_diagnostic_pipe_does_not_stop_serving_or_retry() {
         &graph,
         &noauth("editor"),
         Some(Stdio::piped()),
+        &[],
     )
     .await;
     drop(engine.child.lock().unwrap().stderr.take().unwrap());

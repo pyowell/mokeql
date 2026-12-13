@@ -4,9 +4,7 @@
 use axum::Router;
 use engine::{EngineState, StartupError};
 
-use super::{
-    ServerOptions, admission_layer_with, get_base_routes, get_jsonapi_route, get_mcp_route,
-};
+use super::{ServerOptions, admission_layer_with, get_jsonapi_route, get_mcp_route};
 
 pub(super) fn install(
     server: &ServerOptions,
@@ -19,8 +17,11 @@ pub(super) fn install(
     let admission = admission_layer_with(server.admission.limits());
     let limit = server.request_body_limit;
     let origins = server.cors_allow_origin.clone();
+    let metrics_role_labels = server.metrics_role_labels;
     let bind = move |state: EngineState| {
-        let mut app = get_base_routes(state.clone(), limit)
+        let mut app = state
+            .clone()
+            .into_base_routes(limit, metrics_role_labels)
             .merge(get_jsonapi_route(state.clone()))
             .merge(get_mcp_route(state, &origins, limit));
         if let Some(routes) = &introspection {

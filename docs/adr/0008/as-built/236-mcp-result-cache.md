@@ -41,7 +41,7 @@ installation. The loader still validates metadata and emits its own
 plugin warning. Each catalog exposes one shareable runtime handle,
 including a store and generation for namespaced keys. GraphQL does
 not use this cache. The [TCP test](../../../../crates/engine/tests/mcp_result_cache.rs)
-checks the real routes, including per-model and per-role metrics.
+checks the real routes, including per-model metrics.
 
 ## What can share a result
 
@@ -70,11 +70,15 @@ reply. Only a successful write of all roots can fill an entry. A **bypass
 reason** explains a covered request that could not read or retain a result.
 An uncovered request has no cache status. A joined flight counts toward
 the status returned to that caller and the separate coalesced count.
-The hit ratio is hits divided by hits plus misses. The metrics route exposes hit, miss, coalesced and bypass counts under
-`mokeql_result_cache_total`. The `cause` label of
-`mokeql_result_cache_evictions_total` distinguishes `expired`, `size`
-and `write`. A reload creates a fresh catalog
-and cache. Outstanding fills can only write into their original cache.
+The hit ratio is hits divided by hits plus misses. By default, `/metrics`
+sums counters across roles at scrape time. It reports
+`mokeql_result_cache_total{model,event}` for hits, misses, coalesced calls
+and bypasses, and `mokeql_result_cache_evictions_total{model,cause}` for
+`expired`, `size` and `write`. Enable [per-role labels](../../0020/as-built/236-metrics-role-labels.md)
+with `--metrics-role-labels on` or `MOKEQL_METRICS_ROLE_LABELS=on` only
+when a network allow list or authentication protects `/metrics`. Reload
+keeps the setting and creates a fresh catalog, counters and cache.
+Outstanding fills can only write into their original cache.
 
 ## Memory at high concurrency
 

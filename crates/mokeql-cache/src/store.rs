@@ -69,37 +69,75 @@ fn escape(label: &str) -> String {
         .replace('\n', "\\n")
 }
 
-impl Counters {
-    pub fn bypasses(&self) -> u64 {
-        self.bypasses.load(Relaxed)
+/// Scrape-local sums, bounded by configured models × roles. No session data.
+#[derive(Default)]
+struct Totals {
+    hits: u128,
+    misses: u128,
+    coalesced: u128,
+    bypasses: u128,
+    expired: u128,
+    size: u128,
+    invalidated: u128,
+}
+
+/// Group by model, adding the role to the grouping key only for protected scrapes.
+pub fn write_result_cache_metrics<'a>(
+    output: &mut String,
+    role_labels: bool,
+    counters: impl IntoIterator<Item = (String, &'a str, &'a Counters)>,
+) {
+    let mut totals = std::collections::BTreeMap::<_, Totals>::new();
+    for (model, role, counts) in counters {
+        let mut labels = format!(r#"model="{}""#, escape(&model));
+        if role_labels {
+            write!(labels, r#",role="{}""#, escape(role)).unwrap();
+        }
+        let sum = totals.entry(labels).or_default();
+        sum.hits += u128::from(counts.hits.load(Relaxed));
+        sum.misses += u128::from(counts.misses.load(Relaxed));
+        sum.coalesced += u128::from(counts.coalesced.load(Relaxed));
+        sum.bypasses += u128::from(counts.bypasses.load(Relaxed));
+        sum.expired += u128::from(counts.expired.load(Relaxed));
+        sum.size += u128::from(counts.size.load(Relaxed));
+        sum.invalidated += u128::from(counts.invalidated.load(Relaxed));
     }
 
-    pub fn write_prometheus(&self, output: &mut String, model: &str, role: &str) {
-        let (model, role) = (escape(model), escape(role));
+    // Each Prometheus family must be contiguous, including its TYPE line.
+    output.push_str("# TYPE mokeql_result_cache_total counter\n");
+    for (labels, sum) in &totals {
         for (event, value) in [
-            ("hit", &self.hits),
-            ("miss", &self.misses),
-            ("coalesced", &self.coalesced),
-            ("bypass", &self.bypasses),
+            ("hit", sum.hits),
+            ("miss", sum.misses),
+            ("coalesced", sum.coalesced),
+            ("bypass", sum.bypasses),
         ] {
             writeln!(
                 output,
-                "mokeql_result_cache_total{{model=\"{model}\",role=\"{role}\",event=\"{event}\"}} {}",
-                value.load(Relaxed)
+                r#"mokeql_result_cache_total{{{labels},event="{event}"}} {value}"#
             )
             .unwrap();
         }
     }
-
-    pub fn write_evictions(&self, output: &mut String, model: &str, role: &str) {
-        let (model, role) = (escape(model), escape(role));
+    output.push_str("# TYPE mokeql_result_cache_evictions_total counter\n");
+    for (labels, sum) in &totals {
         for (cause, value) in [
-            ("expired", &self.expired),
-            ("size", &self.size),
-            ("write", &self.invalidated),
+            ("expired", sum.expired),
+            ("size", sum.size),
+            ("write", sum.invalidated),
         ] {
-            writeln!(output, "mokeql_result_cache_evictions_total{{model=\"{model}\",role=\"{role}\",cause=\"{cause}\"}} {}", value.load(Relaxed)).unwrap();
+            writeln!(
+                output,
+                r#"mokeql_result_cache_evictions_total{{{labels},cause="{cause}"}} {value}"#
+            )
+            .unwrap();
         }
+    }
+}
+
+impl Counters {
+    pub fn bypasses(&self) -> u64 {
+        self.bypasses.load(Relaxed)
     }
 
     fn record(&self, status: Status) {

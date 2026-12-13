@@ -125,7 +125,11 @@ async fn overlapping_misses_use_one_flight_unless_disabled() {
         );
         assert_eq!(first.body == second.body, coalesce);
         let mut metrics = String::new();
-        counts.write_prometheus(&mut metrics, "M", "reader");
+        mokeql_cache::write_result_cache_metrics(
+            &mut metrics,
+            true,
+            [("M".into(), "reader", counts.as_ref())],
+        );
         assert!(metrics.contains(&format!("event=\"coalesced\"}} {}", u8::from(coalesce))));
     }
 }
@@ -199,7 +203,11 @@ async fn writes_free_the_previous_epochs_model_budget_before_ttl() {
         }
     }
     let mut metrics = String::new();
-    counts.write_evictions(&mut metrics, "Movies", "reader");
+    mokeql_cache::write_result_cache_metrics(
+        &mut metrics,
+        true,
+        [("Movies".into(), "reader", counts.as_ref())],
+    );
     assert!(metrics.contains("cause=\"write\"} 3"), "{metrics}");
     assert!(metrics.contains("cause=\"size\"} 0"), "{metrics}");
     assert!(metrics.contains("cause=\"expired\"} 0"), "{metrics}");
