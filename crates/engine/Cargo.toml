@@ -60,6 +60,7 @@ tier1-cache = { path = "../tier1-cache" }
 tracing-util = { path = "../utils/tracing-util" }
 
 anyhow = { workspace = true }
+arc-swap = "1.9.5"
 ariadne = { workspace = true }
 axum = { workspace = true }
 axum-core = { workspace = true }
@@ -116,6 +117,14 @@ schemars = { workspace = true }
 # The 50-model synthetic preset, in compact mode, for the mcpfs compatibility test (#107).
 synthetic-supergraph = { path = "../utils/synthetic-supergraph" }
 tokio-test = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+tempfile = "3"
+tokio-tungstenite = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+latency-harness = { path = "../latency-harness" }
 
 [package.metadata.cargo-machete]
 ignored = [

@@ -193,6 +193,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "ariadne"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2280,6 +2289,7 @@ version = "3.0.0"
 dependencies = [
  "admission",
  "anyhow",
+ "arc-swap",
  "ariadne",
  "axum",
  "axum-core",
@@ -2313,6 +2323,7 @@ dependencies = [
  "jsonpath",
  "jsonwebtoken",
  "lang-graphql",
+ "latency-harness",
  "mcp",
  "metadata-resolve",
  "mimalloc",
@@ -2334,14 +2345,17 @@ dependencies = [
  "rand 0.10.1",
  "reqwest 0.12.28",
  "rmcp",
+ "rustix",
  "schemars 0.8.22",
  "serde",
  "serde_json",
  "synthetic-supergraph",
+ "tempfile",
  "thiserror 2.0.18",
  "tier1-cache",
  "tokio",
  "tokio-test",
+ "tokio-tungstenite 0.29.0",
  "tower",
  "tower-http",
  "tracing-util",
