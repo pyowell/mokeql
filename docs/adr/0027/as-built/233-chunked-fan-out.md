@@ -34,9 +34,11 @@ The last waiter releases the permit. Cancellation cannot undo database work
 already received. The existing sibling error order stays intact.
 
 Raw leaves hold offsets into one response body. Splice the two validated JSON
-arrays at their outer brackets and index the resulting bytes once. Typed leaves
-own their values and can move directly into either response. Nested joins see
-all rows together, so keys repeated across halves are deduplicated once.
+arrays at their outer brackets and index the resulting bytes once. If either
+chunk required typed decoding, decode both as typed, as the unchunked client
+would. Otherwise an escaped string in one half could keep its original spelling
+while the other half emitted the decoded value. Nested joins see all rows
+together, so keys repeated across halves are deduplicated once.
 
 ## Session and memory bounds
 
@@ -63,12 +65,14 @@ per-session growth remain unmeasured. No fleet or full performance run was made.
 
 ## Choosing the split
 
-In four exploratory rounds with 10,000 keys, one client and one engine core,
-the median run p50 went from 66.19 ms on main to 36.37 ms for 512-key
-chunks with four in flight, or 49.81 ms for two balanced halves. At eight
-clients, the median paired p50 increased 17.2% with four in flight and 0.8%
-with two. Prefer two sends to twenty. At 513 keys in a separate four-round
+All trials used a large boat sandbox with one engine core. In four exploratory
+rounds with 10,000 keys and one client, median run p50/p99 in ms was
+66.19/96.16 on main, 36.37/45.23 for 512-key chunks with four in flight
+and 49.81/62.59 for two balanced halves. At eight clients, paired p50/p99
+increased 17.2%/2.9% with four in flight and 0.8%/5.0% with two.
+Prefer two sends to twenty. At 513 keys in a separate four-round
 trial, two sends reduced paired p50 by 16.4% and p99 by 9.2% at one client.
 These short trials informed the defaults. They used earlier implementations
 and do not measure the final code. Sorting keys to stabilize requests still
-cost 18.5% at eight clients and 10,000 keys, motivating the compact column.
+cost 18.5% at p50 and 4.6% at p99 with eight clients and 10,000 keys,
+motivating the compact column.

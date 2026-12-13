@@ -174,16 +174,25 @@ fn response_size(response: &RawResponse) -> Result<usize, FieldError> {
     Ok(size)
 }
 
-fn merge(mut left: RawResponse, mut right: RawResponse) -> Result<RawResponse, FieldError> {
-    // Plugin and typed fallback rows own their values and column names.
-    // They can move directly into the other response without rebasing.
-    if right.body().is_empty() {
+fn typed(response: RawResponse) -> Result<RawResponse, FieldError> {
+    if response.body().is_empty() {
+        return Ok(response);
+    }
+    // The raw decoder accepted these rows, so their wire shape is common
+    // to both NDC versions. Release the raw index before decoding again.
+    let body = response.into_parts().0;
+    let rows = serde_json::from_slice(&body).map_err(crate::ndc::client::Error::from)?;
+    Ok(RawResponse::from_rowsets(rows))
+}
+
+fn merge(left: RawResponse, right: RawResponse) -> Result<RawResponse, FieldError> {
+    // The unchunked client falls back for the entire array. Leaving raw
+    // leaves in one half could preserve escapes or accept invalid numbers.
+    if left.body().is_empty() || right.body().is_empty() {
+        let mut left = typed(left)?;
+        let mut right = typed(right)?;
         left.parts_mut().1.append(right.parts_mut().1);
         return Ok(left);
-    }
-    if left.body().is_empty() {
-        right.parts_mut().1.splice(..0, left.into_parts().1);
-        return Ok(right);
     }
 
     // Raw leaves are offsets into one body. Rebuild only the enclosing array

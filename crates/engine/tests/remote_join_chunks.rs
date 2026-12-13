@@ -63,16 +63,16 @@ async fn engine_with_limit(
                 let rows: Vec<_> = (1..=count).map(|id| json!({"AlbumId":id})).collect();
                 return Json(json!([{"rows":rows}])).into_response();
             }
+            let key = match request["collection"].as_str().unwrap() {
+                "Album" => "$field_AlbumId",
+                "Artist" => "$field_ArtistId",
+                other => panic!("unexpected collection {other}"),
+            };
             let keys = request["variables"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|set| {
-                    serde_json::from_value(
-                        set.as_object().unwrap().values().next().unwrap().clone(),
-                    )
-                    .unwrap()
-                })
+                .map(|set| serde_json::from_value(set[key].clone()).unwrap())
                 .collect();
             let (reply, receive) = oneshot::channel();
             tx.send(Call {
@@ -314,7 +314,7 @@ async fn an_extra_rowset_cannot_shift_later_keys_or_publish_partial_rows() {
 async fn typed_and_raw_chunks_join_before_nested_keys_are_collected() {
     tokio::time::timeout(Duration::from_secs(10), async {
         let (app, mut calls) = engine(THRESHOLD + 1, "0.2.0").await;
-        let query = "{ Track { AlbumId Album { ArtistId Artist { ArtistId } } } }";
+        let query = "{ Track { AlbumId Album { Title ArtistId Artist { ArtistId } } } }";
         let mut request = tokio::spawn(graphql(app, query));
         let first = calls.recv().await.unwrap();
         let second = calls.recv().await.unwrap();
@@ -322,14 +322,18 @@ async fn typed_and_raw_chunks_join_before_nested_keys_are_collected() {
             assert_eq!(call.collection, "Album");
             // Groups trigger the connector client's typed fallback. Both chunks
             // refer to one artist so the nested join should see just one key.
-            let rows = vec![json!({"rows":[{"ArtistId":7}],"groups":groups}); call.keys.len()];
-            call.reply.send(Json(rows).into_response()).unwrap();
+            let rows = vec![json!({"rows":[{"Title":"A", "ArtistId":7}],"groups":groups}); call.keys.len()];
+            let body = serde_json::to_string(&rows).unwrap().replace("\"A\"", r#""\u0041""#);
+            call.reply.send(([(axum::http::header::CONTENT_TYPE, "application/json")], body).into_response()).unwrap();
         }
         let artist = tokio::select! { c = calls.recv()=>c.unwrap(), r = &mut request=>panic!("early {r:?}") };
         assert_eq!(artist.collection, "Artist");
         assert_eq!(artist.keys, [7]);
         artist.reply.send(Json(json!([{"rows":[{"ArtistId":7}]}])).into_response()).unwrap();
-        let response: Value = serde_json::from_str(&request.await.unwrap()).unwrap();
+        // The unchunked connector client falls back for the entire response.
+        let body = request.await.unwrap();
+        assert_eq!(body.matches(r#""Title":"A""#).count(), THRESHOLD + 1);
+        let response: Value = serde_json::from_str(&body).unwrap();
         let rows = response["data"]["Track"].as_array().unwrap();
         assert_eq!(rows.len(), THRESHOLD + 1);
         assert!(rows.iter().all(|row| row["Album"]["Artist"]["ArtistId"] == 7));
