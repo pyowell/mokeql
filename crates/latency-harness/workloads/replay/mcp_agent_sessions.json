@@ -1,0 +1,69 @@
+{
+  "assumptions": [
+    "Synthetic Chinook Invoice question from a fresh mcpfs mount or IDE. No production traces. MCP 2026-07-28 over a pooled loopback connection, one request at a time, static metadata, no forwarded headers or writes.",
+    "160 independent sessions, each with a new JWT subject. Uniform draws from two roles crossed with two synthetic tenant values. Tenant is deliberately unused by permissions. No reuse across sessions (more than 60 logical seconds apart).",
+    "Logical seconds from session start, no sleeping. Each optional step is an independent seeded draw. All start with discovery, schema and one card, invoice 1, the first five ordered invoices and a count. Reopening a card after a call can reach the server after its resource cache clears.",
+    "50% reopen the card, 25% retry the lookup immediately, 60% page forward, 50% repeat the lookup after a question, 20% revisit page one, 25% check the lookup later and 10% recount. The fixed invoice and short list favor reuse. No client tool-result cache.",
+    "Each engine warms every request and checks its GraphQL twin where present for each role and tenant. Recent repeats look back from each request. Fixed TTL starts on a miss and expires at equality. Only tool calls can save time. The optimistic hit keeps auth and client transport and costs at least 23.3 us to decode (ADR 0021, one-core-c1). No fill, eviction or invalidation costs."
+  ],
+  "seed": 235,
+  "sessions": 160,
+  "users": [
+    {"name":"admin-a","role":"admin","session_variables":{"x-mokeql-tenant":"a"}},
+    {"name":"admin-b","role":"admin","session_variables":{"x-mokeql-tenant":"b"}},
+    {"name":"user-a","role":"user","session_variables":{"x-mokeql-tenant":"a"}},
+    {"name":"user-b","role":"user","session_variables":{"x-mokeql-tenant":"b"}}
+  ],
+  "jwt": {"hs256_key":"variables-workload-test-key-not-a-secret","claims_namespace":"claims"},
+  "requests": {
+    "discover": {"method":"server/discover"},
+    "tools": {"method":"tools/list"},
+    "resources": {"method":"resources/list"},
+    "schema": {"method":"resources/read","uri":"mokeql://schema"},
+    "card": {"method":"resources/read","uri":"mokeql://model/Invoice"},
+    "lookup": {"method":"tools/call","name":"get_invoice_by_invoice_id","arguments":{"invoice_id":1,"fields":["InvoiceId","Total"]},
+      "twin":"query { InvoiceByInvoiceId(InvoiceId: 1) { InvoiceId Total } }"},
+    "first": {"method":"tools/call","name":"query_invoice","arguments":{"fields":["InvoiceId","Total"],"order_by":[{"field":"InvoiceId","direction":"asc"}],"limit":5,"offset":0},
+      "twin":"query { Invoice(limit: 5, offset: 0, order_by: {InvoiceId: Asc}) { InvoiceId Total } }"},
+    "next": {"method":"tools/call","name":"query_invoice","arguments":{"fields":["InvoiceId","Total"],"order_by":[{"field":"InvoiceId","direction":"asc"}],"limit":5,"offset":5},
+      "twin":"query { Invoice(limit: 5, offset: 5, order_by: {InvoiceId: Asc}) { InvoiceId Total } }"},
+    "count": {"method":"tools/call","name":"aggregate_invoice","arguments":{},
+      "twin":"query { Invoice_aggregate { count: _count } }"}
+  },
+  "steps": [
+    {"at_s":0,"request":"discover"},
+    {"at_s":0,"request":"tools"},
+    {"at_s":0,"request":"resources"},
+    {"at_s":1,"request":"schema"},
+    {"at_s":2,"request":"card"},
+    {"at_s":4,"request":"lookup"},
+    {"at_s":6,"request":"card","percent":50},
+    {"at_s":7,"request":"lookup","percent":25},
+    {"at_s":10,"request":"first"},
+    {"at_s":14,"request":"next","percent":60},
+    {"at_s":18,"request":"count"},
+    {"at_s":24,"request":"lookup","percent":50},
+    {"at_s":33,"request":"first","percent":20},
+    {"at_s":53,"request":"lookup","percent":25},
+    {"at_s":62,"request":"count","percent":10}
+  ],
+  "graphql_config": "crates/engine/tests/execute/aggregates/common_metadata/supergraph.json",
+  "stack": {
+    "compose": {
+      "file":"docker-compose.yaml",
+      "services":["postgres","postgres_connector"],
+      "ready":["http://localhost:8082/capabilities"]
+    },
+    "engine": {
+      "metadata":[
+        "crates/engine/tests/execute/aggregates/root_field/filtering/metadata.json",
+        "crates/engine/tests/execute/aggregates/common_metadata/pg_types.json",
+        "crates/engine/tests/execute/common_metadata/postgres_connector_ndc_v02_schema.json",
+        "crates/engine/tests/execute/aggregates/root_field/filtering/metadata_ndc_v02.json"
+      ],
+      "authn_config":"crates/latency-harness/workloads/variables/auth_config.json",
+      "port":3000,
+      "env":{"OTEL_TRACES_SAMPLER":"parentbased_always_off"}
+    }
+  }
+}

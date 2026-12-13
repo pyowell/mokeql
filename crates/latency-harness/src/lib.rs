@@ -46,6 +46,7 @@
 //! `cargo xtask bench` builds the release binaries and runs `bench` on the
 //! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
 
+pub mod agent_sessions;
 pub mod bench;
 pub mod cache_stats;
 pub mod compare;

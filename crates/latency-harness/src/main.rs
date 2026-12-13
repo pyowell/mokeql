@@ -86,6 +86,9 @@ enum Commands {
     },
     /// Start the workload's stack, run every profile, and report.
     Bench {
+        /// Replay a seeded MCP session workload and estimate result-cache savings.
+        #[arg(long, conflicts_with_all = ["open_loop", "stages"])]
+        agent_sessions: bool,
         #[arg(long)]
         workload: PathBuf,
         /// The repository root, which workload paths are relative to.
@@ -277,6 +280,7 @@ fn main() -> ExitCode {
             };
         }
         Commands::Bench {
+            agent_sessions,
             workload,
             root,
             bin_dir,
@@ -288,8 +292,8 @@ fn main() -> ExitCode {
             open_loop,
             open,
         } => {
-            let report = parse_variants(&variants, &stages, stages_one_in).and_then(|variants| {
-                bench(&BenchArgs {
+            let args =
+                parse_variants(&variants, &stages, stages_one_in).map(|variants| BenchArgs {
                     workload,
                     root,
                     bin_dir,
@@ -297,8 +301,17 @@ fn main() -> ExitCode {
                     repeat,
                     variants,
                     open_loop: open_loop.then_some(open),
-                })
-            });
+                });
+            if agent_sessions {
+                return match args.and_then(|args| latency_harness::agent_sessions::bench(&args)) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("latency-harness: {error:#}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            let report = args.and_then(|args| bench(&args));
             (report, Some(out), true, false)
         }
         Commands::HitRates { workload, sendings } => {
