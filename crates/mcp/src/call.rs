@@ -41,6 +41,8 @@ use crate::handle::{EngineContext, MCP_METHOD, MCP_NAME, MCP_PROTOCOL_VERSION};
 use crate::jsonrpc::{Era, Meta, StrSeed, result_head};
 use crate::tools::CompiledTool;
 
+pub(crate) mod cache;
+
 /// `tools/call`'s body, read in one pass.
 pub(crate) struct CallBody<'a> {
     pub jsonrpc: Option<Cow<'a, str>>,
@@ -388,21 +390,41 @@ pub(crate) async fn call_tool(
     row_bytes: usize,
     era: Era,
 ) -> Vec<u8> {
-    let (request, outputs) = match call {
-        Decoded::Prebuilt(result) => return prebuilt_result(id, result, era),
+    if let Decoded::Prebuilt(result) = call {
+        return prebuilt_result(id, result, era);
+    }
+    let (request, outputs) = query_parts(call);
+    let forwarded = forwarded_headers(headers);
+    let outcome = match plan_call(engine, session, &forwarded, request) {
+        Ok(queries) => {
+            execute_write(
+                engine,
+                session,
+                &forwarded,
+                queries,
+                &outputs,
+                row_bytes,
+                era,
+                Some(id),
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match outcome {
+        Ok(reply) => reply,
+        Err(error) => error_result(id, &error.message(engine.expose_internal_errors), era),
+    }
+}
+
+fn query_parts(call: &Decoded) -> (&QueryRequest, Outputs<'_>) {
+    match call {
+        Decoded::Prebuilt(_) => unreachable!("prebuilt tools have no query"),
         Decoded::Call(call) => (
             &call.request,
             Outputs::One(&call.shape, &call.process_response_as),
         ),
         Decoded::Queries(queries) => (&queries.request, Outputs::ByAlias(&queries.outputs)),
-    };
-    match plan_execute_write(
-        engine, session, headers, id, request, &outputs, row_bytes, era,
-    )
-    .await
-    {
-        Ok(reply) => reply,
-        Err(error) => error_result(id, &error.message(engine.expose_internal_errors), era),
     }
 }
 
@@ -428,32 +450,43 @@ impl Outputs<'_> {
     }
 }
 
-async fn plan_execute_write(
+type Queries = indexmap::IndexMap<Alias, QueryExecutionTree>;
+
+fn plan_call(
     engine: EngineContext<'_>,
     session: &Session,
-    headers: &HeaderMap,
-    id: &RawValue,
+    forwarded: &HeaderMap,
     request: &QueryRequest,
-    outputs: &Outputs<'_>,
-    row_bytes: usize,
-    era: Era,
-) -> Result<Vec<u8>, CallError> {
+) -> Result<Queries, CallError> {
     let tracer = tracing_util::global_tracer();
-    let forwarded = forwarded_headers(headers);
     let plan = tracer.in_span("plan", "Plan the tool call", SpanVisibility::User, || {
-        plan::plan_query_request(request, engine.metadata, session, &forwarded)
+        plan::plan_query_request(request, engine.metadata, session, forwarded)
             .map_err(CallError::Plan)
     })?;
     let plan::ExecutionPlan::Queries(queries) = plan else {
         // No procedure is ever listed or decoded.
         return Err(CallError::Internal("a tool call planned a mutation"));
     };
+    Ok(queries)
+}
+
+async fn execute_write(
+    engine: EngineContext<'_>,
+    session: &Session,
+    forwarded: &HeaderMap,
+    queries: Queries,
+    outputs: &Outputs<'_>,
+    row_bytes: usize,
+    era: Era,
+    id: Option<&RawValue>,
+) -> Result<Vec<u8>, CallError> {
+    let tracer = tracing_util::global_tracer();
     let results = tracer
         .in_span_async(
             "execute",
             "Execute the tool call",
             SpanVisibility::User,
-            || Box::pin(execute_all(engine, session, &forwarded, queries, outputs)),
+            || Box::pin(execute_all(engine, session, forwarded, queries, outputs)),
         )
         .await?;
     tracer.in_span(
@@ -625,13 +658,13 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 /// and the number of rows the connector sent. On a write error the partial
 /// bytes are dropped.
 fn write_rows(
-    id: &RawValue,
+    id: Option<&RawValue>,
     response: &RawResponse,
     shape: &RootShape,
     row_bytes: usize,
     era: Era,
 ) -> Result<Vec<u8>, CallError> {
-    let head = result_head(id);
+    let head = id.map(result_head).unwrap_or_default();
     let mut out = Vec::with_capacity(
         head.len()
             + CALL_RESULT_HEAD.len()
@@ -649,13 +682,13 @@ fn write_rows(
 /// "aggregates" | "groups": …}, …}`, in the request's order, each written
 /// straight from its query's rows into the one buffer.
 fn write_queries(
-    id: &RawValue,
+    id: Option<&RawValue>,
     results: &[(Alias, RawResponse)],
     outputs: &[(Alias, QueryOutput)],
     row_bytes: usize,
     era: Era,
 ) -> Result<Vec<u8>, CallError> {
-    let head = result_head(id);
+    let head = id.map(result_head).unwrap_or_default();
     let rows: usize = results
         .iter()
         .map(|(_, response)| rows(response).max(1))

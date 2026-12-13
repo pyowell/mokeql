@@ -154,6 +154,29 @@ impl Warning {
 }
 
 impl Catalog {
+    /// Install once on a newly built catalog, before publishing its generation.
+    pub fn install_result_cache(
+        &mut self,
+        metadata: &std::sync::Arc<metadata_resolve::Metadata>,
+        policies: impl IntoIterator<
+            Item = (
+                metadata_resolve::Qualified<open_dds::models::ModelName>,
+                crate::ResultPolicy,
+            ),
+        >,
+    ) {
+        let cache = crate::call::cache::Runtime::new(metadata, policies);
+        for role in self.roles.values_mut() {
+            role.results.clone_from(&cache);
+        }
+    }
+
+    pub fn write_result_cache_metrics(&self, output: &mut String) {
+        if let Some(cache) = self.roles.values().find_map(|r| r.results.as_ref()) {
+            cache.write_metrics(output);
+        }
+    }
+
     /// Builds every role's catalog. It never touches the network.
     pub fn new(
         metadata: &metadata_resolve::Metadata,
@@ -322,6 +345,7 @@ enum MetadataRole<'a> {
 /// One role's prebuilt results and compiled tools.
 #[derive(Debug)]
 pub(crate) struct RoleCatalog {
+    pub results: Option<std::sync::Arc<crate::call::cache::Runtime>>,
     pub prompts: Option<Box<RolePrompts>>,
     pub discover: Prebuilt,
     pub tools_list: Prebuilt,
@@ -394,6 +418,7 @@ impl RoleCatalog {
             None => (IndexMap::new(), b"[]".to_vec()),
         };
         RoleCatalog {
+            results: None,
             discover: Prebuilt::scoped_result(
                 &discover,
                 settings,

@@ -37,9 +37,8 @@ use tracing_util::{SpanVisibility, Successful};
 
 use super::{
     EngineContext, McpHeaders, PrebuiltReply, ReadCall, Reply, Request, Session, ToolCall,
-    envelope, error_response, json_response, notification_response, prompt_reply, read_request,
+    envelope, error_response, notification_response, prompt_reply, read_request,
 };
-use crate::call;
 use crate::catalog::{Prebuilt, RoleCatalog};
 use crate::decoded_calls::DecodedCalls;
 use crate::jsonrpc::{Era, INVALID_PARAMS, RpcError, result_head};
@@ -108,22 +107,16 @@ pub(super) async fn call_response(
             &RpcError::new(INVALID_PARAMS, "Unknown tool"),
         );
     };
-    let reply = match call {
-        Err(error) => call::error_result(request.id, error.message(), era),
-        Ok(call) => {
-            call::call_tool(
-                engine,
-                session,
-                headers,
-                request.id,
-                &call,
-                tool.row_bytes(),
-                era,
-            )
-            .await
-        }
-    };
-    json_response(StatusCode::OK, reply, None)
+    super::tool_response(
+        catalog,
+        engine,
+        session,
+        headers,
+        request,
+        (tool, call),
+        era,
+    )
+    .await
 }
 
 /// A legacy request read, and its tool call when it is a `tools/call` of a
