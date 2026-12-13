@@ -26,3 +26,4 @@ Decided Nov 9, 2026 (spec v0.3). Spec: [02 North-star metric and latency budget]
 - [As built: `.github/boat/run` reports boat's own failures as infrastructure (#121, #71)](0005/as-built/121-boat-run-reports-infrastructure-failures.md)
 - [As built: the nightly end-to-end benchmark on main and its regression issue (#12)](0005/as-built/12-nightly-bench.md)
 - [As built: the v3 destination check (#194)](0005/as-built/194-destination-check.md)
+- [As built: reliable Callgrind symbol loading in the instruction-count gate (#246)](0005/as-built/246-callgrind-symbols.md)
