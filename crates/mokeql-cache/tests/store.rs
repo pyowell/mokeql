@@ -5,11 +5,15 @@ use serde_json::json;
 use std::time::Duration;
 
 fn key(n: u64) -> Key {
+    epoch_key(n, 0)
+}
+
+fn epoch_key(n: u64, epoch: u64) -> Key {
     Key::new(
         1,
-        n,
+        epoch,
         "read",
-        &json!({}),
+        &json!({"id": n}),
         "reader",
         &json!({}),
         [],
@@ -126,8 +130,12 @@ async fn overlapping_misses_use_one_flight_unless_disabled() {
     }
 }
 
+// The two pressure tests deliberately consume most of the process-wide limit.
+static PRESSURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn overlapping_generations_share_one_reservation_limit() {
+    let _guard = PRESSURE.lock().await;
     let mut p = policy();
     p.max_entry_bytes = 16_000_000;
     let bytes = Bytes::from(vec![0_u8; 16_000_000]);
@@ -165,4 +173,56 @@ async fn overlapping_generations_share_one_reservation_limit() {
     let next = Cache::default();
     let reply = next.resolve(Ok(key(10)), &p, vec![], load).await;
     assert_eq!(reply.status, Status::Bypass(Bypass::Capacity));
+}
+
+#[tokio::test]
+async fn writes_free_the_previous_epochs_model_budget_before_ttl() {
+    let _guard = PRESSURE.lock().await;
+    let cache = Cache::default();
+    let quota = mokeql_cache::ModelQuota::default();
+    let counts = quota.counters();
+    let mut p = policy();
+    p.max_entry_bytes = 16_000_000;
+    let bytes = Bytes::from(vec![0_u8; 16_000_000]);
+    for epoch in 0..4 {
+        for expected in [Status::Miss, Status::Hit] {
+            let body = bytes.clone();
+            let reply = cache
+                .resolve(
+                    Ok(epoch_key(1, epoch)),
+                    &p,
+                    vec![counts.clone()],
+                    || async move { Loaded::Complete(body) },
+                )
+                .await;
+            assert_eq!(reply.status, expected, "write epoch {epoch}");
+        }
+    }
+    let mut metrics = String::new();
+    counts.write_prometheus(&mut metrics, "Movies", "reader");
+    assert!(metrics.contains("cause=\"write\"} 3"), "{metrics}");
+    assert!(metrics.contains("cause=\"size\"} 0"), "{metrics}");
+    assert!(metrics.contains("cause=\"expired\"} 0"), "{metrics}");
+}
+
+#[tokio::test]
+async fn late_fill_cannot_flush_the_current_epoch() {
+    let cache = Cache::default();
+    let p = policy();
+    let load = || async { Loaded::Complete(Bytes::from_static(b"current")) };
+    let stale = cache.resolve(Ok(epoch_key(1, 0)), &p, vec![], || async {
+        tokio::task::yield_now().await;
+        Loaded::Complete(Bytes::from_static(b"old"))
+    });
+    let current = cache.resolve(Ok(epoch_key(1, 1)), &p, vec![], load);
+    let (old, new) = tokio::join!(biased; stale, current);
+    assert_eq!(new.status, Status::Miss);
+    assert_eq!(old.status, Status::Bypass(Bypass::Superseded));
+    assert_eq!(
+        cache
+            .resolve(Ok(epoch_key(1, 1)), &p, vec![], load)
+            .await
+            .status,
+        Status::Hit
+    );
 }

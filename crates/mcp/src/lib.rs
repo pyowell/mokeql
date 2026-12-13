@@ -73,6 +73,7 @@ mod settings;
 mod tools;
 mod visibility;
 
+pub use call::cache::Runtime as ResultCache;
 pub use catalog::{Catalog, Warning};
 pub use decode::{DecodedCall, ToolError};
 #[doc(hidden)]

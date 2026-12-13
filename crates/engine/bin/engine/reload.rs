@@ -344,6 +344,7 @@ mod unix {
         number: u64,
         old: &EngineState,
         log: &SyncSender<String>,
+        cache_enabled: bool,
     ) -> Result<EngineState, &'static str> {
         let input = std::fs::read_to_string(path).map_err(|_| "read")?;
         let (mut metadata, extensions) = mokeql_metadata::parse(&input).map_err(|_| "parse")?;
@@ -376,11 +377,7 @@ mod unix {
                 })
                 .map_err(|_| "schema worker")?;
             let (jsonapi, _) = jsonapi::Catalog::new(&resolved_metadata);
-            let (mcp, _) = mcp::Catalog::with_role_settings(
-                &resolved_metadata,
-                &settings.defaults,
-                &settings.roles,
-            );
+            let mcp = EngineState::build_mcp_catalog(&resolved_metadata, settings, cache_enabled);
             let schema = schema
                 .join()
                 .map_err(|_| "schema worker")?
@@ -466,6 +463,7 @@ mod unix {
         let app = dispatch(Arc::clone(&current), Arc::clone(&failures));
         let log = diagnostics().map_err(|e| StartupError::ReadSchema(e.into()))?;
         let warnings = log.clone();
+        let cache_enabled = server.cache;
         let build = Arc::new(move |old: Arc<Generation>| -> Result<_, &'static str> {
             let number = old.number.checked_add(1).ok_or("generation overflow")?;
             let mut state = candidate(
@@ -476,6 +474,7 @@ mod unix {
                 number,
                 &old.state,
                 &warnings,
+                cache_enabled,
             )?;
             if modes.fixed_keys && !Arc::ptr_eq(&state.auth_config, &old.state.auth_config) {
                 let mut live = policies.lock().map_err(|_| "auth policy")?;

@@ -30,7 +30,7 @@ use crate::visibility::{role_view, selectable_models};
 pub struct Catalog {
     roles: BTreeMap<Role, RoleCatalog>,
     /// One per generation. Only a decoded tool call consults it.
-    pub(crate) results: Option<Box<crate::call::cache::Runtime>>,
+    pub(crate) results: Option<std::sync::Arc<crate::ResultCache>>,
     /// What a role with no entry gets: discover with only `tools: {}`, and empty lists.
     unknown_role: RoleCatalog,
 }
@@ -168,6 +168,11 @@ impl Catalog {
         >,
     ) {
         self.results = crate::call::cache::Runtime::new(metadata, policies);
+    }
+
+    /// Clone this handle at generation construction to share one store and byte budget.
+    pub fn result_cache(&self) -> Option<&std::sync::Arc<crate::ResultCache>> {
+        self.results.as_ref()
     }
 
     pub fn write_result_cache_metrics(&self, output: &mut String) {

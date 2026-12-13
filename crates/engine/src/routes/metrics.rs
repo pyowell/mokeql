@@ -6,7 +6,8 @@
 //! The engine exports no other metrics yet (its OpenTelemetry export
 //! carries traces only), so this route is the smallest path to them. Like
 //! `/health`, it reads no body, needs no authentication and is exempt from
-//! admission control: it names no token, user or role.
+//! admission control. Result-cache labels name configured models and roles,
+//! never tokens, session variables or request data.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -15,14 +16,15 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::IntoResponse;
 
-pub async fn handle_metrics(
-    State(flights): State<Option<Arc<coalesce::ndc::NdcFlights>>>,
-) -> impl IntoResponse {
+type Metrics = (Option<Arc<coalesce::ndc::NdcFlights>>, Arc<mcp::Catalog>);
+
+pub async fn handle_metrics(State((flights, catalog)): State<Metrics>) -> impl IntoResponse {
     let mut body = String::new();
     authn_jwt::metrics::write_prometheus(&mut body);
     crate::admission_control::write_prometheus(&mut body);
     crate::serve::write_prometheus(&mut body);
     crate::serve::audit::write_prometheus(&mut body);
+    catalog.write_result_cache_metrics(&mut body);
     if let Some(flights) = flights {
         let counts = flights.counts();
         for (role, count) in [("led", counts.led), ("joined", counts.joined)] {
