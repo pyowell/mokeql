@@ -11,6 +11,9 @@ use open_dds::{commands::CommandName, models::ModelName};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+#[path = "prompts.rs"]
+pub(crate) mod prompts;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Context {
     pub models: BTreeMap<Qualified<ModelName>, Guidance>,
@@ -120,6 +123,8 @@ pub enum ToolMode {
 /// What `Catalog::new` builds with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpSettings {
+    /// Compiled once, before cloning the defaults for role overrides.
+    pub prompts: Arc<prompts::Prompts>,
     /// Resolved once, shared by all role overrides.
     pub context: Arc<Context>,
     /// Per-model tools or compact mode.
@@ -152,6 +157,7 @@ impl McpSettings {
 impl Default for McpSettings {
     fn default() -> Self {
         Self {
+            prompts: Arc::default(),
             context: Arc::default(),
             excluded_models: BTreeSet::new(),
             excluded_commands: BTreeSet::new(),

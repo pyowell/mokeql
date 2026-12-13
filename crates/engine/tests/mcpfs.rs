@@ -15,7 +15,9 @@
 //! descriptions, defaults and allowed values of the input schema; that calls
 //! with named options (flat arguments in per-model mode) print what
 //! `tools/call` returns; that every listed resource (`mokeql://schema`, the
-//! model cards) reads as a file with the bytes of `resources/read` and that
+//! model cards, context, glossary and skill files) reads with the bytes of
+//! `resources/read`. Only admin negotiates skills and reads the known
+//! `SKILL.md`. The test also checks that
 //! `resources/` holds nothing else; and that the second role sees its own
 //! catalog, not `admin`'s. Every check runs and is reported before the test
 //! fails, so one run on boat shows all of them. A recording layer in front of
@@ -84,6 +86,10 @@ const CHINOOK: &[&str] = &[
 ];
 
 const COMPACT_TOOLS: [&str; 3] = ["list_models", "describe_model", "query"];
+const SKILLS: &str = "io.modelcontextprotocol/skills";
+const GUIDE_URI: &str = "skill://catalog-guide/SKILL.md";
+const GUIDE: &str =
+    "---\nname: catalog-guide\ndescription: Browse the catalog.\n---\nRead the glossary.\n";
 
 #[test]
 #[ignore = "needs FUSE, mcpfs and the Docker services: cargo xtask mcpfs"]
@@ -124,7 +130,7 @@ fn per_model_mode_through_mcpfs() {
             )],
         },
     ];
-    run_mode("per-model", &metadata, &roles);
+    run_mode("per-model", &metadata, "Tracks", &roles);
 }
 
 #[test]
@@ -178,7 +184,7 @@ fn compact_mode_through_mcpfs() {
             ],
         },
     ];
-    run_mode("compact", &metadata, &roles);
+    run_mode("compact", &metadata, "Actors0000", &roles);
 }
 
 /// `help_gaps` looks for an option's default and allowed values in that
@@ -248,6 +254,14 @@ struct View {
     resources: BTreeMap<String, String>,
 }
 
+impl View {
+    fn schema_and_models(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.resources.iter().filter(|(uri, _)| {
+            uri.as_str() == "mokeql://schema" || uri.starts_with("mokeql://model/")
+        })
+    }
+}
+
 /// One mode's engine, the request log in front of it and the mcpfs binary
 /// that mounts it.
 struct Stack {
@@ -258,7 +272,29 @@ struct Stack {
     fusefs: PathBuf,
 }
 
-fn run_mode(mode: &'static str, metadata: &str, roles: &[RoleCase]) {
+fn run_mode(mode: &'static str, metadata: &str, model: &str, roles: &[RoleCase]) {
+    let mut graph: Value = serde_json::from_str(metadata).expect("fixture metadata");
+    graph["subgraphs"][0]["objects"].as_array_mut().unwrap().extend([
+        json!({"kind":"AgentContext","version":"v1","definition":{
+            "target":{"model":model},"summary":"One catalog entry."
+        }}),
+        json!({"kind":"Glossary","version":"v1","definition":{
+            "name":"catalog","terms":[{"term":"Entry","definition":"One catalog record."}]
+        }}),
+        json!({"kind":"AgentPrompt","version":"v1","definition":{
+            "name":"catalog-guide","description":"Browse the catalog.",
+            "arguments":[{"name":"extra","type":"string","required":false}],
+            "template":"---\nname: catalog-guide\ndescription: Browse the catalog.\n---\nRead the glossary.{{extra}}\n",
+            "permissions":{"roles":["admin"]}
+        }}),
+        json!({"kind":"AgentPrompt","version":"v1","definition":{
+            "name":"report","description":"Write a report.",
+            "arguments":[{"name":"week","type":"string","required":true}],
+            "template":"Report for {{week}}.",
+            "permissions":{"roles":roles.iter().map(|r|r.role).collect::<Vec<_>>()}
+        }}),
+    ]);
+    let metadata = graph.to_string();
     let fusefs = PathBuf::from(std::env::var_os(MCPFS_FUSEFS).unwrap_or_else(|| {
         panic!("{MCPFS_FUSEFS} must name the mcpfs-fusefs binary; run this test with `cargo xtask mcpfs`")
     }));
@@ -267,7 +303,7 @@ fn run_mode(mode: &'static str, metadata: &str, roles: &[RoleCase]) {
         .build()
         .expect("a tokio runtime");
     let log: Log = Arc::default();
-    let address = runtime.block_on(start_engine(metadata, log.clone()));
+    let address = runtime.block_on(start_engine(&metadata, log.clone()));
     let stack = Stack {
         mode,
         runtime,
@@ -278,13 +314,18 @@ fn run_mode(mode: &'static str, metadata: &str, roles: &[RoleCase]) {
     let mut report = Report::new(mode);
     let mut views = Vec::new();
     for case in roles {
-        views.push(check_role(&stack, metadata, case, &mut report));
+        views.push(check_role(&stack, &metadata, case, model, &mut report));
     }
     if let [(first_role, first), rest @ ..] = views.as_slice() {
         for (role, view) in rest {
             report.check(
                 view != first,
                 format!("{role} sees its own catalog through the mount, not {first_role}'s"),
+            );
+            // The admin-only guide alone would distinguish the two views.
+            report.check(
+                view.schema_and_models().ne(first.schema_and_models()),
+                format!("{role} and {first_role} have different schema or model files"),
             );
             report.check(
                 view.tools.is_subset(&first.tools),
@@ -300,6 +341,7 @@ fn check_role(
     stack: &Stack,
     metadata: &str,
     case: &RoleCase,
+    model: &str,
     report: &mut Report,
 ) -> (String, View) {
     let role = case.role;
@@ -322,7 +364,7 @@ fn check_role(
     );
     stack.log.lock().expect("the request log").clear();
 
-    let mount = match Mount::new(
+    let mut mount = match Mount::new(
         &stack.fusefs,
         Server::Http {
             address: stack.address,
@@ -341,7 +383,7 @@ fn check_role(
         true,
         format!("{role}: mcpfs mounts /mcp with a bearer JWT in {BEARER_TOKEN_ENV}"),
     );
-    let view = check_mount(&mount, case, &reference, report);
+    let view = check_mount(&mut mount, case, &reference, model, report);
     drop(mount);
     report_requests(role, &stack.log, report);
 
@@ -350,9 +392,9 @@ fn check_role(
         Server::Stdio { metadata, role },
         &format!("{}-{role}-stdio", stack.mode),
     ) {
-        Ok(mount) => {
+        Ok(mut mount) => {
             report.check(true, format!("{role}: mcpfs mounts mcp-stdio"));
-            let stdio = check_mount(&mount, case, &reference, report);
+            let stdio = check_mount(&mut mount, case, &reference, model, report);
             report.check(
                 stdio == view,
                 format!("{role}: stdio and HTTP mounts match"),
@@ -364,7 +406,13 @@ fn check_role(
 }
 
 // Both transports must match the same rmcp reference, including call results.
-fn check_mount(mount: &Mount, case: &RoleCase, reference: &Reference, report: &mut Report) -> View {
+fn check_mount(
+    mount: &mut Mount,
+    case: &RoleCase,
+    reference: &Reference,
+    model: &str,
+    report: &mut Report,
+) -> View {
     let role = case.role;
     let tools = mount.root.join("tools");
 
@@ -477,6 +525,60 @@ fn check_mount(mount: &Mount, case: &RoleCase, reference: &Reference, report: &m
         || format!("files {files:?}, expected {listed:?}"),
     );
 
+    report.check(
+        resources
+            .get(&format!("mokeql://context/{model}"))
+            .is_some_and(|text| text.contains("One catalog entry.")),
+        format!("{role}: mounted {model} context contains the configured summary"),
+    );
+    report.check(
+        resources
+            .get("mokeql://glossary/catalog")
+            .is_some_and(|text| text.contains("One catalog record.")),
+        format!("{role}: mounted glossary contains Entry"),
+    );
+    let skills = mount.root.join("skills");
+    let expected = if role == "admin" {
+        BTreeSet::from(["catalog-guide/SKILL.md".to_owned()])
+    } else {
+        BTreeSet::new()
+    };
+    report.check(
+        files_under(&skills) == expected,
+        format!("{role}: skills/ holds exactly {expected:?}"),
+    );
+    let guide = fs::read_to_string(skills.join("catalog-guide/SKILL.md"));
+    if role == "admin" {
+        report.check(
+            guide.as_deref().is_ok_and(|text| text == GUIDE)
+                && resources.get(GUIDE_URI).is_some_and(|text| text == GUIDE),
+            format!(
+                "{role}: both guide paths have the expected {} UTF-8 bytes",
+                GUIDE.len()
+            ),
+        );
+    } else {
+        report.check(
+            guide.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                && fs::metadata(resource_path(&mount.root, GUIDE_URI))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                && !resources.contains_key(GUIDE_URI),
+            format!("{role}: no guide via either path"),
+        );
+    }
+
+    // Diagnose a daemon killed during the reads before Drop unmounts it.
+    if let Some(status) = mount
+        .child
+        .try_wait()
+        .expect("infrastructure failure checking the FUSE process")
+    {
+        check_process_status("mcpfs-fusefs", status);
+        report.check(
+            false,
+            format!("{role}: mcpfs-fusefs exited during the mount ({status})"),
+        );
+    }
     View {
         tools: mounted_tools,
         resources,
@@ -502,6 +604,49 @@ fn report_requests(role: &str, log: &Log, report: &mut Report) {
         }
     }
     println!("---");
+    let eligible = role == "admin";
+    let successful = |method: &str| {
+        seen.iter().any(|r| {
+            r.method.as_deref() == Some(method)
+                && r.mcp_method.as_deref() == Some(method)
+                && r.status == 200
+                && r.success
+        })
+    };
+    report.check(
+        successful("server/discover")
+            && seen
+                .iter()
+                .filter(|r| r.method.as_deref() == Some("server/discover"))
+                .all(|r| r.skills == eligible.then(|| json!({"directoryRead":false}))),
+        format!("{role}: server/discover skills declaration present = {eligible}"),
+    );
+    report.check(
+        seen.iter()
+            .all(|r| r.method.as_deref() != Some("resources/directory/read")),
+        format!("{role}: static skills require no directory reads"),
+    );
+    report.check(
+        successful("skills/list") == eligible
+            && seen
+                .iter()
+                .any(|r| r.method.as_deref() == Some("skills/list"))
+                == eligible,
+        format!("{role}: mcpfs requested and received skills/list = {eligible}"),
+    );
+    report.check(
+        seen.iter().any(|r| r.uri.as_deref() == Some(GUIDE_URI)) == eligible
+            && seen
+                .iter()
+                .filter(|r| r.uri.as_deref() == Some(GUIDE_URI))
+                .all(|r| {
+                    r.method.as_deref() == Some("resources/read")
+                        && r.has_mcp_name
+                        && r.status == 200
+                        && r.success
+                }),
+        format!("{role}: mcpfs fetched {GUIDE_URI} = {eligible}"),
+    );
     report.check_or(
         posts > 0 && refused.is_empty(),
         format!("{role}: /mcp answered all {posts} POSTs mcpfs sent"),
@@ -843,7 +988,8 @@ fn run_tool(script: &Path, arguments: &[String]) -> Result<String, String> {
         .args(arguments)
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| format!("could not run {}: {error}", script.display()))?;
+        .unwrap_or_else(|error| panic!("infrastructure failure starting timeout: {error}"));
+    check_process_status("mounted tool", output.status);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
         Ok(stdout)
@@ -855,6 +1001,13 @@ fn run_tool(script: &Path, arguments: &[String]) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr)
         ))
     }
+}
+
+fn check_process_status(program: &str, status: std::process::ExitStatus) {
+    assert!(
+        !matches!(status.code(), None | Some(137)),
+        "infrastructure failure: {program} terminated by signal or OOM ({status})"
+    );
 }
 
 /// An mcpfs FUSE mount of one server, unmounted when dropped.
@@ -874,11 +1027,12 @@ impl Mount {
     fn new(fusefs: &Path, server: Server<'_>, name: &str) -> Result<Self, String> {
         let base = std::env::temp_dir().join(format!("mokeql-mcpfs-{}-{name}", std::process::id()));
         let root = base.join("mnt");
-        fs::create_dir_all(&root).map_err(|error| format!("create {}: {error}", root.display()))?;
+        fs::create_dir_all(&root).expect("infrastructure failure creating the mount point");
         let log = base.join("mcpfs.log");
-        let output =
-            fs::File::create(&log).map_err(|error| format!("create {}: {error}", log.display()))?;
-        let errors = output.try_clone().map_err(|error| error.to_string())?;
+        let output = fs::File::create(&log).expect("infrastructure failure creating the mount log");
+        let errors = output
+            .try_clone()
+            .expect("infrastructure failure opening the mount log");
         let mut command = Command::new(fusefs);
         command.arg("mount");
         match server {
@@ -891,7 +1045,8 @@ impl Mount {
             Server::Stdio { metadata, role } => {
                 let path = base.join("metadata.json");
                 let auth = base.join("auth.json");
-                fs::write(&path, metadata).map_err(|e| e.to_string())?;
+                fs::write(&path, metadata)
+                    .expect("infrastructure failure writing fixture metadata");
                 fs::write(
                     &auth,
                     json!({
@@ -900,7 +1055,7 @@ impl Mount {
                     })
                     .to_string(),
                 )
-                .map_err(|e| e.to_string())?;
+                .expect("infrastructure failure writing fixture auth config");
                 command
                     .arg("stdio://")
                     .arg(&root)
@@ -921,7 +1076,9 @@ impl Mount {
             .stdout(output)
             .stderr(errors)
             .spawn()
-            .map_err(|error| format!("start {}: {error}", fusefs.display()))?;
+            .unwrap_or_else(|error| {
+                panic!("infrastructure failure starting mcpfs-fusefs: {error}")
+            });
         let mut mount = Self { base, root, child };
         let started = Instant::now();
         loop {
@@ -929,7 +1086,12 @@ impl Mount {
                 println!("{name}: mounted in {} ms", started.elapsed().as_millis());
                 return Ok(mount);
             }
-            if let Ok(Some(status)) = mount.child.try_wait() {
+            if let Some(status) = mount
+                .child
+                .try_wait()
+                .expect("infrastructure failure checking the FUSE process")
+            {
+                check_process_status("mcpfs-fusefs", status);
                 return Err(format!(
                     "mcpfs-fusefs exited with {status} before mounting: {}",
                     fs::read_to_string(&log).unwrap_or_default()
@@ -1059,6 +1221,9 @@ struct Seen {
     path: String,
     /// The JSON-RPC method of the body.
     method: Option<String>,
+    uri: Option<String>,
+    skills: Option<Value>,
+    success: bool,
     mcp_method: Option<String>,
     protocol_version: Option<String>,
     has_mcp_name: bool,
@@ -1113,12 +1278,14 @@ async fn record(State(log): State<Log>, request: Request, next: Next) -> Respons
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned)
     };
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let mut seen = Seen {
         http_method: parts.method.to_string(),
         path: parts.uri.path().to_owned(),
-        method: serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|body| body.get("method")?.as_str().map(str::to_owned)),
+        method: body["method"].as_str().map(str::to_owned),
+        uri: body["params"]["uri"].as_str().map(str::to_owned),
+        skills: None,
+        success: false,
         mcp_method: header("mcp-method"),
         protocol_version: header("mcp-protocol-version"),
         has_mcp_name: parts.headers.contains_key("mcp-name"),
@@ -1128,6 +1295,36 @@ async fn record(State(log): State<Log>, request: Request, next: Next) -> Respons
         .run(Request::from_parts(parts, Body::from(bytes)))
         .await;
     seen.status = response.status().as_u16();
+    let response = if matches!(
+        seen.method.as_deref(),
+        Some("server/discover" | "skills/list")
+    ) || seen.uri.as_deref() == Some(GUIDE_URI)
+    {
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .expect("response bytes");
+        let json: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let result = &json["result"];
+        seen.success = json.get("error").is_none()
+            && match seen.method.as_deref() {
+                Some("server/discover") => result["capabilities"].is_object(),
+                Some("skills/list") => result["skills"].as_array().is_some_and(|skills| {
+                    skills.len() == 1
+                        && skills[0]["uri"] == GUIDE_URI
+                        && skills[0]["resources"][0]["uri"] == GUIDE_URI
+                }),
+                Some("resources/read") => {
+                    result["contents"][0]["uri"] == GUIDE_URI
+                        && result["contents"][0]["text"] == GUIDE
+                }
+                _ => false,
+            };
+        seen.skills = result["capabilities"]["extensions"].get(SKILLS).cloned();
+        Response::from_parts(parts, Body::from(bytes))
+    } else {
+        response
+    };
     log.lock().expect("the request log").push(seen);
     response
 }
@@ -1153,16 +1350,11 @@ fn compose(files: &[&str]) -> String {
 /// auth, with the MCP settings' defaults (`tool_mode: auto`), behind the
 /// recording layer.
 async fn start_engine(metadata: &str, log: Log) -> SocketAddr {
-    let (resolved_metadata, auth_config) = engine::resolve_metadata(
+    let state = engine::EngineState::from_metadata(
         metadata,
         &jwt_config(),
         &metadata_resolve::configuration::Configuration::default(),
-    )
-    .expect("resolve the metadata");
-    let state = engine::build_state(
         engine_types::ExposeInternalErrors::Expose,
-        auth_config,
-        resolved_metadata,
         mokeql_brand::AUTH_MODE_HEADER.to_lowercase(),
         30 * 1024 * 1024,
     )
