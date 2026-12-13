@@ -3,13 +3,14 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{SyncSender, TryRecvError, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::oneshot;
 use tracing_util::audit::{Failure, Operation, Report};
 
 const CAPACITY: usize = 256;
+const IDLE_POLL: Duration = Duration::from_millis(1);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -323,26 +324,31 @@ impl Writer {
             .name("audit".into())
             .spawn(move || {
                 let mut buffer = Vec::with_capacity(512);
-                // Block when idle. Allow a short burst to accumulate so each
-                // caller need not wake a sleeping thread. Drain in place,
-                // without a second batch buffer or a timer per request.
-                while let Ok(first) = events.recv() {
-                    std::thread::sleep(Duration::from_millis(1));
-                    for event in std::iter::once(first).chain(events.try_iter()) {
-                        if !claim(&backlog) {
-                            return;
+                // Blocking on recv registers a waiter that the next request
+                // must wake in try_send. Sleep independently only when empty.
+                // A disconnected receiver still yields every buffered event.
+                loop {
+                    let event = match events.try_recv() {
+                        Ok(event) => event,
+                        Err(TryRecvError::Empty) => {
+                            std::thread::sleep(IDLE_POLL);
+                            continue;
                         }
-                        let result = event
-                            .line(&mut buffer)
-                            .and_then(|()| sink.write_all(&buffer));
-                        // Never report a sink's free-form error (or retry a partial line).
-                        let counter = if result.is_ok() {
-                            &WRITTEN
-                        } else {
-                            &WRITE_FAILURES
-                        };
-                        counter.fetch_add(1, Ordering::Relaxed);
+                        Err(TryRecvError::Disconnected) => break,
+                    };
+                    if !claim(&backlog) {
+                        return;
                     }
+                    let result = event
+                        .line(&mut buffer)
+                        .and_then(|()| sink.write_all(&buffer));
+                    // Never report a sink's free-form error (or retry a partial line).
+                    let counter = if result.is_ok() {
+                        &WRITTEN
+                    } else {
+                        &WRITE_FAILURES
+                    };
+                    counter.fetch_add(1, Ordering::Relaxed);
                 }
                 let _ = finished.send(());
             })?;
@@ -372,6 +378,117 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
 
+    async fn protected_mcp() -> (axum::Router, String) {
+        use axum::{Json, Router, routing::get};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+        use serde_json::{Value, json};
+
+        // Public Ed25519 test vector 1 from RFC 8032 §7.1, as in mcp_oauth.
+        let key = URL_SAFE_NO_PAD
+            .decode(concat!(
+                "MFMCAQEwBQYDK2VwBCIEIJ1hsZ3v_VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g",
+                "oSMDIQDXWpgBgrEKt9VL_tPJZAc6DuFy89qmIyWvAhpo9wdRGg",
+            ))
+            .unwrap();
+        let keys = Router::new().route(
+            "/keys",
+            get(|| async {
+                Json(json!({"keys":[{
+                    "kty":"OKP","alg":"EdDSA","crv":"Ed25519","kid":"first",
+                    "x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+                }]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, keys).await.unwrap() });
+
+        let issuer = "https://issuer.example.org";
+        let resource = "https://api.example.org/mcp";
+        let mut config: Value =
+            serde_json::from_str(include_str!("../../tests/mokeql_names/auth_config.json"))
+                .unwrap();
+        config["definition"]["mcpOAuth"] = json!({"resource":resource});
+        config["definition"]["mode"]["jwt"]["issuer"] = json!(issuer);
+        config["definition"]["mode"]["jwt"]["key"] =
+            json!({"jwkFromUrl":"https://issuer.example.org/keys"});
+        let (metadata, mut auth) = crate::resolve_metadata(
+            include_str!("../../tests/mokeql_names/metadata.json"),
+            &config.to_string(),
+            &metadata_resolve::configuration::Configuration::default(),
+        )
+        .unwrap();
+        // Substitute only the loopback transport after HTTPS validation.
+        config["definition"]["mode"]["jwt"]["key"]["jwkFromUrl"] =
+            json!(format!("http://{address}/keys"));
+        auth.auth_config = serde_json::from_value(config).unwrap();
+        let state = crate::build_state(
+            engine_types::ExposeInternalErrors::Censor,
+            auth,
+            metadata,
+            "x-mokeql-auth-mode".to_owned(),
+            1024 * 1024,
+        )
+        .unwrap();
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.kid = Some("first".into());
+        let token = encode(
+            &header,
+            &json!({
+                "iss":issuer, "aud":resource, "scope":"secret-scope", "sub":"secret-sub",
+                "exp":jsonwebtoken::get_current_timestamp()+3600,
+                "claims":{"x-mokeql-default-role":"user","x-mokeql-allowed-roles":["user","editor"]}
+            }),
+            &EncodingKey::from_ed_der(&key),
+        )
+        .unwrap();
+        (crate::get_mcp_route(state, &[], 1024 * 1024), token)
+    }
+
+    #[tokio::test]
+    async fn oauth_scope_denial_reports_the_resolved_role_without_claims() {
+        use axum::{body::Body, http::Request};
+        use serde_json::Value;
+        use tower::ServiceExt as _;
+
+        let (app, token) = protected_mcp().await;
+        let request = Request::post("/mcp")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-mokeql-role", "editor")
+            .body(Body::empty())
+            .unwrap();
+        let (lines, received) = channel();
+        let (log, writer) = Writer::start(TestSink { stall: None, lines }).unwrap();
+        let response = crate::serve::Tracked {
+            future: app.oneshot(request),
+            audit: Guard::start(Some(&log), "/mcp"),
+            in_flight: None,
+            http2: false,
+        }
+        .await
+        .unwrap();
+        assert_eq!(response.status(), 403);
+        assert!(
+            response.headers()["www-authenticate"]
+                .to_str()
+                .unwrap()
+                .contains("insufficient_scope")
+        );
+        http_body_util::BodyExt::collect(response.into_body())
+            .await
+            .unwrap();
+        drop(log);
+        writer.drain().await;
+        let line = String::from_utf8(received.try_recv().unwrap()).unwrap();
+        assert!(!line.contains("secret") && !line.contains(&token));
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["status"], 403);
+        assert_eq!(event["role"], "editor");
+        assert_eq!(event["outcome"], "denied");
+        assert!(received.try_recv().is_err());
+    }
+
     #[test]
     fn queued_events_are_inline_and_never_truncate_a_role_into_another_identity() {
         let (sender, events) = sync_channel(1);
@@ -394,17 +511,16 @@ mod tests {
         }
     }
 
-    struct Stalled {
-        entered: Option<oneshot::Sender<()>>,
-        release: Receiver<()>,
+    struct TestSink {
+        stall: Option<(oneshot::Sender<()>, Receiver<()>)>,
         lines: std::sync::mpsc::Sender<Vec<u8>>,
     }
 
-    impl Write for Stalled {
+    impl Write for TestSink {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if let Some(entered) = self.entered.take() {
+            if let Some((entered, release)) = self.stall.take() {
                 entered.send(()).unwrap();
-                self.release.recv().unwrap();
+                release.recv().unwrap();
             }
             self.lines.send(buf.to_vec()).unwrap();
             Ok(buf.len())
@@ -416,13 +532,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn disconnecting_the_last_sender_drains_a_full_burst_once() {
+        let (lines, received) = channel();
+        let (log, writer) = Writer::start(TestSink { stall: None, lines }).unwrap();
+        for _ in 0..CAPACITY {
+            drop(Guard::start(Some(&log), "/mcp"));
+        }
+        drop(log);
+        writer.drain().await;
+        let mut ids = std::collections::HashSet::new();
+        for line in received.try_iter() {
+            let event: serde_json::Value = serde_json::from_slice(&line).unwrap();
+            assert!(ids.insert(event["request_id"].as_u64().unwrap()));
+        }
+        assert_eq!(ids.len(), CAPACITY);
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[tokio::test]
     async fn a_stalled_sink_cannot_extend_shutdown_or_replay_the_queue_later() {
         let (entered, stalled) = oneshot::channel();
         let (release, wait) = channel();
         let (lines, received) = channel();
-        let (log, writer) = Writer::start(Stalled {
-            entered: Some(entered),
-            release: wait,
+        let (log, writer) = Writer::start(TestSink {
+            stall: Some((entered, wait)),
             lines,
         })
         .unwrap();

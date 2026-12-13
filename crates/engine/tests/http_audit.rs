@@ -698,21 +698,32 @@ fn pin_task(task: &std::path::Path, cpu: u32) {
     }));
 }
 
-/// On demand only. Both binaries must be release builds from the same boat run.
-/// Use the same warm connection, client, JWT and requests for each variant.
+/// Supplemental on-demand probe. The latency-harness gate rejects intentional
+/// protocol errors and owns stdout, so it cannot measure these failures or a
+/// full pipe. Keep successful calls here as controls. Emit raw nanoseconds
+/// for latency_harness::stats::Summary instead of duplicating its ranking.
 #[tokio::test]
 #[ignore = "paired latency measurement requires two release binaries"]
 #[allow(clippy::print_stdout)]
 async fn paired_latency() {
+    const WARMUP: usize = 1_000;
+    const SAMPLES: usize = 3_000;
+
     let main = std::env::var("AUDIT_BASELINE_BIN").unwrap();
     let candidate = std::env::var("AUDIT_CANDIDATE_BIN").unwrap();
     let mut variants = [
         ("main", &main, false),
+        ("control", &main, false),
         ("disabled", &candidate, false),
         ("enabled", &candidate, true),
         ("stalled", &candidate, true),
     ];
-    for round in 0..5 {
+    for round in 0..100 {
+        // Balance both run position and distance from the reference. A
+        // simple rotation keeps the control next to main in cyclic order.
+        if round % variants.len() == 0 {
+            variants[1..].rotate_left(1);
+        }
         variants.rotate_left(1);
         for (mode, binary, enabled) in &variants {
             let command = if let Ok(cpu) = std::env::var("AUDIT_SERVER_CPU") {
@@ -789,8 +800,8 @@ async fn paired_latency() {
             ];
             for (name, request, status) in cases {
                 let request = request.build().unwrap();
-                let mut times = Vec::with_capacity(3000);
-                for i in 0..3100 {
+                let mut times = Vec::with_capacity(SAMPLES);
+                for i in 0..WARMUP + SAMPLES {
                     let request = request.try_clone().unwrap();
                     let start = Instant::now();
                     let result = node.client.execute(request).await;
@@ -798,15 +809,11 @@ async fn paired_latency() {
                     assert_eq!(response.status(), status);
                     let _ = node.measured(response.bytes().await);
                     let elapsed = start.elapsed().as_nanos();
-                    if i >= 100 {
+                    if i >= WARMUP {
                         times.push(elapsed);
                     }
                 }
-                times.sort_unstable();
-                println!(
-                    "sample {round} {mode} {name} {} {} {} {}",
-                    times[1499], times[2849], times[2969], times[2996]
-                );
+                println!("sample {round} {mode} {name} {times:?}");
             }
             if *enabled {
                 let drops = node.metric("mokeql_audit_dropped_total").await;

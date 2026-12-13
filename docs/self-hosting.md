@@ -422,6 +422,7 @@ Size limits are in bytes.
 | `--request-body-limit` | `REQUEST_BODY_LIMIT` | `10485760` (10 MiB) | Maximum request body on base routes and `/mcp`. |
 | `--ndc-response-size-limit` | `NDC_RESPONSE_SIZE_LIMIT` | `31457280` (30 MiB) | Maximum response from a data connector. |
 | `--coalesce` | `MOKEQL_COALESCE` | `on` | Share identical in-flight connector queries. Only the exact value `off` disables this. |
+| — | `MOKEQL_AUDIT_LOG` | `off` | Set to `on` for the [HTTP audit log](audit.md) on stdout. Unrecognized values warn and leave auditing off. |
 | `--max-connections` | `MOKEQL_MAX_CONNECTIONS` | `65536` | Open connections per node, including idle ones. |
 | `--max-in-flight` | `MOKEQL_MAX_IN_FLIGHT` | `256` | Requests a node can serve concurrently before queueing. |
 | `--max-queued` | `MOKEQL_MAX_QUEUED` | `512` | Requests that can wait for admission at once. |
