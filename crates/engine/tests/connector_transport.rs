@@ -10,9 +10,16 @@ use axum::{
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 
 const ROW_SET: &str = r#"[{"rows":[{"id":"fixture"}]}]"#;
 const QUERY: &str = "{ notes { id } }";
+const FIXTURE_URL: &str = "http://127.0.0.1:1";
+const NDC_RESPONSE_LIMIT: usize = 1024;
+const REQUEST_BODY_LIMIT: usize = 4096;
+const TEST_TIMEOUT: Duration = Duration::from_secs(15);
+const SHORT_IDLE: Duration = Duration::from_secs(30);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 async fn serve(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -29,8 +36,13 @@ async fn serve(app: Router) -> String {
 }
 
 fn engine_for(url: &str) -> engine::EngineState {
+    let fixture = include_str!("mokeql_names/metadata.json");
+    assert!(
+        fixture.contains(FIXTURE_URL),
+        "connector fixture URL changed"
+    );
     let (metadata, auth) = engine::resolve_metadata(
-        &include_str!("mokeql_names/metadata.json").replace("http://127.0.0.1:1", url),
+        &fixture.replace(FIXTURE_URL, url),
         r#"{"version":"v3","definition":{"mode":{"noAuth":{"role":"user","sessionVariables":{}}}}}"#,
         &metadata_resolve::configuration::Configuration::default(),
     )
@@ -40,7 +52,7 @@ fn engine_for(url: &str) -> engine::EngineState {
         auth,
         metadata,
         mokeql_brand::AUTH_MODE_HEADER.to_string(),
-        1024,
+        NDC_RESPONSE_LIMIT,
     )
     .unwrap()
 }
@@ -68,8 +80,7 @@ async fn query(url: &str) {
     }
 }
 
-#[tokio::test]
-async fn http1_returns_canned_rows_and_reports_the_transport_stages() {
+async fn http1_engine() -> String {
     let connector = serve(Router::new().route(
         "/query",
         post(|version: Version, _body: bytes::Bytes| async move {
@@ -78,10 +89,30 @@ async fn http1_returns_canned_rows_and_reports_the_transport_stages() {
         }),
     ))
     .await;
-    let engine = serve(engine::get_base_routes(engine_for(&connector), 4096)).await;
-    query(&engine).await;
-    #[cfg(target_os = "linux")]
-    zero_database_reference(&engine).await;
+    serve(engine::get_base_routes(
+        engine_for(&connector),
+        REQUEST_BODY_LIMIT,
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn http1_returns_canned_rows_and_reports_the_transport_stages() {
+    timeout(TEST_TIMEOUT, async { query(&http1_engine().await).await })
+        .await
+        .expect("HTTP/1.1 query timed out");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn zero_database_workload_completes_at_c1_and_c8() {
+    timeout(TEST_TIMEOUT, async {
+        let engine = http1_engine().await;
+        query(&engine).await;
+        zero_database_reference(&engine).await;
+    })
+    .await
+    .expect("zero-database workload timed out");
 }
 
 // The harness is a Linux dev dependency. No wall-clock threshold in CI.
@@ -129,14 +160,14 @@ async fn prewarmed_http2_connection_survives_a_short_idle_and_expires_after_the_
 
 // Only pause between requests. Auto-advancing while TCP is in progress
 // could expire the pool before the next checkout.
-async fn idle(seconds: u64) {
+async fn idle(duration: Duration) {
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::advance(duration).await;
     tokio::time::resume();
 }
 
-async fn check_pool(version: Version) {
-    let (observed, mut peers) = tokio::sync::mpsc::channel(3);
+async fn prewarm(version: Version) -> (String, tokio::sync::mpsc::Receiver<(SocketAddr, Version)>) {
+    let (observed, peers) = tokio::sync::mpsc::channel(3);
     let handler = move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
                         wire: Version,
                         method: Method,
@@ -179,14 +210,27 @@ async fn check_pool(version: Version) {
         .bytes()
         .await
         .unwrap();
+    let engine = serve(engine::get_base_routes(state, REQUEST_BODY_LIMIT)).await;
+    (engine, peers)
+}
+
+async fn check_pool(version: Version) {
+    // Each I/O phase gets its own deadline. A timeout spanning idle() would
+    // also count the simulated time and expire before the next request.
+    let (engine, mut peers) = timeout(TEST_TIMEOUT, prewarm(version))
+        .await
+        .expect("connector prewarm timed out");
     let (prewarmed, protocol) = peers.try_recv().unwrap();
     assert_eq!(protocol, version);
-    let engine = serve(engine::get_base_routes(state, 4096)).await;
-    idle(30).await;
-    query(&engine).await;
+    idle(SHORT_IDLE).await;
+    timeout(TEST_TIMEOUT, query(&engine))
+        .await
+        .expect("query after short idle timed out");
     assert_eq!(peers.try_recv().unwrap(), (prewarmed, version));
-    idle(91).await;
-    query(&engine).await;
+    idle(POOL_IDLE_TIMEOUT + Duration::from_secs(1)).await;
+    timeout(TEST_TIMEOUT, query(&engine))
+        .await
+        .expect("query after pool expiry timed out");
     let (fresh, protocol) = peers.try_recv().unwrap();
     assert_eq!(protocol, version);
     assert_ne!(fresh, prewarmed);
