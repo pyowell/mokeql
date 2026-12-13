@@ -1,8 +1,8 @@
 # CachePolicy v1
 
-A policy describes how long a model's results may be reused. This version
-**only validates metadata**. Requests still run normally. No results are
-stored, and no response headers, directives or MCP arguments change.
+A policy describes how long a model's results may be reused. The engine
+applies policies to eligible MCP reads. GraphQL, directives and MCP
+arguments are unchanged.
 
 Put the policy in the same subgraph's `objects` array as the model. Use
 its OpenDD name, including case. Each model can have at most one policy.
@@ -67,7 +67,7 @@ The role and **every session variable** always belong in the effective key.
 An explicit list asks the loader to check coverage. It cannot narrow that
 key. In the second example, removing `x-mokeql-owner` fails the build even
 if only one role uses it. Adding an unrelated session variable to a request
-still changes the future key. The role is already covered by `keyBy.role`.
+still changes the key. The role is already covered by `keyBy.role`.
 
 The loader checks model and type permissions across roles, including
 conditions, nested filters and presets. It also checks session values used
@@ -86,26 +86,52 @@ and the safeguards required before runtime use.
 
 ## Runtime
 
-**Engine startup still only validates policies.** The MCP catalog now has
-a result cache that an embedding application can enable by passing the
-resolved policies to `Catalog::install_result_cache`. Until engine startup
-does that, a policy in metadata alone has no effect on requests.
+No shipped model opts in. The engine reads `MOKEQL_CACHE` when it parses
+startup options. Only the exact lowercase value `off` disables caching.
+The CLI option `--cache off` takes precedence over the environment.
+With the switch off, metadata is still validated but there are no lookups,
+stores, cache headers, cache metadata or result-cache metrics. Changing the
+switch requires a restart. A metadata reload keeps the switch and builds
+a fresh empty store with the new policies.
 
-For a catalog with policies installed, `MOKEQL_CACHE=off` at build time
-disables lookups, stores and cache response headers. Removing a policy
-and rebuilding the catalog also starts with an empty cache. No policy
-ships by default. This applies to MCP reads only.
+Embedded callers pass the switch to `EngineState::from_metadata_with_cache`.
+`EngineState::from_metadata` allows metadata policies by default. Neither
+library constructor reads the process environment.
 
-Every model in a call must opt in, including the targets of relationships
-and permission predicates. The shortest TTL and smallest entry limit win.
-Jitter only shortens the TTL. The role, all session variables and all
-listed or forwarded header values separate entries. If a required header
-is missing, the call runs uncached. The same applies when connector
-coalescing is disabled and the local write epoch is unavailable.
-Errors, `isError` results and partial
-results are never cached.
+Each `tools/call` must have a policy on every model it reads, including
+relationship targets and permission predicates. The shortest TTL and
+smallest entry limit win. Jitter only shortens the TTL. The key includes
+the role, every session variable and all values of every listed or
+forwarded header across the plan. Authorization and planning run before
+lookup. A hit skips connector execution, **including pre-NDC request
+hooks**. Do not opt in if a hook must run on every call.
 
-Covered calls report `Cache-Control: private, max-age=N`, `Age` in seconds
-and `x-mokeql-cache` (`hit`, `miss` or `bypass;reason=…`). A bypass has
-zero max-age. The result carries the same status and age under
-`_meta.cache`. An admin can bypass with `Cache-Control: no-cache`.
+The default result limit is 1,000,000 bytes, with a maximum of 16,000,000.
+This covers the serialized result before the request id and cache metadata.
+Each model shares a 24 MiB quota across roles. An entry charges its full
+weight to each involved model and once to the node. The weighted store
+targets 32 MiB per generation, with a 48 MiB reservation limit across
+generations. These are accounting limits, not an RSS guarantee.
+
+Uncovered calls and planning errors have no result-cache headers. Errors,
+`isError` results and partial results are never cached. Covered replies
+carry `Cache-Control: private, max-age=N`, `Age` in seconds and
+`x-mokeql-cache: hit`, `miss` or `bypass;reason=…`. The result reports
+the same status and age under `_meta.cache`. Bypasses have zero max-age.
+
+| Reason | What happened |
+| --- | --- |
+| `no-cache` | The role literally named `admin` sent `Cache-Control: no-cache`. Other roles cannot request this bypass. |
+| `missing-header` | A listed or forwarded header was absent. |
+| `no-epoch` | Connector coalescing is disabled, so there is no local write epoch. |
+| `superseded` | A newer write epoch reached the store while this call was running. |
+| `invalid-key` | The engine could not serialize the key. It executes the existing plan once. |
+| `too-large` | The complete result exceeded a model's entry limit. |
+| `capacity` | A model or process reservation would exceed its byte limit. |
+| `error` | Execution failed. |
+| `partial` | The result writer failed. The engine discards any partial bytes. |
+
+The next successful fill after a local write invalidates older entries.
+External writes still rely on the TTL. `/metrics` exports counts by
+configured model and role. Evictions distinguish expiration, size pressure
+and local writes. Protect this endpoint if model or role names are sensitive.

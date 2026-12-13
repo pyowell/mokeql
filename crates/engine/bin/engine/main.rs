@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018)
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008)
 use clap::builder::{OsStringValueParser, TypedValueParser as _};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
@@ -99,6 +99,16 @@ struct ServerOptions {
         value_parser = OsStringValueParser::new().map(|value| value != "off")
     )]
     coalesce: bool,
+
+    /// Allow metadata CachePolicy for MCP reads. Only the exact value "off" disables it.
+    #[arg(
+        long,
+        env = "MOKEQL_CACHE",
+        default_value = "on",
+        action = clap::ArgAction::Set,
+        value_parser = OsStringValueParser::new().map(|value| value != "off")
+    )]
+    cache: bool,
 
     /// Maximum size of request body in bytes
     #[arg(long, value_name = "REQUEST_BODY_LIMIT in bytes", env = "REQUEST_BODY_LIMIT", default_value_t = 10 * MB)]
@@ -220,13 +230,14 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
     let opendd_metadata_json =
         std::fs::read_to_string(&server.metadata_path).expect("could not read metadata");
 
-    let mut state = engine::EngineState::from_metadata(
+    let mut state = engine::EngineState::from_metadata_with_cache(
         &opendd_metadata_json,
         &raw_auth_config,
         &metadata_resolve_configuration,
         expose_internal_errors,
         server.auth_mode_header.clone(),
         server.ndc_response_size_limit,
+        server.cache,
     )
     .map_err(StartupError::ReadSchema)?;
 
@@ -312,6 +323,29 @@ mod tests {
             .http_context
             .ndc_flights
             .is_some()
+    }
+
+    #[test]
+    fn only_exact_off_disables_result_cache() {
+        let command = ServerOptions::command();
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_id() == "cache")
+            .unwrap();
+        assert_eq!(arg.get_env(), Some(std::ffi::OsStr::new("MOKEQL_CACHE")));
+        for (value, enabled) in [("off", false), ("OFF", true), ("false", true), ("on", true)] {
+            let options = ServerOptions::try_parse_from([
+                "mokeql",
+                "--metadata-path",
+                "metadata.json",
+                "--authn-config-path",
+                "auth.json",
+                "--cache",
+                value,
+            ])
+            .unwrap();
+            assert_eq!(options.cache, enabled);
+        }
     }
 
     #[test]

@@ -916,6 +916,8 @@ pub(crate) fn cached_response(id: &RawValue, era: Era, reply: mokeql_cache::Repl
         Status::Bypass(Bypass::Capacity) => "bypass;reason=capacity",
         Status::Bypass(Bypass::NoCache) => "bypass;reason=no-cache",
         Status::Bypass(Bypass::NoEpoch) => "bypass;reason=no-epoch",
+        Status::Bypass(Bypass::Superseded) => "bypass;reason=superseded",
+        Status::Bypass(Bypass::InvalidKey) => "bypass;reason=invalid-key",
         Status::Bypass(Bypass::Error) => "bypass;reason=error",
         Status::Bypass(Bypass::Partial) => "bypass;reason=partial",
     };
@@ -926,7 +928,10 @@ pub(crate) fn cached_response(id: &RawValue, era: Era, reply: mokeql_cache::Repl
     );
     let age = reply.age.as_secs();
     let mut head = result_head(id);
-    let body = if reply.status == Status::Bypass(Bypass::Error) {
+    let body = if matches!(
+        reply.status,
+        Status::Bypass(Bypass::Error | Bypass::Partial)
+    ) {
         let message = std::str::from_utf8(&reply.body).expect("tool error message");
         Bytes::from(call::error_body(None, message, era))
     } else {
@@ -945,7 +950,7 @@ pub(crate) fn cached_response(id: &RawValue, era: Era, reply: mokeql_cache::Repl
     let headers = response.headers_mut();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
-    headers.insert("x-mokeql-cache", HeaderValue::from_static(status));
+    headers.insert(mokeql_brand::CACHE_HEADER, HeaderValue::from_static(status));
     headers.insert(http::header::AGE, HeaderValue::from(age));
     let control = format!("private, max-age={}", reply.ttl.as_secs());
     headers.insert(

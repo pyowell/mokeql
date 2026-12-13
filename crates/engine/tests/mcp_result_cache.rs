@@ -67,43 +67,48 @@ async fn fixture() -> Value {
 }
 
 fn build(metadata: &Value, mode: mcp::ToolMode) -> EngineState {
-    let input = metadata.to_string();
-    let mut state = EngineState::from_metadata(
-        &input,
+    configured(metadata, mode, true)
+}
+
+fn configured(metadata: &Value, mode: mcp::ToolMode, enabled: bool) -> EngineState {
+    let mut input = metadata.clone();
+    if mode == mcp::ToolMode::Compact {
+        input["supergraph"] = json!({"objects":[{"kind":"McpConfig","version":"v1","definition":{"compactThreshold":0}}]});
+    }
+    EngineState::from_metadata_with_cache(
+        &input.to_string(),
         &in_process::noauth_config(),
         &metadata_resolve::configuration::Configuration::default(),
         engine_types::ExposeInternalErrors::Expose,
         "x-mokeql-auth-mode".into(),
         30 * 1024 * 1024,
+        enabled,
     )
-    .unwrap();
-    // The engine currently passes only defaults and role settings to Catalog.
-    let (_, extensions) = mokeql_metadata::parse(&input).unwrap();
+    .unwrap()
+}
+
+// Keep loader validation intact, then remove its header list so this test
+// can succeed only if the runtime independently walks connector settings.
+fn without_declared_headers(metadata: &Value, mode: mcp::ToolMode) -> EngineState {
+    let mut state = build(metadata, mode);
+    let (_, extensions) = mokeql_metadata::parse(&metadata.to_string()).unwrap();
     let mut settings = extensions.resolve(&state.resolved_metadata).unwrap();
     settings.defaults.tool_mode = mode;
-    let (mut catalog, _) = mcp::Catalog::with_role_settings(
+    for policy in settings.cache_policies.values_mut() {
+        policy.key_by.headers.clear();
+    }
+    state.mcp_catalog = Arc::new(EngineState::build_mcp_catalog(
         &state.resolved_metadata,
-        &settings.defaults,
-        &settings.roles,
-    );
-    catalog.install_result_cache(
-        &state.resolved_metadata,
-        settings.cache_policies.into_iter().map(|(model, p)| {
-            (
-                model,
-                mcp::ResultPolicy {
-                    ttl: p.ttl,
-                    ttl_jitter_percent: p.ttl_jitter_percent,
-                    max_entry_bytes: p.max_entry_bytes,
-                    headers: p.key_by.headers,
-                    coalesce: p.coalesce,
-                },
-            )
-        }),
-    );
-    state.mcp_catalog = Arc::new(catalog);
+        settings,
+        true,
+    ));
     state
 }
+
+const MODES: [(mcp::ToolMode, bool); 2] = [
+    (mcp::ToolMode::PerModel, false),
+    (mcp::ToolMode::Compact, true),
+];
 
 async fn call(
     state: &EngineState,
@@ -112,7 +117,12 @@ async fn call(
     site: Option<&str>,
     id: u32,
 ) -> (HeaderMap, Value) {
-    let (tool, args) = if compact {
+    let (tool, args) = movie_request(compact);
+    send(state, tool, args, modern, site, id).await
+}
+
+fn movie_request(compact: bool) -> (&'static str, Value) {
+    if compact {
         (
             "query",
             json!({"request":{"version":"v1","queries":{"movies":{"model":{
@@ -121,8 +131,7 @@ async fn call(
         )
     } else {
         ("query_movies", json!({"fields":["title"]}))
-    };
-    send(state, tool, args, modern, site, id).await
+    }
 }
 
 async fn send(
@@ -177,11 +186,24 @@ async fn post_mcp(
     request: &Value,
     tenant: &str,
 ) -> (HeaderMap, Value) {
-    let session = serde_json::from_value(
-        json!({"role":"admin","variables":{"x-mokeql-role":{"Unparsed":"admin"},
-            "x-mokeql-tenant":{"Unparsed":tenant}}}),
+    post_as(
+        state,
+        headers,
+        request,
+        "admin",
+        json!({"x-mokeql-role":{"Unparsed":"admin"},"x-mokeql-tenant":{"Unparsed":tenant}}),
     )
-    .unwrap();
+    .await
+}
+
+async fn post_as(
+    state: &EngineState,
+    headers: &HeaderMap,
+    request: &Value,
+    role: &str,
+    variables: Value,
+) -> (HeaderMap, Value) {
+    let session = serde_json::from_value(json!({"role":role,"variables":variables})).unwrap();
     let response = mcp::handle(
         &state.mcp_catalog,
         mcp::EngineContext {
@@ -226,7 +248,7 @@ async fn tools_list_leaves_the_result_cache_untouched_in_both_eras() {
             let (reply, answer) = post_mcp(&state, &headers, &request, "one").await;
             assert!(answer["result"]["tools"].is_array(), "{answer}");
             assert_eq!(reply.contains_key("etag"), modern);
-            for name in ["x-mokeql-cache", "age", "cache-control"] {
+            for name in [mokeql_brand::CACHE_HEADER, "age", "cache-control"] {
                 assert!(!reply.contains_key(name), "{name}");
             }
             assert!(answer["result"]["_meta"].get("cache").is_none());
@@ -244,75 +266,93 @@ async fn tools_list_leaves_the_result_cache_untouched_in_both_eras() {
 
 #[tokio::test]
 async fn even_an_unused_session_variable_partitions_entries_and_admin_can_bypass() {
-    let state = build(&fixture().await, mcp::ToolMode::PerModel);
-    for (id, tenant, bypass, expected) in [
-        (1, "one", true, "bypass;reason=no-cache"),
-        (2, "one", false, "miss"),
-        (3, "two", false, "miss"),
-        (4, "one", false, "hit"),
-        (5, "one", true, "bypass;reason=no-cache"),
-    ] {
-        let mut headers = HeaderMap::new();
-        headers.insert("x-mokeql-site", "blue".parse().unwrap());
-        if bypass {
-            headers.insert("cache-control", "private, No-Cache".parse().unwrap());
+    let metadata = fixture().await;
+    for (mode, compact) in MODES {
+        for modern in [true, false] {
+            let state = configured(&metadata, mode, true);
+            for (id, tenant, bypass, expected) in [
+                (1, "one", true, "bypass;reason=no-cache"),
+                (2, "one", false, "miss"),
+                (3, "two", false, "miss"),
+                (4, "one", false, "hit"),
+                (5, "one", true, "bypass;reason=no-cache"),
+            ] {
+                let mut headers = HeaderMap::new();
+                headers.insert("x-mokeql-site", "blue".parse().unwrap());
+                if bypass {
+                    headers.insert("cache-control", "private, No-Cache".parse().unwrap());
+                }
+                let (tool, mut args) = movie_request(compact);
+                if !compact {
+                    args = if id == 4 {
+                        json!({"limit":1, "fields":["title"]})
+                    } else {
+                        json!({"fields":["title"], "limit":1})
+                    };
+                }
+                let (headers, _) = run_call(&state, tool, args, modern, headers, id, tenant).await;
+                assert_eq!(headers[mokeql_brand::CACHE_HEADER], expected);
+            }
         }
-        let args = if id == 4 {
-            json!({"limit":1, "fields":["title"]})
-        } else {
-            json!({"fields":["title"], "limit":1})
-        };
-        let (headers, _) = run_call(&state, "query_movies", args, true, headers, id, tenant).await;
-        assert_eq!(headers["x-mokeql-cache"], expected);
     }
 }
 
 #[tokio::test]
 async fn a_missing_write_epoch_disables_reuse() {
-    let mut state = build(&fixture().await, mcp::ToolMode::PerModel);
-    let (headers, _) = call(&state, false, true, Some("blue"), 1).await;
-    assert_eq!(headers["x-mokeql-cache"], "miss");
-    state
-        .http_context
-        .ndc_flights
-        .as_ref()
-        .unwrap()
-        .bump_epoch();
-    let (headers, _) = call(&state, false, true, Some("blue"), 2).await;
-    assert_eq!(headers["x-mokeql-cache"], "miss");
-    state.http_context.ndc_flights = None;
-    let (headers, _) = call(&state, false, true, Some("blue"), 3).await;
-    assert_eq!(headers["x-mokeql-cache"], "bypass;reason=no-epoch");
+    let metadata = fixture().await;
+    for (mode, compact) in MODES {
+        for modern in [true, false] {
+            let mut state = configured(&metadata, mode, true);
+            let (headers, _) = call(&state, compact, modern, Some("blue"), 1).await;
+            assert_eq!(headers[mokeql_brand::CACHE_HEADER], "miss");
+            state
+                .http_context
+                .ndc_flights
+                .as_ref()
+                .unwrap()
+                .bump_epoch();
+            let (headers, _) = call(&state, compact, modern, Some("blue"), 2).await;
+            assert_eq!(headers[mokeql_brand::CACHE_HEADER], "miss");
+            state.http_context.ndc_flights = None;
+            let (headers, _) = call(&state, compact, modern, Some("blue"), 3).await;
+            assert_eq!(
+                headers[mokeql_brand::CACHE_HEADER],
+                "bypass;reason=no-epoch"
+            );
+        }
+    }
 }
 
 #[tokio::test]
 async fn execution_errors_are_never_replayed() {
-    let state = build(&fixture().await, mcp::ToolMode::PerModel);
-    for id in 1..=2 {
-        let (headers, result) = call(&state, false, true, Some("broken"), id).await;
-        assert_eq!(result["isError"], true);
-        assert_eq!(headers["x-mokeql-cache"], "bypass;reason=error");
-        assert_eq!(headers["cache-control"], "private, max-age=0");
+    let metadata = fixture().await;
+    for (mode, compact) in MODES {
+        for modern in [true, false] {
+            let state = configured(&metadata, mode, true);
+            for id in 1..=2 {
+                let (headers, result) = call(&state, compact, modern, Some("broken"), id).await;
+                assert_eq!(result["isError"], true);
+                assert_eq!(headers[mokeql_brand::CACHE_HEADER], "bypass;reason=error");
+                assert_eq!(headers["cache-control"], "private, max-age=0");
+            }
+        }
     }
 }
 
 #[tokio::test]
 async fn remote_permission_hook_isolates_results_in_both_eras_and_modes() {
     let metadata = fixture().await;
-    for (mode, compact) in [
-        (mcp::ToolMode::Compact, true),
-        (mcp::ToolMode::PerModel, false),
-    ] {
-        let state = build(&metadata, mode);
+    for (mode, compact) in MODES {
+        let state = without_declared_headers(&metadata, mode);
         for modern in [true, false] {
             let (headers, blue) = call(&state, compact, modern, Some("blue"), 1).await;
-            assert_eq!(headers.get("x-mokeql-cache").unwrap(), "miss");
+            assert_eq!(headers.get(mokeql_brand::CACHE_HEADER).unwrap(), "miss");
             assert_eq!(headers["cache-control"], "private, max-age=12");
             let (headers, red) = call(&state, compact, modern, Some("red"), 2).await;
-            assert_eq!(headers["x-mokeql-cache"], "miss");
+            assert_eq!(headers[mokeql_brand::CACHE_HEADER], "miss");
             assert_ne!(blue["structuredContent"], red["structuredContent"]);
             let (headers, again) = call(&state, compact, modern, Some("blue"), 3).await;
-            assert_eq!(headers["x-mokeql-cache"], "hit");
+            assert_eq!(headers[mokeql_brand::CACHE_HEADER], "hit");
             assert_eq!(again["structuredContent"], blue["structuredContent"]);
             assert_eq!(again["_meta"]["cache"]["status"], "hit");
             assert_eq!(
@@ -320,7 +360,10 @@ async fn remote_permission_hook_isolates_results_in_both_eras_and_modes() {
                 headers["age"].to_str().unwrap()
             );
             let (headers, _) = call(&state, compact, modern, None, 4).await;
-            assert_eq!(headers["x-mokeql-cache"], "bypass;reason=missing-header");
+            assert_eq!(
+                headers[mokeql_brand::CACHE_HEADER],
+                "bypass;reason=missing-header"
+            );
         }
         let mut metrics = String::new();
         state.mcp_catalog.write_result_cache_metrics(&mut metrics);
@@ -336,7 +379,7 @@ async fn remote_permission_hook_isolates_results_in_both_eras_and_modes() {
         }
         let reloaded = build(&metadata, mode);
         let (headers, _) = call(&reloaded, compact, true, Some("blue"), 5).await;
-        assert_eq!(headers["x-mokeql-cache"], "miss");
+        assert_eq!(headers[mokeql_brand::CACHE_HEADER], "miss");
     }
 }
 
@@ -348,7 +391,7 @@ async fn remote_include_varies_by_the_target_hooks_header() {
             obj["definition"]["permissions"][0]["select"]["filter"] = Value::Null;
         }
     }
-    let state = build(&metadata, mcp::ToolMode::PerModel);
+    let state = without_declared_headers(&metadata, mcp::ToolMode::PerModel);
     let args =
         json!({"limit":1,"fields":["title"],"include":{"Analytics":{"fields":["total_votes"]}}});
     for (id, site, expected, votes) in [
@@ -358,7 +401,7 @@ async fn remote_include_varies_by_the_target_hooks_header() {
     ] {
         let (headers, answer) =
             send(&state, "query_movies", args.clone(), true, Some(site), id).await;
-        assert_eq!(headers["x-mokeql-cache"], expected);
+        assert_eq!(headers[mokeql_brand::CACHE_HEADER], expected);
         assert_eq!(
             answer["structuredContent"]["rows"][0]["Analytics"][0]["total_votes"], votes,
             "{answer}"
@@ -379,7 +422,7 @@ async fn missing_related_policy_runs_uncached_without_headers() {
     let state = build(&metadata, mcp::ToolMode::PerModel);
     for id in 1..=2 {
         let (headers, result) = call(&state, false, true, Some("blue"), id).await;
-        assert!(!headers.contains_key("x-mokeql-cache"));
+        assert!(!headers.contains_key(mokeql_brand::CACHE_HEADER));
         assert!(!headers.contains_key("cache-control"));
         assert!(result.get("_meta").is_none());
     }
@@ -387,28 +430,196 @@ async fn missing_related_policy_runs_uncached_without_headers() {
 
 #[tokio::test]
 async fn kill_switch_removes_the_entire_cache_path() {
-    if std::env::var_os("MOKEQL_CACHE").is_none_or(|value| value != "off") {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "kill_switch_removes_the_entire_cache_path"])
-            .env("MOKEQL_CACHE", "off")
-            .output()
+    let metadata = fixture().await;
+    for (mode, compact) in MODES {
+        for modern in [true, false] {
+            let state = configured(&metadata, mode, false);
+            for id in 1..=2 {
+                let (headers, result) = call(&state, compact, modern, Some("blue"), id).await;
+                assert!(!headers.contains_key(mokeql_brand::CACHE_HEADER));
+                assert!(!headers.contains_key("cache-control"));
+                assert!(!headers.contains_key("age"));
+                assert!(result.get("_meta").is_none());
+            }
+            let mut output = String::new();
+            state.mcp_catalog.write_result_cache_metrics(&mut output);
+            assert!(output.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn metadata_activates_cache_and_metrics_on_the_running_engine() {
+    let state = EngineState::from_metadata(
+        &fixture().await.to_string(),
+        &in_process::noauth_config(),
+        &Default::default(),
+        engine_types::ExposeInternalErrors::Expose,
+        "x-mokeql-auth-mode".into(),
+        30 * 1024 * 1024,
+    )
+    .unwrap();
+    let app = engine::get_base_routes(state.clone(), 1024 * 1024).merge(engine::get_mcp_route(
+        state,
+        &[],
+        1024 * 1024,
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let client = reqwest::Client::new();
+    for (id, expected) in [(1, "miss"), (2, "hit")] {
+        let reply = client
+            .post(format!("{url}/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .header("x-mokeql-site", "blue")
+            .json(&json!({"jsonrpc":"2.0","method":"tools/call","id":id,
+                "params":{"name":"query_movies","arguments":{"fields":["title"]}}}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
             .unwrap();
-        assert!(
-            child.status.success(),
-            "{}",
-            String::from_utf8_lossy(&child.stdout)
+        let headers = reply.headers().clone();
+        let body: Value = reply.json().await.unwrap();
+        assert_eq!(body["id"], id);
+        assert_eq!(
+            body["result"]["_meta"]["cache"]["status"], expected,
+            "{body}"
         );
-        return;
+        assert_eq!(headers[mokeql_brand::CACHE_HEADER], expected);
     }
-    let state = build(&fixture().await, mcp::ToolMode::PerModel);
-    for id in 1..=2 {
-        let (headers, result) = call(&state, false, true, Some("blue"), id).await;
-        assert!(!headers.contains_key("x-mokeql-cache"));
-        assert!(!headers.contains_key("cache-control"));
-        assert!(!headers.contains_key("age"));
-        assert!(result.get("_meta").is_none());
+    let metrics = client
+        .get(format!("{url}/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let (events, evictions) = metrics
+        .split_once("# TYPE mokeql_result_cache_evictions_total counter\n")
+        .unwrap();
+    assert!(!evictions.contains("mokeql_result_cache_total{"));
+    assert!(!events.contains("mokeql_result_cache_evictions_total{"));
+    for model in ["Movies", "MovieAnalytics"] {
+        for cause in ["size", "expired", "write"] {
+            assert!(metrics.contains(&format!(r#"mokeql_result_cache_evictions_total{{model="default.{model}",role="admin",cause="{cause}"}} 0"#)), "{metrics}");
+        }
+        for (event, count) in [("hit", 1), ("miss", 1), ("bypass", 0)] {
+            assert!(metrics.contains(&format!(r#"mokeql_result_cache_total{{model="default.{model}",role="admin",event="{event}"}} {count}"#)), "{metrics}");
+        }
     }
-    let mut output = String::new();
-    state.mcp_catalog.write_result_cache_metrics(&mut output);
-    assert!(output.is_empty());
+}
+
+#[tokio::test]
+async fn seeded_sessions_with_the_same_tenant_never_share_across_roles() {
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+    let mut metadata = fixture().await;
+    for object in metadata["subgraphs"][0]["objects"].as_array_mut().unwrap() {
+        if matches!(
+            object["kind"].as_str(),
+            Some("ModelPermissions" | "TypePermissions")
+        ) {
+            let mut restricted = object["definition"]["permissions"][0].clone();
+            restricted["role"] = json!("restricted");
+            if object["definition"]["modelName"] == "Movies" {
+                let filter = restricted["select"]["filter"].take();
+                restricted["select"]["filter"] = json!({"and":[filter,{"fieldComparison":{
+                    "field":"movie_id","operator":"_eq","value":{"literal":1}
+                }}]});
+            }
+            object["definition"]["permissions"]
+                .as_array_mut()
+                .unwrap()
+                .push(restricted);
+        }
+    }
+    let state = build(&metadata, mcp::ToolMode::PerModel);
+    let uncached = configured(&metadata, mcp::ToolMode::PerModel, false);
+    let mut rng = StdRng::seed_from_u64(236);
+    let mut different = 0;
+    for n in 0..32 {
+        let mut headers = HeaderMap::new();
+        let site = if rng.random_bool(0.5) { "blue" } else { "red" };
+        headers.insert("x-mokeql-site", site.parse().unwrap());
+        let request = json!({"jsonrpc":"2.0","id":n,"method":"tools/call",
+            "params":{"name":"query_movies","arguments":{"fields":["title"]}}});
+        let mut vars =
+            json!({"x-mokeql-tenant":{"Unparsed":format!("{n}-{}",rng.random::<u32>())}});
+        let mut roles = ["admin", "restricted"];
+        if rng.random_bool(0.5) {
+            roles.reverse();
+        }
+        let mut answers = Vec::new();
+        for role in roles {
+            vars["x-mokeql-role"] = json!({"Parsed":role});
+            let (_, expected) = post_as(&uncached, &headers, &request, role, vars.clone()).await;
+            let rows = &expected["result"]["structuredContent"]["rows"];
+            assert!(rows.is_array(), "{expected}");
+            for status in ["miss", "hit"] {
+                let (reply, answer) = post_as(&state, &headers, &request, role, vars.clone()).await;
+                assert_eq!(reply[mokeql_brand::CACHE_HEADER], status);
+                assert_eq!(&answer["result"]["structuredContent"]["rows"], rows);
+            }
+            answers.push(rows.clone());
+        }
+        if answers[0] != answers[1] {
+            different += 1;
+        }
+    }
+    assert!(different > 0 && different < 32);
+}
+
+#[tokio::test]
+async fn remote_permission_connector_presets_partition_even_without_declared_headers() {
+    let mut metadata = fixture().await;
+    for object in metadata["subgraphs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .flat_map(|graph| graph["objects"].as_array_mut().unwrap())
+    {
+        let kind = object["kind"].as_str().unwrap().to_owned();
+        let definition = &mut object["definition"];
+        if kind == "DataConnectorLink" && definition["name"] == "db" {
+            let schema = &mut definition["schema"]["schema"];
+            schema["scalar_types"]["Headers"] = json!({
+                "representation":{"type":"json"},"aggregate_functions":{},"comparison_operators":{}
+            });
+            let collection = schema["collections"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|c| c["name"] == "movie_analytics")
+                .unwrap();
+            collection["arguments"]["headers"] = json!({"type":{"type":"named","name":"Headers"}});
+            definition["argumentPresets"] = json!([{"argument":"headers","value":{"httpHeaders":{
+                "forward":["X-Mokeql-Tenant"],"additional":{}
+            }}}]);
+        }
+        if kind == "CachePolicy" && definition["target"]["model"] == "MovieAnalytics" {
+            definition["keyBy"]["headers"] = json!(["x-mokeql-site", "x-mokeql-tenant"]);
+        }
+    }
+    let state = without_declared_headers(&metadata, mcp::ToolMode::PerModel);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-mokeql-site", "blue".parse().unwrap());
+    for (tenant, expected) in [("a", "miss"), ("b", "miss"), ("a", "hit")] {
+        headers.insert("x-mokeql-tenant", tenant.parse().unwrap());
+        let (tool, args) = movie_request(false);
+        let (reply, _) =
+            run_call(&state, tool, args, true, headers.clone(), 1, "same-session").await;
+        assert_eq!(reply[mokeql_brand::CACHE_HEADER], expected);
+    }
 }

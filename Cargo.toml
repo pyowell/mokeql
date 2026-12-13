@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: adds the admission, coalesce, xtask, latency-harness, mcp, mokeql-brand, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, adds foldhash for coalescing, pins iai-callgrind for the instruction-count gate and moka for the tier 1 caches, and turns on serde_json's raw_value feature for responses written by rowset-writer
+# MokeQL modified this upstream file: adds the admission, coalesce, xtask, latency-harness, mcp, mokeql-brand, mokeql-cache, mokeql-metadata, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, adds foldhash for coalescing, pins iai-callgrind for the instruction-count gate, moka for tier 1 and result caches and blake3 for result keys, and turns on serde_json's raw_value feature for responses written by rowset-writer
 [workspace]
 resolver = "2"
 
@@ -93,6 +93,7 @@ axum-core = "0.4"
 base64 = "0.22"
 bincode = "1"
 blake2 = "0.10.6"
+# Pinned exactly for result-cache key digests (ADR 0008).
 blake3 = "=1.8.5"
 bson = "2"
 build-data = "0.3"
@@ -138,8 +139,8 @@ lexical-core = "1"
 log = "0.4"
 mimalloc = "0.1"
 mockito = { version = "~1.7", default-features = false } # v1.5+ depends on http v1
-# Pinned exactly, with no async runtime parts and no quanta: the tier 1 caches
-# (ADR 0015, crates/tier1-cache).
+# Pinned exactly, with no async runtime parts and no quanta, for tier 1
+# (ADR 0015) and the result cache (ADR 0008).
 moka = { version = "=0.12.16", default-features = false, features = ["sync"] }
 nonempty = { version = "0.12", features = ["serialize"] }
 oas3 = "0.21.0"

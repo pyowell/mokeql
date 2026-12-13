@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: builds the MCP catalog beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext
+// MokeQL modified this upstream file: builds the MCP catalog and optional result cache beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext
 use crate::{EngineState, StartupError};
 use engine_types::{ExposeInternalErrors, HttpContext};
 use hasura_authn::ResolvedAuthConfig;
@@ -23,6 +23,27 @@ impl EngineState {
         auth_mode_header: String,
         ndc_response_size_limit: usize,
     ) -> anyhow::Result<Self> {
+        Self::from_metadata_with_cache(
+            metadata_json,
+            raw_auth_config,
+            configuration,
+            expose_internal_errors,
+            auth_mode_header,
+            ndc_response_size_limit,
+            true,
+        )
+    }
+
+    /// The process switch controls installation. Metadata is validated even when disabled.
+    pub fn from_metadata_with_cache(
+        metadata_json: &str,
+        raw_auth_config: &str,
+        configuration: &metadata_resolve::configuration::Configuration,
+        expose_internal_errors: ExposeInternalErrors,
+        auth_mode_header: String,
+        ndc_response_size_limit: usize,
+        cache_enabled: bool,
+    ) -> anyhow::Result<Self> {
         let (metadata, extensions) = mokeql_metadata::parse(metadata_json)?;
         let (resolved, auth) = resolve(metadata, metadata_json, raw_auth_config, configuration)?;
         let settings = extensions.resolve(&resolved)?;
@@ -32,8 +53,37 @@ impl EngineState {
             resolved,
             auth_mode_header,
             ndc_response_size_limit,
-            &settings,
+            settings,
+            cache_enabled,
         )
+    }
+
+    /// Startup and reload each build an empty cache for their own metadata.
+    pub fn build_mcp_catalog(
+        metadata: &Arc<metadata_resolve::Metadata>,
+        settings: mokeql_metadata::Resolved,
+        cache_enabled: bool,
+    ) -> mcp::Catalog {
+        let (mut catalog, _) =
+            mcp::Catalog::with_role_settings(metadata, &settings.defaults, &settings.roles);
+        if cache_enabled && !settings.cache_policies.is_empty() {
+            catalog.install_result_cache(
+                metadata,
+                settings.cache_policies.into_iter().map(|(model, p)| {
+                    (
+                        model,
+                        mcp::ResultPolicy {
+                            ttl: p.ttl,
+                            ttl_jitter_percent: p.ttl_jitter_percent,
+                            max_entry_bytes: p.max_entry_bytes,
+                            headers: p.key_by.headers,
+                            coalesce: p.coalesce,
+                        },
+                    )
+                }),
+            );
+        }
+        catalog
     }
 }
 
@@ -100,7 +150,8 @@ pub fn build_state(
         resolved_metadata,
         auth_mode_header,
         ndc_response_size_limit,
-        &mokeql_metadata::Resolved::default(),
+        mokeql_metadata::Resolved::default(),
+        true,
     )
 }
 
@@ -110,7 +161,8 @@ fn build_state_with_settings(
     resolved_metadata: metadata_resolve::Metadata,
     auth_mode_header: String,
     ndc_response_size_limit: usize,
-    settings: &mokeql_metadata::Resolved,
+    settings: mokeql_metadata::Resolved,
+    cache_enabled: bool,
 ) -> anyhow::Result<EngineState> {
     let resolved_metadata = Arc::new(resolved_metadata);
 
@@ -133,8 +185,7 @@ fn build_state_with_settings(
     let tier1 = tier1_cache::Tier1Caches::for_schema(&schema).map(Arc::new);
 
     let (jsonapi_catalog, _json_api_warnings) = jsonapi::Catalog::new(&resolved_metadata);
-    let (mcp_catalog, _mcp_warnings) =
-        mcp::Catalog::with_role_settings(&resolved_metadata, &settings.defaults, &settings.roles);
+    let mcp_catalog = EngineState::build_mcp_catalog(&resolved_metadata, settings, cache_enabled);
 
     let state = EngineState {
         expose_internal_errors,

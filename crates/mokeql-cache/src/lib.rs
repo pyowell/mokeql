@@ -9,6 +9,8 @@ pub enum Bypass {
     Capacity,
     NoCache,
     NoEpoch,
+    Superseded,
+    InvalidKey,
     Error,
     Partial,
 }
@@ -16,7 +18,10 @@ pub enum Bypass {
 /// The operation includes the frontend and output format. Arguments are decoded
 /// values, never locations, JSON-RPC ids or raw request text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Key([u8; 32]);
+pub struct Key {
+    digest: [u8; 32],
+    write_epoch: u64,
+}
 
 impl Key {
     pub fn new<'a>(
@@ -31,7 +36,6 @@ impl Key {
     ) -> Result<Self, Bypass> {
         let mut hash = blake3::Hasher::new();
         hash.update(&generation.to_le_bytes());
-        hash.update(&write_epoch.to_le_bytes());
         let mut field = |bytes: &[u8]| {
             hash.update(&bytes.len().to_le_bytes());
             hash.update(bytes);
@@ -39,7 +43,7 @@ impl Key {
         field(operation.as_bytes());
         // SessionVariables is a BTreeMap and serde retains Parsed vs Unparsed.
         field(role.as_bytes());
-        field(&serde_json::to_vec(variables).expect("session values are JSON"));
+        field(&serde_json::to_vec(variables).map_err(|_| Bypass::InvalidKey)?);
         let mut arguments = arguments.clone();
         arguments.sort_all_objects();
         field(&serde_json::to_vec(&arguments).expect("arguments are JSON"));
@@ -55,7 +59,10 @@ impl Key {
                 field(value.as_bytes());
             }
         }
-        Ok(Self(*hash.finalize().as_bytes()))
+        Ok(Self {
+            digest: *hash.finalize().as_bytes(),
+            write_epoch,
+        })
     }
 }
 

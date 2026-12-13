@@ -47,6 +47,9 @@ pub const AUTH_MODE_HEADER: &str = "X-MokeQL-Auth-Mode";
 /// `http::HeaderName::from_static` requires.
 pub const CONNECTOR_NAME_HEADER: &str = "x-mokeql-connector-name";
 
+/// Outcome of a policy-covered result-cache lookup.
+pub const CACHE_HEADER: &str = "x-mokeql-cache";
+
 /// The response header of an overload `503` (admission control, ADR 0020
 /// section 7), naming why the request was shed: `queue_full`, `wait_timeout`
 /// (and `connection_bound` with the connection limit). The name is
@@ -113,6 +116,7 @@ mod tests {
             JWT_DEFAULT_ROLE_CLAIM,
             JWT_ALLOWED_ROLES_CLAIM,
             CONNECTOR_NAME_HEADER,
+            CACHE_HEADER,
             OVERLOAD_REASON_HEADER,
         ] {
             assert!(name.starts_with("x-mokeql-"), "{name}");

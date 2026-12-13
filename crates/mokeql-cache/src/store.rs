@@ -1,8 +1,10 @@
 use crate::{Bypass, Key};
 use bytes::Bytes;
+use moka::notification::RemovalCause;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -55,7 +57,16 @@ pub struct Counters {
     hits: AtomicU64,
     misses: AtomicU64,
     bypasses: AtomicU64,
-    evictions: AtomicU64,
+    expired: AtomicU64,
+    size: AtomicU64,
+    invalidated: AtomicU64,
+}
+
+fn escape(label: &str) -> String {
+    label
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 impl Counters {
@@ -64,27 +75,30 @@ impl Counters {
     }
 
     pub fn write_prometheus(&self, output: &mut String, model: &str, role: &str) {
-        use std::fmt::Write as _;
-        let escape = |s: &str| {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        };
+        let (model, role) = (escape(model), escape(role));
         for (event, value) in [
             ("hit", &self.hits),
             ("miss", &self.misses),
             ("coalesced", &self.coalesced),
             ("bypass", &self.bypasses),
-            ("eviction", &self.evictions),
         ] {
             writeln!(
                 output,
-                "mokeql_result_cache_total{{model=\"{}\",role=\"{}\",event=\"{event}\"}} {}",
-                escape(model),
-                escape(role),
+                "mokeql_result_cache_total{{model=\"{model}\",role=\"{role}\",event=\"{event}\"}} {}",
                 value.load(Relaxed)
             )
             .unwrap();
+        }
+    }
+
+    pub fn write_evictions(&self, output: &mut String, model: &str, role: &str) {
+        let (model, role) = (escape(model), escape(role));
+        for (cause, value) in [
+            ("expired", &self.expired),
+            ("size", &self.size),
+            ("write", &self.invalidated),
+        ] {
+            writeln!(output, "mokeql_result_cache_evictions_total{{model=\"{model}\",role=\"{role}\",cause=\"{cause}\"}} {}", value.load(Relaxed)).unwrap();
         }
     }
 
@@ -118,12 +132,19 @@ fn reserve(bytes: &AtomicU64, weight: u32, limit: u64) -> Result<(), Bypass> {
 struct Entry {
     created: Instant,
     ttl: Duration,
+    weight: u32,
+    // Moka can retain the removed Arc until a later collection. Retire both
+    // the result bytes and their reservations in the removal callback.
+    payload: RwLock<Option<Payload>>,
+}
+
+struct Payload {
     body: Bytes,
     weight: u32,
     counters: Box<[Arc<Counters>]>,
 }
 
-impl Drop for Entry {
+impl Drop for Payload {
     fn drop(&mut self) {
         for counter in &self.counters {
             counter
@@ -134,11 +155,12 @@ impl Drop for Entry {
     }
 }
 
-/// A catalog generation's result cache, keyed by a 32-byte digest. All
+/// A catalog generation's result cache, keyed by digest and write epoch. All
 /// generations together reserve at most 48 MiB of weighted entries per node.
 #[derive(Clone)]
 pub struct Cache {
     entries: moka::sync::Cache<Key, Arc<Entry>>,
+    epoch: Arc<RwLock<u64>>,
     // One flight per distinct outstanding miss, bounded by engine admission.
     flights: Arc<coalesce::Flights<Key, Reply>>,
 }
@@ -155,15 +177,23 @@ impl Default for Cache {
     fn default() -> Self {
         Self {
             flights: Arc::default(),
+            epoch: Arc::default(),
             entries: moka::sync::Cache::builder()
                 .max_capacity(TARGET)
                 .weigher(|_: &Key, entry: &Arc<Entry>| entry.weight)
                 .expire_after(Expiry)
                 .eviction_listener(|_, entry, cause| {
-                    if cause.was_evicted() {
-                        for counter in &entry.counters {
-                            counter.evictions.fetch_add(1, Relaxed);
+                    let Some(payload) = entry.payload.write().unwrap().take() else {
+                        return;
+                    };
+                    for counter in &payload.counters {
+                        match cause {
+                            RemovalCause::Size => &counter.size,
+                            RemovalCause::Expired => &counter.expired,
+                            RemovalCause::Explicit => &counter.invalidated,
+                            RemovalCause::Replaced => continue,
                         }
+                        .fetch_add(1, Relaxed);
                     }
                 })
                 .build(),
@@ -220,11 +250,15 @@ impl Cache {
     fn lookup(&self, key: Key) -> Option<Reply> {
         let entry = self.entries.get(&key)?;
         let age = entry.created.elapsed();
-        (age < entry.ttl).then(|| Reply {
+        if age >= entry.ttl {
+            return None;
+        }
+        let body = entry.payload.read().unwrap().as_ref()?.body.clone();
+        Some(Reply {
             status: Status::Hit,
             age,
             ttl: entry.ttl,
-            body: entry.body.clone(),
+            body,
         })
     }
 
@@ -266,6 +300,22 @@ impl Cache {
         let weight = u32::try_from(body.len() + 512 + std::mem::size_of_val(counters))
             .map_err(|_| Bypass::Capacity)?;
         let ttl = policy.lifetime();
+        // Hits skip the epoch guard. Serialize changes with admission so
+        // a late fill cannot consume a new epoch's budget or flush its entries.
+        let mut epoch = self.epoch.read().unwrap();
+        if key.write_epoch > *epoch {
+            drop(epoch);
+            let mut current = self.epoch.write().unwrap();
+            if key.write_epoch > *current {
+                self.entries.invalidate_all();
+                self.entries.run_pending_tasks();
+                *current = key.write_epoch;
+            }
+            epoch = RwLockWriteGuard::downgrade(current);
+        }
+        if key.write_epoch < *epoch {
+            return Err(Bypass::Superseded);
+        }
         reserve(&RESERVED, weight, LIMIT)?;
         for (i, counter) in counters.iter().enumerate() {
             if let Err(reason) = reserve(&counter.model_bytes, weight, MODEL_LIMIT) {
@@ -281,9 +331,12 @@ impl Cache {
             Arc::new(Entry {
                 created: Instant::now(),
                 ttl,
-                body: body.clone(),
                 weight,
-                counters: counters.into(),
+                payload: RwLock::new(Some(Payload {
+                    body: body.clone(),
+                    weight,
+                    counters: counters.into(),
+                })),
             }),
         );
         Ok(ttl)

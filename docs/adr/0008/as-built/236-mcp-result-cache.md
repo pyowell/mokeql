@@ -15,7 +15,15 @@ preserve the existing deadline on replacement and on reads.
 
 [`RemovalCause::was_evicted()`](https://docs.rs/moka/0.12.16/src/moka/notification.rs.html#29-47)
 counts `Expired` and `Size` and excludes `Explicit` and `Replaced`.
-Count only `Size` to measure capacity pressure.
+Report size pressure and TTL expiration separately. Explicit removal here
+means write invalidation. Replacements do not increment any of these counters.
+
+[Moka invalidation](https://docs.rs/moka/0.12.16/moka/sync/struct.Cache.html#method.invalidate_all)
+makes entries inaccessible immediately and removes them during maintenance.
+In a quota test, maintenance reported zero entries and one invalidation
+while the old entry still reserved 16,000,520 bytes. The listener now
+takes the payload, releasing its bytes and reservations together. The
+payload's destructor also covers shutdown.
 
 [BLAKE3 1.8.5’s `Hasher::update`](https://docs.rs/blake3/1.8.5/blake3/struct.Hasher.html)
 hashes concatenated bytes. Separate calls for `("ab", "c")` and `("a", "bc")`
@@ -26,14 +34,14 @@ length and each list with its element count to preserve key boundaries.
 
 [Opt-in result cache for MCP](https://github.com/pyowell/mokeql/issues/236)
 adds the result store and its MCP adapter. No shipped metadata opts in.
-The normal engine still discards the policy map when it passes just
-defaults and role settings to the catalog. The
-[engine test](../../../../crates/engine/tests/mcp_result_cache.rs) shows
-the installation step with actual resolved policies. Passing those policies
-in engine startup, exposing the catalog counters through the metrics route
-and forwarding the loader warning through `print_warnings` require separate
-engine and loader changes. A dependency from MCP back to the loader would
-create a cycle. GraphQL does not use this cache.
+Startup and reload pass the resolved policies through
+`EngineState::build_mcp_catalog`. The engine reads `MOKEQL_CACHE` once
+at startup, with `--cache` taking precedence. Only `off` suppresses
+installation. The loader still validates metadata and emits its own
+plugin warning. Each catalog exposes one shareable runtime handle,
+including a store and generation for namespaced keys. GraphQL does
+not use this cache. The [TCP test](../../../../crates/engine/tests/mcp_result_cache.rs)
+checks the real routes, including per-model and per-role metrics.
 
 ## What can share a result
 
@@ -41,7 +49,7 @@ A **key** identifies one frontend operation in one catalog generation and
 write epoch. It includes era, tool, decoded query with selection order,
 canonical argument values, role, every typed session variable and all
 values of each required header. Request ids and source whitespace do
-not participate. The digest is private. No raw headers or session objects
+not participate. The key pairs a private BLAKE3 digest with the write epoch. No raw headers or session objects
 are stored in entries. A completed local write advances the connector
 epoch, making older keys unreachable. Without that epoch the call
 bypasses the store. External writes still rely on TTL.
@@ -62,11 +70,19 @@ reply. Only a successful write of all roots can fill an entry. A **bypass
 reason** explains a covered request that could not read or retain a result.
 An uncovered request has no cache status. A joined flight counts toward
 the status returned to that caller and the separate coalesced count.
-The hit ratio is hits divided by hits plus misses. The eviction count
-includes expiration and size pressure. A reload creates a fresh catalog
+The hit ratio is hits divided by hits plus misses. The metrics route exposes hit, miss, coalesced and bypass counts under
+`mokeql_result_cache_total`. The `cause` label of
+`mokeql_result_cache_evictions_total` distinguishes `expired`, `size`
+and `write`. A reload creates a fresh catalog
 and cache. Outstanding fills can only write into their original cache.
 
 ## Memory at high concurrency
+
+The first admission in a newer epoch invalidates previous entries and
+runs maintenance before reserving space. Concurrent fills in the same
+epoch take a shared guard only during admission. A late fill from an older
+epoch bypasses admission. Hits skip the epoch guard. A full model quota
+can still refuse a fill in the same epoch until space becomes available.
 
 Each model has a 24 MiB quota across its roles in a catalog. A multi-model
 entry charges each model the whole weight and the process only once.
@@ -89,7 +105,7 @@ The replay projections exclude reuse across sessions and are not an
 upper bound. This experiment isolates the cost of an individual operation.
 Production repeat rates and cross-session savings remain unmeasured.
 
-One sandbox ran release binaries from main `0df06ce21` and this branch
+One large sandbox ran release binaries from main `0df06ce21` and this branch
 against the same synthetic Chinook Postgres and connector. The server
 used one core, the client and containers used the remaining cores.
 `latency-harness run` drove concurrency one, seed 235, shuffled requests
@@ -127,7 +143,7 @@ and checked that the arm reached the final request. Each series completed
 24 rounds of 2,000 requests per arm without errors.
 
 Before review, paired no-policy/main was 100.4% / 104.7%, with control p99
-ratios of 64.4%–154.6%. The table shows the final code at `421041323`,
+ratios of 64.4%–154.6%. The table shows the reviewed implementation,
 including the model quota, epoch guard, canonical filters and standalone
 result writer. The [trimmed report](236-mcp-result-cache.json) retains
 per-tool results for this series and combined results for both earlier
@@ -156,12 +172,60 @@ The same-binary B/A p99 ratios ranged from 69.3% to 107.9%.
 These measurements do not establish zero latency regression. None of
 the runs exercised a fleet, a production trace or 500,000 concurrent sessions.
 
+### Integrated engine
+
+One large sandbox ran main `a5d39769f` and the integrated release build
+on the same Postgres and connector. The fixture, seed, pinning and
+320 warmups followed the earlier balanced runs. The four Invoice
+requests ran in shuffled order at concurrency one. Each of 24 rounds
+ran six arms, reversing order on even rounds and rotating by one after
+each pair. The [trimmed report](236-mcp-result-cache.json) includes
+the integrated series, binary SHA-256 digests, per-tool percentiles and
+counter totals. The subsequent review grouped the metric families on
+scrape and added tests. It did not change MCP request handling. All
+288,000 measured requests succeeded.
+
+Main and both controls used the identical main executable. The candidate
+used one unmodified executable for all three arms. A temporary metadata
+fixture enabled Invoice for 30 seconds with `x-mokeql-sample` in the key.
+A sandbox-only latency-harness client sent a fixed-width header on every
+arm, varying its value only for forced misses. Each hit arm reported
+16 misses and 2,304 hits including warmup. Each forced-miss arm reported
+2,320 misses. No arm reported a bypass. These are a new paired comparison,
+not directly comparable to the earlier epoch-increment experiment.
+
+Medians of run p50 / p99 in µs and paired ratios in percent follow.
+
+| Invoice | Main µs | No policy µs | Hit µs | Miss µs | No policy/main % | Hit/miss % | Hit/main % | B/A % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| all | 236.6 / 449.1 | 236.7 / 458.1 | 38.8 / 75.8 | 269.3 / 510.4 | 96.5 / 97.1 | 14.3 / 15.0 | 16.1 / 16.2 | 102.8 / 100.8 |
+| lookup | 237.9 / 440.7 | 238.1 / 453.5 | 39.8 / 78.8 | 270.8 / 519.5 | 96.6 / 97.1 | 14.7 / 15.1 | 16.4 / 15.9 | 103.1 / 98.6 |
+| first | 243.2 / 468.3 | 243.2 / 474.9 | 38.9 / 77.1 | 278.1 / 529.3 | 96.9 / 99.0 | 14.1 / 15.0 | 15.7 / 15.7 | 103.5 / 99.8 |
+| next | 242.9 / 455.6 | 238.3 / 464.1 | 39.2 / 77.8 | 275.9 / 511.9 | 96.0 / 101.7 | 14.2 / 14.3 | 15.9 / 16.2 | 102.2 / 99.8 |
+| count | 225.1 / 412.5 | 225.7 / 437.5 | 36.5 / 70.3 | 253.1 / 488.9 | 97.3 / 97.1 | 14.3 / 14.9 | 15.9 / 17.0 | 103.2 / 100.1 |
+
+Hits beat misses and main in every combined round. Miss/main was
+112.1% / 109.9%. The same-binary control A measured 241.3 / 476.0 µs,
+B 248.8 / 485.2 µs. B/A p99 ranged from 53.5% to 138.7%. No-policy
+p99 exceeded main in 10 rounds. This spread prevents a claim of zero
+latency regression. Production reuse and high-concurrency targets remain
+unmeasured. No fleet or perf-full run.
+
 ### Instruction counts
 
-The repository's `cargo xtask bench-gate` passed before review. Rebuilding
-the reviewed head and rerunning all 122 gated benchmarks against its saved
-main baseline passed the same 3% limit. Maximum instruction increases were
-2.10% in `iai_tier1`, 1.53% in MCP tools/list and 0.06% in MCP decode.
-The gate covers decode and catalog paths. It has no end-to-end instruction
-benchmark for an uncovered tools/call. The baseline predates the intervening
-transport test, dev dependency and documentation change in #243.
+[The final CI gate for the initial cache](https://github.com/pyowell/mokeql/actions/runs/49140355232/job/151163645792)
+passed with a 3% limit. The maximum increases in tier 1 and MCP
+tools/list were 0.10% and 0.06% respectively. Modern list measured
+8,186 to 8,191 and legacy 4,924 to 4,869. All five MCP decode cases
+fell. The follow-up adds `iai_mcp_uncovered` for a model read without
+a policy. It counts a warmed `tools/call` through to serialized bytes
+and checks that the request reaches the connector.
+
+On a large sandbox the new case measured 238,517–238,815 instructions
+in five runs. A paired build measured 238,719 on main `a5d39769f` and
+238,637 on the integrated build before metric grouping (−0.03%). For
+this comparison only, main received the new benchmark, manifest entry
+and header constant. Both sides used the gate's linker flag and separate
+build directories. The case runs a loopback connector with a fixed empty
+row set on the same current-thread runtime as the handler. The 3% gate
+will have a native baseline for this case once it lands on main.

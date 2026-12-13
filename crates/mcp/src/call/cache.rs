@@ -44,7 +44,7 @@ impl Equivalent<Model> for Root<'_> {
 
 /// All maps are bounded by the catalog's models, sources and roles.
 /// The store and this identity retire with the catalog on reload.
-pub(crate) struct Runtime {
+pub struct Runtime {
     generation: u64,
     metadata: Arc<Metadata>,
     policies: IndexMap<Model, Policy>,
@@ -93,11 +93,8 @@ impl Runtime {
     pub(crate) fn new(
         metadata: &Arc<Metadata>,
         policies: impl IntoIterator<Item = (Model, Policy)>,
-    ) -> Option<Box<Self>> {
+    ) -> Option<Arc<Self>> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        if std::env::var_os("MOKEQL_CACHE").is_some_and(|v| v == "off") {
-            return None;
-        }
         let mut policies: IndexMap<_, _> = policies.into_iter().collect();
         if policies.is_empty() {
             return None;
@@ -155,7 +152,7 @@ impl Runtime {
                 )
             })
             .collect();
-        Some(Box::new(Self {
+        Some(Arc::new(Self {
             generation: NEXT.fetch_add(1, Ordering::Relaxed),
             metadata: metadata.clone(),
             policies,
@@ -165,11 +162,24 @@ impl Runtime {
         }))
     }
 
+    /// Frontends sharing this store must namespace their operation keys.
+    pub fn store(&self) -> (&Cache, u64) {
+        (&self.cache, self.generation)
+    }
+
     pub(crate) fn write_metrics(&self, output: &mut String) {
+        // Each Prometheus family must be contiguous, including its TYPE line.
         output.push_str("# TYPE mokeql_result_cache_total counter\n");
+        self.write_family(output, Counters::write_prometheus);
+        output.push_str("# TYPE mokeql_result_cache_evictions_total counter\n");
+        self.write_family(output, Counters::write_evictions);
+    }
+
+    fn write_family(&self, output: &mut String, write: fn(&Counters, &mut String, &str, &str)) {
         for (role, models) in &self.counters {
             for (model, counters) in models {
-                counters.write_prometheus(
+                write(
+                    counters,
                     output,
                     &format!("{}.{}", model.subgraph, model.name),
                     &role.0,
@@ -277,26 +287,33 @@ impl Coverage<'_> {
         } else if let Some(flights) = &engine.http_context.ndc_flights {
             // Preserve output order in the decoded query. Also distinguish source
             // operators with identical untagged OpenDD JSON (ADR 0015).
-            let mut body: serde_json::Value = serde_json::from_slice(request.body).ok()?;
-            let mut args = body["params"]["arguments"].take();
-            if args.is_null() {
-                args = serde_json::json!({});
-            }
-            let mut decoded = serde_json::to_value(query).ok()?;
-            canonical_inputs(&mut decoded);
-            let operation =
-                serde_json::to_string(&("mcp", era == Era::Modern, &request.params.name, decoded))
-                    .ok()?;
-            Key::new(
-                runtime.generation,
-                flights.epoch(),
-                &operation,
-                &args,
-                &session.role.0,
-                &session.variables,
-                policy.headers.iter().map(String::as_str),
-                &forwarded,
-            )
+            (|| {
+                let mut body: serde_json::Value =
+                    serde_json::from_slice(request.body).map_err(|_| Bypass::InvalidKey)?;
+                let mut args = body["params"]["arguments"].take();
+                if args.is_null() {
+                    args = serde_json::json!({});
+                }
+                let mut decoded = serde_json::to_value(query).map_err(|_| Bypass::InvalidKey)?;
+                canonical_inputs(&mut decoded);
+                let operation = serde_json::to_string(&(
+                    "mcp",
+                    era == Era::Modern,
+                    &request.params.name,
+                    decoded,
+                ))
+                .map_err(|_| Bypass::InvalidKey)?;
+                Key::new(
+                    runtime.generation,
+                    flights.epoch(),
+                    &operation,
+                    &args,
+                    &session.role.0,
+                    &session.variables,
+                    policy.headers.iter().map(String::as_str),
+                    &forwarded,
+                )
+            })()
         } else {
             Err(Bypass::NoEpoch)
         };
@@ -322,7 +339,11 @@ impl Coverage<'_> {
                     {
                         Ok(body) => Loaded::Complete(Bytes::from(body.into_boxed_slice())),
                         Err(error) => Loaded::Uncacheable(
-                            Bypass::Error,
+                            if matches!(error, super::CallError::Write(_)) {
+                                Bypass::Partial
+                            } else {
+                                Bypass::Error
+                            },
                             Bytes::from(error.message(expose_internal_errors)),
                         ),
                     }
