@@ -13,6 +13,9 @@
 //!   profile (engine on one pinned core, or on all cores) `--repeat` times,
 //!   and records how far the repeated runs are apart. With `--variant`, it
 //!   runs several engine builds side by side, alternating.
+//! - `bench --agent-sessions` replays seeded, read-only MCP sessions
+//!   ([`agent_sessions`]). It measures client latency and miss costs and
+//!   estimates savings from within-session repeats at fixed TTLs.
 //! - With stages (`--stages-one-in`), the client traces one request in N
 //!   and breaks it into the stages of the latency budget from the
 //!   engine's own spans, which it receives over OTLP ([`stages`], [`otlp`]).
@@ -46,6 +49,7 @@
 //! `cargo xtask bench` builds the release binaries and runs `bench` on the
 //! smoke workload; on boat: `.github/boat/run cargo xtask bench`.
 
+pub mod agent_sessions;
 pub mod bench;
 pub mod cache_stats;
 pub mod compare;

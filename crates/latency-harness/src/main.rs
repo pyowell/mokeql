@@ -86,6 +86,9 @@ enum Commands {
     },
     /// Start the workload's stack, run every profile, and report.
     Bench {
+        /// Replay a seeded MCP session workload and estimate result-cache savings.
+        #[arg(long, conflicts_with_all = ["open_loop", "stages", "stages_one_in", "Overrides"])]
+        agent_sessions: bool,
         #[arg(long)]
         workload: PathBuf,
         /// The repository root, which workload paths are relative to.
@@ -195,6 +198,30 @@ enum Commands {
     },
 }
 
+#[test]
+fn agent_replay_rejects_stage_sampling_and_open_loop_overrides() {
+    let args = [
+        "latency-harness",
+        "bench",
+        "--agent-sessions",
+        "--workload",
+        "w.json",
+        "--out",
+        "r.json",
+    ];
+    assert!(Cli::try_parse_from(args).is_ok());
+    for extra in [
+        ["--stages-one-in", "10"],
+        ["--sessions", "3"],
+        ["--first-session", "0"],
+    ] {
+        let error = Cli::try_parse_from(args.into_iter().chain(extra))
+            .err()
+            .expect("conflicting flags");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let (report, out, print, quiet) = match cli.command {
@@ -277,6 +304,7 @@ fn main() -> ExitCode {
             };
         }
         Commands::Bench {
+            agent_sessions,
             workload,
             root,
             bin_dir,
@@ -288,8 +316,8 @@ fn main() -> ExitCode {
             open_loop,
             open,
         } => {
-            let report = parse_variants(&variants, &stages, stages_one_in).and_then(|variants| {
-                bench(&BenchArgs {
+            let args =
+                parse_variants(&variants, &stages, stages_one_in).map(|variants| BenchArgs {
                     workload,
                     root,
                     bin_dir,
@@ -297,8 +325,17 @@ fn main() -> ExitCode {
                     repeat,
                     variants,
                     open_loop: open_loop.then_some(open),
-                })
-            });
+                });
+            if agent_sessions {
+                return match args.and_then(|args| latency_harness::agent_sessions::bench(&args)) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => {
+                        eprintln!("latency-harness: {error:#}");
+                        ExitCode::from(2)
+                    }
+                };
+            }
+            let report = args.and_then(|args| bench(&args));
             (report, Some(out), true, false)
         }
         Commands::HitRates { workload, sendings } => {
