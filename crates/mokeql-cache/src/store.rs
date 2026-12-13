@@ -1,0 +1,321 @@
+use crate::{Bypass, Key};
+use bytes::Bytes;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct Policy {
+    pub ttl: Duration,
+    pub ttl_jitter_percent: u8,
+    pub max_entry_bytes: u32,
+    pub coalesce: bool,
+    pub headers: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Hit,
+    Miss,
+    Bypass(Bypass),
+}
+
+#[derive(Clone, Debug)]
+pub struct Reply {
+    pub status: Status,
+    pub age: Duration,
+    pub ttl: Duration,
+    pub body: Bytes,
+}
+
+/// Only the success arm of a frontend's serializer may construct Complete.
+pub enum Loaded {
+    Complete(Bytes),
+    Uncacheable(Bypass, Bytes),
+}
+
+#[derive(Debug, Default)]
+pub struct ModelQuota(Arc<AtomicU64>);
+
+impl ModelQuota {
+    /// Each role has separate counters but all roles spend the same model budget.
+    pub fn counters(&self) -> Arc<Counters> {
+        Arc::new(Counters {
+            model_bytes: self.0.clone(),
+            ..Counters::default()
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Counters {
+    model_bytes: Arc<AtomicU64>,
+    coalesced: AtomicU64,
+    hits: AtomicU64,
+    misses: AtomicU64,
+    bypasses: AtomicU64,
+    evictions: AtomicU64,
+}
+
+impl Counters {
+    pub fn bypasses(&self) -> u64 {
+        self.bypasses.load(Relaxed)
+    }
+
+    pub fn write_prometheus(&self, output: &mut String, model: &str, role: &str) {
+        use std::fmt::Write as _;
+        let escape = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+        };
+        for (event, value) in [
+            ("hit", &self.hits),
+            ("miss", &self.misses),
+            ("coalesced", &self.coalesced),
+            ("bypass", &self.bypasses),
+            ("eviction", &self.evictions),
+        ] {
+            writeln!(
+                output,
+                "mokeql_result_cache_total{{model=\"{}\",role=\"{}\",event=\"{event}\"}} {}",
+                escape(model),
+                escape(role),
+                value.load(Relaxed)
+            )
+            .unwrap();
+        }
+    }
+
+    fn record(&self, status: Status) {
+        match status {
+            Status::Hit => &self.hits,
+            Status::Miss => &self.misses,
+            Status::Bypass(_) => &self.bypasses,
+        }
+        .fetch_add(1, Relaxed);
+    }
+}
+
+// Moka maintains its weighted target asynchronously. Reserve before insertion
+// so delayed housekeeping and overlapping catalog generations share a hard cap.
+const TARGET: u64 = 32 * 1024 * 1024;
+const LIMIT: u64 = 48 * 1024 * 1024;
+const MODEL_LIMIT: u64 = 24 * 1024 * 1024;
+static RESERVED: AtomicU64 = AtomicU64::new(0);
+
+fn reserve(bytes: &AtomicU64, weight: u32, limit: u64) -> Result<(), Bypass> {
+    bytes
+        .fetch_update(Relaxed, Relaxed, |n| {
+            let next = n + u64::from(weight);
+            (next <= limit).then_some(next)
+        })
+        .map(|_| ())
+        .map_err(|_| Bypass::Capacity)
+}
+
+struct Entry {
+    created: Instant,
+    ttl: Duration,
+    body: Bytes,
+    weight: u32,
+    counters: Box<[Arc<Counters>]>,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        for counter in &self.counters {
+            counter
+                .model_bytes
+                .fetch_sub(u64::from(self.weight), Relaxed);
+        }
+        RESERVED.fetch_sub(u64::from(self.weight), Relaxed);
+    }
+}
+
+/// A catalog generation's result cache, keyed by a 32-byte digest. All
+/// generations together reserve at most 48 MiB of weighted entries per node.
+#[derive(Clone)]
+pub struct Cache {
+    entries: moka::sync::Cache<Key, Arc<Entry>>,
+    // One flight per distinct outstanding miss, bounded by engine admission.
+    flights: Arc<coalesce::Flights<Key, Reply>>,
+}
+
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cache")
+            .field("weighted_size", &self.entries.weighted_size())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            flights: Arc::default(),
+            entries: moka::sync::Cache::builder()
+                .max_capacity(TARGET)
+                .weigher(|_: &Key, entry: &Arc<Entry>| entry.weight)
+                .expire_after(Expiry)
+                .eviction_listener(|_, entry, cause| {
+                    if cause.was_evicted() {
+                        for counter in &entry.counters {
+                            counter.evictions.fetch_add(1, Relaxed);
+                        }
+                    }
+                })
+                .build(),
+        }
+    }
+}
+
+impl Cache {
+    pub async fn resolve<F: Future<Output = Loaded> + Send + 'static>(
+        &self,
+        key: Result<Key, Bypass>,
+        policy: &Policy,
+        counters: Vec<Arc<Counters>>,
+        load: impl FnOnce() -> F,
+    ) -> Reply {
+        let reply = if let Ok(key) = key
+            && let Some(hit) = self.lookup(key)
+        {
+            hit
+        } else if let Ok(key) = key
+            && policy.coalesce
+        {
+            let (reply, role) = self
+                .flights
+                .run(key, || {
+                    let cache = self.clone();
+                    let policy = policy.clone();
+                    let counters = counters.clone();
+                    let pending = load();
+                    async move {
+                        // Another flight could have finished between lookup and joining.
+                        if let Some(hit) = cache.lookup(key) {
+                            return hit;
+                        }
+                        cache.fill(Ok(key), &policy, &counters, pending.await)
+                    }
+                })
+                .await;
+            if role == coalesce::Role::Joined {
+                for counter in &counters {
+                    counter.coalesced.fetch_add(1, Relaxed);
+                }
+            }
+            reply
+        } else {
+            self.fill(key, policy, &counters, load().await)
+        };
+        for counter in counters {
+            counter.record(reply.status);
+        }
+        reply
+    }
+
+    fn lookup(&self, key: Key) -> Option<Reply> {
+        let entry = self.entries.get(&key)?;
+        let age = entry.created.elapsed();
+        (age < entry.ttl).then(|| Reply {
+            status: Status::Hit,
+            age,
+            ttl: entry.ttl,
+            body: entry.body.clone(),
+        })
+    }
+
+    fn fill(
+        &self,
+        key: Result<Key, Bypass>,
+        policy: &Policy,
+        counters: &[Arc<Counters>],
+        loaded: Loaded,
+    ) -> Reply {
+        let (status, body, ttl) = match loaded {
+            Loaded::Uncacheable(reason, body) => (Status::Bypass(reason), body, Duration::ZERO),
+            Loaded::Complete(body) => {
+                match key.and_then(|key| self.insert(key, policy, counters, &body)) {
+                    Err(reason) => (Status::Bypass(reason), body, Duration::ZERO),
+                    Ok(ttl) => (Status::Miss, body, ttl),
+                }
+            }
+        };
+        Reply {
+            status,
+            age: Duration::ZERO,
+            ttl,
+            body,
+        }
+    }
+
+    fn insert(
+        &self,
+        key: Key,
+        policy: &Policy,
+        counters: &[Arc<Counters>],
+        body: &Bytes,
+    ) -> Result<Duration, Bypass> {
+        if body.len() > policy.max_entry_bytes as usize {
+            return Err(Bypass::TooLarge);
+        }
+        // Includes key, entry, heap allocations, and a fixed allowance for moka.
+        let weight = u32::try_from(body.len() + 512 + std::mem::size_of_val(counters))
+            .map_err(|_| Bypass::Capacity)?;
+        let ttl = policy.lifetime();
+        reserve(&RESERVED, weight, LIMIT)?;
+        for (i, counter) in counters.iter().enumerate() {
+            if let Err(reason) = reserve(&counter.model_bytes, weight, MODEL_LIMIT) {
+                for prior in &counters[..i] {
+                    prior.model_bytes.fetch_sub(u64::from(weight), Relaxed);
+                }
+                RESERVED.fetch_sub(u64::from(weight), Relaxed);
+                return Err(reason);
+            }
+        }
+        self.entries.insert(
+            key,
+            Arc::new(Entry {
+                created: Instant::now(),
+                ttl,
+                body: body.clone(),
+                weight,
+                counters: counters.into(),
+            }),
+        );
+        Ok(ttl)
+    }
+}
+
+struct Expiry;
+
+impl moka::Expiry<Key, Arc<Entry>> for Expiry {
+    fn expire_after_create(&self, _: &Key, entry: &Arc<Entry>, _: Instant) -> Option<Duration> {
+        Some(entry.ttl)
+    }
+
+    fn expire_after_update(
+        &self,
+        _: &Key,
+        entry: &Arc<Entry>,
+        _: Instant,
+        _: Option<Duration>,
+    ) -> Option<Duration> {
+        Some(entry.ttl)
+    }
+}
+
+impl Policy {
+    fn lifetime(&self) -> Duration {
+        let range = self.ttl.as_millis() * u128::from(self.ttl_jitter_percent.min(50)) / 100;
+        let range = u64::try_from(range).expect("v1 TTL is u32 seconds");
+        if range == 0 {
+            return self.ttl;
+        }
+        self.ttl
+            .saturating_sub(Duration::from_millis(rand::random_range(0..=range)))
+    }
+}

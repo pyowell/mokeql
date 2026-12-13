@@ -22,6 +22,7 @@ members = [
   "crates/metadata-resolve",
   "crates/metadata-schema-generator",
   "crates/mokeql-brand",
+  "crates/mokeql-cache",
   "crates/mokeql-metadata",
   "crates/mokeql-migrate",
   "crates/open-dds",
@@ -92,6 +93,7 @@ axum-core = "0.4"
 base64 = "0.22"
 bincode = "1"
 blake2 = "0.10.6"
+blake3 = "=1.8.5"
 bson = "2"
 build-data = "0.3"
 bytes = "1"

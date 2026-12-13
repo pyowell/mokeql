@@ -26,7 +26,6 @@ pub async fn handle_stdio(
         Ok(era) => era,
         Err(error) => return Some(error_bytes(Some(request.id), &error).into()),
     };
-    let catalog = catalog.role(&session.role);
     let response = if request.method == "tools/call" {
         legacy::call_response(
             catalog,
@@ -39,9 +38,9 @@ pub async fn handle_stdio(
         )
         .await
     } else if era == Era::Legacy {
-        legacy::reply(catalog, &request)
+        legacy::reply(catalog.role(&session.role), &request)
     } else {
-        dispatch(catalog, engine, session, &request).into_response(request.id)
+        dispatch(catalog.role(&session.role), engine, session, &request).into_response(request.id)
     };
     // All bodies above are in-memory bytes or infallible prebuilt chunks.
     Some(

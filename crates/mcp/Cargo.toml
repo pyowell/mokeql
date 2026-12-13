@@ -54,6 +54,7 @@ execute = { path = "../execute" }
 hasura-authn-core = { path = "../auth/hasura-authn-core" }
 metadata-resolve = { path = "../metadata-resolve" }
 mokeql-brand = { path = "../mokeql-brand" }
+mokeql-cache = { path = "../mokeql-cache" }
 open-dds = { path = "../open-dds" }
 plan = { path = "../plan" }
 plan-types = { path = "../plan-types" }

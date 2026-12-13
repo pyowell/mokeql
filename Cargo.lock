@@ -4040,6 +4040,7 @@ dependencies = [
  "mimalloc",
  "moka",
  "mokeql-brand",
+ "mokeql-cache",
  "ndc-models 0.2.12",
  "open-dds",
  "plan",
@@ -4226,6 +4227,21 @@ dependencies = [
 [[package]]
 name = "mokeql-brand"
 version = "3.0.0"
+
+[[package]]
+name = "mokeql-cache"
+version = "3.0.0"
+dependencies = [
+ "blake3",
+ "bytes",
+ "coalesce",
+ "http",
+ "moka",
+ "rand 0.10.1",
+ "serde",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "mokeql-metadata"

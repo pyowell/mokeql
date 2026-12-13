@@ -29,6 +29,8 @@ use crate::visibility::{role_view, selectable_models};
 #[derive(Debug)]
 pub struct Catalog {
     roles: BTreeMap<Role, RoleCatalog>,
+    /// One per generation. Only a decoded tool call consults it.
+    pub(crate) results: Option<Box<crate::call::cache::Runtime>>,
     /// What a role with no entry gets: discover with only `tools: {}`, and empty lists.
     unknown_role: RoleCatalog,
 }
@@ -154,6 +156,26 @@ impl Warning {
 }
 
 impl Catalog {
+    /// Install once on a newly built catalog, before publishing its generation.
+    pub fn install_result_cache(
+        &mut self,
+        metadata: &std::sync::Arc<metadata_resolve::Metadata>,
+        policies: impl IntoIterator<
+            Item = (
+                metadata_resolve::Qualified<open_dds::models::ModelName>,
+                crate::ResultPolicy,
+            ),
+        >,
+    ) {
+        self.results = crate::call::cache::Runtime::new(metadata, policies);
+    }
+
+    pub fn write_result_cache_metrics(&self, output: &mut String) {
+        if let Some(cache) = &self.results {
+            cache.write_metrics(output);
+        }
+    }
+
     /// Builds every role's catalog. It never touches the network.
     pub fn new(
         metadata: &metadata_resolve::Metadata,
@@ -230,6 +252,7 @@ impl Catalog {
             .collect();
         let catalog = Catalog {
             roles,
+            results: None,
             unknown_role: RoleCatalog::new(
                 settings,
                 MetadataRole::Unknown,

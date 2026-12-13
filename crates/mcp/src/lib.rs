@@ -82,5 +82,6 @@ pub use handle::{
     EngineContext, ToolsCallRead, handle, middleware_error_response, overloaded_response,
 };
 pub use jsonrpc::OVERLOADED;
+pub use mokeql_cache::Policy as ResultPolicy;
 pub use origin::{OriginPolicy, check_origin};
 pub use settings::{McpSettings, ToolMode};

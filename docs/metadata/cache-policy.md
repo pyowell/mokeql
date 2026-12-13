@@ -83,3 +83,29 @@ Unknown fields and explicit nulls are errors. `staleWhileRevalidate`,
 `directive`, `mode: "onDirective"` and `store: "layered"` are unsupported
 in v1. See [ADR 0028](../adr/0028-cache-policy-v1-subset.md) for the scope
 and the safeguards required before runtime use.
+
+## Runtime
+
+**Engine startup still only validates policies.** The MCP catalog now has
+a result cache that an embedding application can enable by passing the
+resolved policies to `Catalog::install_result_cache`. Until engine startup
+does that, a policy in metadata alone has no effect on requests.
+
+For a catalog with policies installed, `MOKEQL_CACHE=off` at build time
+disables lookups, stores and cache response headers. Removing a policy
+and rebuilding the catalog also starts with an empty cache. No policy
+ships by default. This applies to MCP reads only.
+
+Every model in a call must opt in, including the targets of relationships
+and permission predicates. The shortest TTL and smallest entry limit win.
+Jitter only shortens the TTL. The role, all session variables and all
+listed or forwarded header values separate entries. If a required header
+is missing, the call runs uncached. The same applies when connector
+coalescing is disabled and the local write epoch is unavailable.
+Errors, `isError` results and partial
+results are never cached.
+
+Covered calls report `Cache-Control: private, max-age=N`, `Age` in seconds
+and `x-mokeql-cache` (`hit`, `miss` or `bypass;reason=…`). A bypass has
+zero max-age. The result carries the same status and age under
+`_meta.cache`. An admin can bypass with `Cache-Control: no-cache`.

@@ -109,7 +109,6 @@ pub async fn handle(
     headers: &HeaderMap,
     body: Bytes,
 ) -> Response {
-    let catalog = catalog.role(&session.role);
     let mcp_headers = McpHeaders::find(headers);
     if mcp_headers
         .method
@@ -144,6 +143,7 @@ pub async fn handle(
         Err(rejection) => error_response(rejection.status, rejection.id, &rejection.error),
         Ok(None) => notification_response(),
         Ok(Some((request, _))) => {
+            let catalog = catalog.role(&session.role);
             // Without a visible prompt this remains an unknown method.
             if catalog.prompts.is_some()
                 && request.method == "prompts/get"
@@ -160,20 +160,21 @@ pub async fn handle(
 /// `tools/call`: the body read and its arguments decoded under the `decode`
 /// span, then the call planned, executed and written (`call.rs`).
 async fn call_response(
-    catalog: &RoleCatalog,
+    catalog: &Catalog,
     engine: EngineContext<'_>,
     session: &Session,
     headers: &HeaderMap,
     mcp_headers: &McpHeaders<'_>,
     body: &[u8],
 ) -> Response {
+    let role = catalog.role(&session.role);
     // The whole body is the call's decode: its own span, under `mcp`.
     let read = tracing_util::global_tracer()
         .in_span(
             "decode",
             "Decode the tool call",
             tracing_util::SpanVisibility::User,
-            || tracing_util::Successful::new(read_call(catalog, &catalog.calls, mcp_headers, body)),
+            || tracing_util::Successful::new(read_call(role, &role.calls, mcp_headers, body)),
         )
         .into_inner();
     match read {
@@ -182,25 +183,61 @@ async fn call_response(
         Ok(Some((request, None))) => {
             reply_error(request.id, &RpcError::new(INVALID_PARAMS, "Unknown tool"))
         }
-        Ok(Some((request, Some((tool, call))))) => {
-            let reply = match call {
-                Err(error) => call::error_result(request.id, error.message(), Era::Modern),
-                Ok(call) => {
-                    call::call_tool(
-                        engine,
-                        session,
-                        headers,
-                        request.id,
-                        &call,
-                        tool.row_bytes(),
-                        Era::Modern,
-                    )
-                    .await
-                }
-            };
-            json_response(StatusCode::OK, reply, None)
+        Ok(Some((request, Some(tool_call)))) => {
+            tool_response(
+                catalog,
+                engine,
+                session,
+                headers,
+                &request,
+                tool_call,
+                Era::Modern,
+            )
+            .await
         }
     }
+}
+
+async fn tool_response(
+    catalog: &Catalog,
+    engine: EngineContext<'_>,
+    session: &Session,
+    headers: &HeaderMap,
+    request: &Request<'_>,
+    (tool, call): ToolCall<'_>,
+    era: Era,
+) -> Response {
+    let reply = match call {
+        Err(error) => call::error_result(request.id, error.message(), era),
+        Ok(call) => {
+            if let Some(cache) = &catalog.results
+                && let Some(coverage) = cache.roots(tool, &call)
+                && let Some(reply) = Box::pin(coverage.answer(
+                    engine,
+                    session,
+                    headers,
+                    request,
+                    &call,
+                    tool.row_bytes(),
+                    era,
+                ))
+                .await
+            {
+                return reply;
+            }
+            call::call_tool(
+                engine,
+                session,
+                headers,
+                request.id,
+                &call,
+                tool.row_bytes(),
+                era,
+            )
+            .await
+        }
+    };
+    json_response(StatusCode::OK, reply, None)
 }
 
 /// `notifications/cancelled` and any other notification: accepted, no body.
@@ -251,7 +288,7 @@ pub(crate) struct Request<'a> {
     pub params: Params<'a>,
     /// A prompt-specific reader must distinguish omitted, null and repeated
     /// `arguments`, which the generic tool envelope treats alike.
-    body: &'a [u8],
+    pub(crate) body: &'a [u8],
 }
 
 /// A request refused before dispatch.
@@ -506,6 +543,20 @@ impl<'a> ReadBody<'a> for CallBody<'a> {
     }
 }
 
+/// An exact match already proves the version is ASCII. Only unexpected
+/// values need a scan to distinguish malformed from unsupported versions.
+#[inline]
+fn version_header<'a>(
+    value: &'a HeaderValue,
+    expected: &'static str,
+) -> Result<&'a str, http::header::ToStrError> {
+    if value.as_bytes() == expected.as_bytes() {
+        Ok(expected)
+    } else {
+        value.to_str()
+    }
+}
+
 /// Steps 4 to 6: the MCP headers, then the body, then `_meta`. Only borrowed `&str`
 /// and `&RawValue` are kept; nothing allocates except on the error paths (and a
 /// string with escapes, or a base64 `Mcp-Name`). `None` for a notification.
@@ -521,7 +572,6 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
     read: impl FnOnce(&'a [u8]) -> Result<B, Rejection<'a>>,
 ) -> Result<Option<(Request<'a>, B::Extra)>, Rejection<'a>> {
     // Step 4: the headers every 2026-07-28 POST must carry, and the version.
-    let mut version = "";
     let mut method_header = None;
     if LEGACY {
         // Only an `initialize` comes here with `Mcp-Method`.
@@ -534,7 +584,10 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
             method_header = Some(value);
         }
     } else {
-        let Some(header) = mcp_headers.version.and_then(|value| value.to_str().ok()) else {
+        let Some(header) = mcp_headers
+            .version
+            .and_then(|value| version_header(value, PROTOCOL_VERSION).ok())
+        else {
             return Err(Rejection::missing_header(
                 "Missing or malformed MCP-Protocol-Version header",
             ));
@@ -547,7 +600,6 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
         if header != PROTOCOL_VERSION {
             return Err(Rejection::unsupported_version(header));
         }
-        version = header;
         method_header = Some(header_method);
     }
 
@@ -594,7 +646,10 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
         ));
     }
     if LEGACY && method != "initialize" {
-        match mcp_headers.version.map(HeaderValue::to_str) {
+        match mcp_headers
+            .version
+            .map(|value| version_header(value, LEGACY_PROTOCOL_VERSION))
+        {
             None | Some(Ok(LEGACY_PROTOCOL_VERSION)) => {}
             Some(Ok(requested)) => return Err(Rejection::unsupported_version(requested)),
             Some(Err(_)) => {
@@ -643,7 +698,7 @@ fn read_request<'a, B: ReadBody<'a>, const LEGACY: bool>(
             "Missing params._meta[\"io.modelcontextprotocol/clientCapabilities\"]",
         ));
     }
-    if &**meta_version != version {
+    if &**meta_version != PROTOCOL_VERSION {
         return Err(Rejection::bad_request(
             Some(id),
             HEADER_MISMATCH,
@@ -833,7 +888,11 @@ pub(crate) fn error_response(
     json_response(status, error_bytes(id, error), None)
 }
 
-fn json_response(status: StatusCode, body: Vec<u8>, etag: Option<&HeaderValue>) -> Response {
+pub(crate) fn json_response(
+    status: StatusCode,
+    body: Vec<u8>,
+    etag: Option<&HeaderValue>,
+) -> Response {
     let length = body.len();
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
@@ -843,6 +902,56 @@ fn json_response(status: StatusCode, body: Vec<u8>, etag: Option<&HeaderValue>) 
     if let Some(etag) = etag {
         headers.insert(ETAG, etag.clone());
     }
+    response
+}
+
+pub(crate) fn cached_response(id: &RawValue, era: Era, reply: mokeql_cache::Reply) -> Response {
+    use mokeql_cache::{Bypass, Status};
+    use std::io::Write as _;
+    let status = match reply.status {
+        Status::Hit => "hit",
+        Status::Miss => "miss",
+        Status::Bypass(Bypass::MissingHeader) => "bypass;reason=missing-header",
+        Status::Bypass(Bypass::TooLarge) => "bypass;reason=too-large",
+        Status::Bypass(Bypass::Capacity) => "bypass;reason=capacity",
+        Status::Bypass(Bypass::NoCache) => "bypass;reason=no-cache",
+        Status::Bypass(Bypass::NoEpoch) => "bypass;reason=no-epoch",
+        Status::Bypass(Bypass::Error) => "bypass;reason=error",
+        Status::Bypass(Bypass::Partial) => "bypass;reason=partial",
+    };
+    tracing_util::set_attribute_on_active_span(
+        tracing_util::AttributeVisibility::Internal,
+        "mokeql.cache",
+        status,
+    );
+    let age = reply.age.as_secs();
+    let mut head = result_head(id);
+    let body = if reply.status == Status::Bypass(Bypass::Error) {
+        let message = std::str::from_utf8(&reply.body).expect("tool error message");
+        Bytes::from(call::error_body(None, message, era))
+    } else {
+        reply.body
+    };
+    write!(
+        head,
+        r#"{{"_meta":{{"cache":{{"status":"{status}","age":{age}}}}},"#
+    )
+    .unwrap();
+    // The _meta prefix opened the result object already.
+    debug_assert_eq!(body.first(), Some(&b'{'));
+    let chunks = PrebuiltReply::new(head, body.slice(1..));
+    let length = chunks.remaining;
+    let mut response = Response::new(Body::new(chunks));
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(length));
+    headers.insert("x-mokeql-cache", HeaderValue::from_static(status));
+    headers.insert(http::header::AGE, HeaderValue::from(age));
+    let control = format!("private, max-age={}", reply.ttl.as_secs());
+    headers.insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_str(&control).unwrap(),
+    );
     response
 }
 
