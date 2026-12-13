@@ -95,6 +95,7 @@
     reason = "a command-line task reports its progress on stderr"
 )]
 
+mod baseline;
 mod brand;
 mod patches;
 
@@ -506,13 +507,21 @@ fn run_benches(gate: &Path, side: Side, commit: &str) -> Result<BenchOutcome, St
     let worktree = side.worktree(gate);
     let worktree_arg = worktree.to_string_lossy();
     git(&["worktree", "add", "--detach", &worktree_arg, commit])?;
+    let home = gate.join("iai");
     let mut command = Command::new("cargo");
     command
         .args(side.bench_args())
         .current_dir(&worktree)
+        // On the Linux runner, GNU ld emits a single writable LOAD segment.
+        // With lld, Valgrind 3.22 can see two segments but just one mapping
+        // and never load the symbols needed for Callgrind's collection toggle.
+        .env("RUSTFLAGS", "-Clinker-features=-lld")
         .env("CARGO_TARGET_DIR", side.target_dir(gate))
-        .env("IAI_CALLGRIND_HOME", gate.join("iai"));
+        .env("IAI_CALLGRIND_HOME", &home);
     let status = run_to_end(&mut command)?;
+    if status.success() {
+        baseline::validate(&home, side)?;
+    }
     Ok(BenchOutcome::from_code(status.code()))
 }
 
