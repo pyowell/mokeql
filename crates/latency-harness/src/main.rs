@@ -87,7 +87,7 @@ enum Commands {
     /// Start the workload's stack, run every profile, and report.
     Bench {
         /// Replay a seeded MCP session workload and estimate result-cache savings.
-        #[arg(long, conflicts_with_all = ["open_loop", "stages"])]
+        #[arg(long, conflicts_with_all = ["open_loop", "stages", "stages_one_in", "Overrides"])]
         agent_sessions: bool,
         #[arg(long)]
         workload: PathBuf,
@@ -196,6 +196,30 @@ enum Commands {
         #[arg(long)]
         summary: PathBuf,
     },
+}
+
+#[test]
+fn agent_replay_rejects_stage_sampling_and_open_loop_overrides() {
+    let args = [
+        "latency-harness",
+        "bench",
+        "--agent-sessions",
+        "--workload",
+        "w.json",
+        "--out",
+        "r.json",
+    ];
+    assert!(Cli::try_parse_from(args).is_ok());
+    for extra in [
+        ["--stages-one-in", "10"],
+        ["--sessions", "3"],
+        ["--first-session", "0"],
+    ] {
+        let error = Cli::try_parse_from(args.into_iter().chain(extra))
+            .err()
+            .expect("conflicting flags");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
 }
 
 fn main() -> ExitCode {
@@ -307,7 +331,7 @@ fn main() -> ExitCode {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!("latency-harness: {error:#}");
-                        ExitCode::FAILURE
+                        ExitCode::from(2)
                     }
                 };
             }

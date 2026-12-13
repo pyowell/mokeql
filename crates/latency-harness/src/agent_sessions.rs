@@ -230,7 +230,8 @@ impl Counts {
 }
 
 // docs/adr/0017/as-built/142-decoded-call-cache.md, steady mcp_decode p50 at one-core-c1.
-// An optimistic proxy for the work a hypothetical result hit must still do.
+// That c1 run was disturbed. The c8 p50 was 4.4 µs, so this assumed
+// floor may understate projected savings by about 5% on this workload.
 const HIT_FLOOR_NS: u64 = 23_300;
 
 #[derive(Clone, Copy)]
@@ -502,6 +503,7 @@ pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
     let logs = std::path::absolute(&args.out)?.with_extension("logs");
     fs::create_dir_all(&logs)?;
     let machine = Machine::detect();
+    let stamp = crate::report::Stamp::detect();
     let cpus = Cpus::new(machine.cpus)?;
     // This subcommand drives the client on the calling thread. Reserve
     // core zero for the engine just as bench's pinned child client does.
@@ -567,6 +569,7 @@ pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
             serde_json::to_writer(
                 &mut out,
                 &json!({
+                    "harness":crate::HARNESS, "stamp":stamp,
                     "round":round, "variant":variant, "machine":machine, "sessions":replay.sessions,
                     "seed":replay.seed, "hit_floor_ns":HIT_FLOOR_NS, "report":report
                 }),
@@ -577,6 +580,11 @@ pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
     }
     writeln!(out, "]")?;
     out.flush()?;
+    // Match bench's stdout without accumulating all rounds in memory.
+    std::io::copy(
+        &mut fs::File::open(&args.out)?,
+        &mut std::io::stdout().lock(),
+    )?;
     Ok(())
 }
 
@@ -588,6 +596,19 @@ mod tests {
     #[test]
     fn seed_reproduces_the_session_and_its_optional_follow_ups() {
         let mut replay = Replay::parse(WORKLOAD).unwrap();
+        // Pin the measured schedule in docs/adr/0008/as-built/235-cache-justification.md.
+        let mut requests = 0;
+        let mut calls = 0;
+        for index in 0..replay.sessions {
+            let (_, _, steps) = replay.session(index);
+            for step in steps {
+                requests += 1;
+                if replay.requests[&step.request].is_tool() {
+                    calls += 1;
+                }
+            }
+        }
+        assert_eq!((requests, calls), (1_656, 786));
         let schedule = |r: &Replay| {
             (0..8)
                 .map(|i| {

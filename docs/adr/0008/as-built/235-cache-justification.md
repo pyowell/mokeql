@@ -2,13 +2,23 @@
 
 Under [ADR 0008](../../0008-caching-is-opt-in-and-guarded.md), ticket [#235](https://github.com/pyowell/mokeql/issues/235).
 
-**Recommendation for Paul. Leave Invoice without a CachePolicy.** Even this
-repeat-friendly sequence projects just 0.07, 0.32 and 0.46 ms saved per
-session at 5, 30 and 60 seconds. The extra 30 seconds of staleness from
-30 to 60 buys about 0.14 ms. A real trace showing frequent repeated invoice
-lookups and an explicit tolerance for stale totals would justify revisiting
-30 seconds first. Paul decides. Other Chinook models and production repeat
-rates are unmeasured. No result cache or policy ships here. Opt-in, isolation
+**Advisory recommendation for Paul. Leave Invoice without a CachePolicy.**
+Within-session repeats alone project 0.07, 0.32 and 0.46 ms saved per
+session at 5, 30 and 60 seconds. These estimates do not bound savings
+across sessions. The [JWT generator](../../../../crates/latency-harness/src/draw.rs)
+sets `sub` outside the session variables. Under [spec 05][cache], overlapping
+sessions with the same role, tenant and identical calls would share a key
+on this fixture. The replay starts each session cold. **Cross-session reuse
+and overlapping sessions are unmeasured.** At 60 seconds the model saves
+73.30 ms across 213 projected hits. Applying that average to all 786 tool
+calls in a hypothetical all-hit run gives about 1.7 ms per session, or
+58% of measured client time.
+
+The extra 30 seconds of staleness from 30 to 60 buys about 0.14 ms within
+a session. A real trace showing frequent repeated invoice lookups and an
+explicit tolerance for stale totals would justify revisiting 30 seconds
+first. Paul decides. Other Chinook models and production repeat rates
+are unmeasured. No result cache or policy ships here. Opt-in, isolation
 by role and all variables, leak tests and global and per-model kill switches
 remain requirements.
 
@@ -147,13 +157,17 @@ Every call actually misses. The [header](../../../../crates/utils/tracing-util/s
 reports milliseconds. Connector time includes the database and sums
 `send_request` and `read_response_body` for this single connector call.
 Server-side engine time is `total` less that sum. End-to-end engine overhead
-also includes time outside the header. Each modeled hit saves at most
+also includes time outside the header. Each modeled hit is credited
 `max(0, total − authentication_middleware − 23.3 µs)`, keeping authentication
 and all time outside the header. The 23.3 µs is the [decoded-call hit
 proxy](../../0017/as-built/142-decoded-call-cache.md#the-paired-run) from
 ADR 0021 at one core and concurrency one (reference p50, p99 39.7 µs).
-It is a lower bound assumed for the hit path. The actual cost of isolating,
-looking up and serving a cached result remains unmeasured.
+That run was disturbed. The same stage measured 4.4 µs at concurrency
+eight. Using 4.4 µs instead of the assumed 23.3 µs floor would add up to
+18.9 µs per hit, about 4.0 ms across the 213 projected hits at 60 seconds.
+The reported savings could therefore be understated by about 5% under
+that alternative. The actual cost of isolating, looking up and serving
+a cached result remains unmeasured.
 
 [mount]: https://github.com/openai/mcpfs/blob/48b359f59fb58b7d679594d42dadaa205fd2e62c/README.md#mount-cache
 [tools]: https://github.com/microsoft/vscode/blob/5a0880be80b0c885ec4905e00fb105cb5d88cc5b/src/vs/workbench/contrib/mcp/common/mcpServer.ts#L1174-L1191
@@ -177,8 +191,12 @@ cargo xtask bench crates/latency-harness/workloads/replay/mcp_agent_sessions.jso
   --variant control_a=target/base --variant control_b=target/base
 ```
 
-The report in `target/bench/mcp_agent_sessions.json` is an array in execution
-order. Each entry has the round, variant, machine, seed, session count,
+The raw JSON from the measured run did not survive sandbox deletion.
+The tables above preserve the summaries. New runs print the report and
+write it to `target/bench/mcp_agent_sessions.json` as an array in execution
+order. Each entry includes the harness version and checkout commit stamp
+(separately supplied variant binaries are identified by their labels),
+round, variant, machine, seed, session count,
 decode floor, per-request `report.latency_us`, role and request slices
 in `report.by_role_us`, pooled `report.overall_us` and per-key `report.keys`.
 Divide each key's `miss_totals_ns` by its request count for means.

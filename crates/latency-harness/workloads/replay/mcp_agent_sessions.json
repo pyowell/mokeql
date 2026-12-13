@@ -1,10 +1,10 @@
 {
   "assumptions": [
     "Synthetic Chinook Invoice question from a fresh mcpfs mount or IDE. No production traces. MCP 2026-07-28 over a pooled loopback connection, one request at a time, static metadata, no forwarded headers or writes.",
-    "160 independent sessions, each with a new JWT subject. Uniform draws from two roles crossed with two synthetic tenant values. Tenant is deliberately unused by permissions. No reuse across sessions (more than 60 logical seconds apart).",
+    "160 independent sessions, each with a new JWT subject. Uniform draws from two roles crossed with two synthetic tenant values. Tenant is deliberately unused by permissions. Sessions are more than 60 logical seconds apart. The subject is outside the session variables, so overlapping sessions could share keys. Cross-session reuse is unmeasured.",
     "Logical seconds from session start, no sleeping. Each optional step is an independent seeded draw. All start with discovery, schema and one card, invoice 1, the first five ordered invoices and a count. Reopening a card after a call can reach the server after its resource cache clears.",
     "50% reopen the card, 25% retry the lookup immediately, 60% page forward, 50% repeat the lookup after a question, 20% revisit page one, 25% check the lookup later and 10% recount. The fixed invoice and short list favor reuse. No client tool-result cache.",
-    "Each engine warms every request and checks its GraphQL twin where present for each role and tenant. Recent repeats look back from each request. Fixed TTL starts on a miss and expires at equality. Only tool calls can save time. The optimistic hit keeps auth and client transport and costs at least 23.3 us to decode (ADR 0021, one-core-c1). No fill, eviction or invalidation costs."
+    "Each engine warms every request and checks its GraphQL twin where present for each role and tenant. Recent repeats look back from each request. Fixed TTL starts on a miss and expires at equality. Only tool calls can save time. Hits retain auth and transport. The assumed 23.3 us decode floor came from a disturbed one-core-c1 run (ADR 0021). At c8 the same stage took 4.4 us. No fill, eviction or invalidation costs."
   ],
   "seed": 235,
   "sessions": 160,
