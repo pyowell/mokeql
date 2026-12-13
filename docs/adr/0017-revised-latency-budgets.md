@@ -187,3 +187,4 @@ Spec 02 in v0.8, before this ADR:
 - [As built: tools/call against /graphql at one-core-c8, with the twins in shuffled order](0017/as-built/143-mcp-twins-order.md)
 - [As built: the decoded-call cache and the MCP layer's own time](0017/as-built/142-decoded-call-cache.md)
 - [As built: tools/list server time on the synthetic supergraphs, compact and per-model mode](0017/as-built/105-tools-list.md)
+- [As built: phase 5 measured performance](0017/as-built/238-phase-5-check.md)
