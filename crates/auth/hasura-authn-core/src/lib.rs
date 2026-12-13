@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests expect the role under x-mokeql-role
+// MokeQL modified this upstream file: tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing
 use axum::Extension;
 use axum::middleware::Next;
 use axum::{
@@ -304,8 +304,32 @@ pub async fn resolve_session(
 ) -> axum::response::Result<axum::response::Response> {
     let session = authorize_identity(&identity, request.headers())
         .map_err(|session_err| state.handle_error(session_err.into_middleware_error()))?;
+    // Emulation accepts arbitrary caller-supplied role names.
+    tracing_util::audit::resolved_session(match identity {
+        Identity::Specific { .. } => Some(&session.role.0),
+        Identity::RoleEmulationEnabled(_) => None,
+    });
     request.extensions_mut().insert(session);
-    let response = next.run(request).await;
+    let observe = tracing_util::audit::unclassified()
+        .then(|| {
+            request
+                .extensions_mut()
+                .remove::<tracing_util::audit::BeforeCompression<fn(Body) -> Body>>()
+        })
+        .flatten();
+    let mut response = next.run(request).await;
+    if let Some(observe) = observe
+        && tracing_util::audit::unclassified()
+    {
+        if let Some(outcome) = response
+            .extensions_mut()
+            .remove::<tracing_util::audit::GraphqlOutcome>()
+        {
+            outcome.restore();
+        } else if response.status() == StatusCode::OK {
+            return Ok(response.map(observe.0));
+        }
+    }
     Ok(response)
 }
 
