@@ -217,6 +217,24 @@ async fn even_an_unused_session_variable_partitions_entries_and_admin_can_bypass
 }
 
 #[tokio::test]
+async fn a_missing_write_epoch_disables_reuse() {
+    let mut state = build(&fixture().await, mcp::ToolMode::PerModel);
+    let (headers, _) = call(&state, false, true, Some("blue"), 1).await;
+    assert_eq!(headers["x-mokeql-cache"], "miss");
+    state
+        .http_context
+        .ndc_flights
+        .as_ref()
+        .unwrap()
+        .bump_epoch();
+    let (headers, _) = call(&state, false, true, Some("blue"), 2).await;
+    assert_eq!(headers["x-mokeql-cache"], "miss");
+    state.http_context.ndc_flights = None;
+    let (headers, _) = call(&state, false, true, Some("blue"), 3).await;
+    assert_eq!(headers["x-mokeql-cache"], "bypass;reason=no-epoch");
+}
+
+#[tokio::test]
 async fn execution_errors_are_never_replayed() {
     let state = build(&fixture().await, mcp::ToolMode::PerModel);
     for id in 1..=2 {

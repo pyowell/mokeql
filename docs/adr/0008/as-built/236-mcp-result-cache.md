@@ -42,8 +42,9 @@ write epoch. It includes era, tool, decoded query with selection order,
 canonical argument values, role, every typed session variable and all
 values of each required header. Request ids and source whitespace do
 not participate. The digest is private. No raw headers or session objects
-are stored in entries. The write epoch is available when connector
-coalescing is enabled. With it disabled, TTL alone bounds staleness.
+are stored in entries. A completed local write advances the connector
+epoch, making older keys unreachable. Without that epoch the call
+bypasses the store. External writes still rely on TTL.
 
 The planner still checks permissions on every call. The adapter walks
 local relationship targets, nested remote joins and both children and
@@ -59,11 +60,16 @@ An **entry** holds shared serialized result bytes and a fixed expiry.
 The current id and cache metadata are added around the bytes on every
 reply. Only a successful write of all roots can fill an entry. A **bypass
 reason** explains a covered request that could not read or retain a result.
-An uncovered request has no cache status. A reload creates a fresh catalog
+An uncovered request has no cache status. A joined flight counts toward
+the status returned to that caller and the separate coalesced count.
+The hit ratio is hits divided by hits plus misses. The eviction count
+includes expiration and size pressure. A reload creates a fresh catalog
 and cache. Outstanding fills can only write into their original cache.
 
 ## Memory at high concurrency
 
+Each model has a 24 MiB quota across its roles in a catalog. A multi-model
+entry charges each model the whole weight and the process only once.
 The weighted target is 32 MiB per active catalog. Before insert, a process-wide
 atomic reservation caps all overlapping generations at 48 MiB together.
 Each charge includes the exact-sized result buffer, 512 bytes for the key

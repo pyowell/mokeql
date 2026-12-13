@@ -896,6 +896,7 @@ pub(crate) fn cached_response(id: &RawValue, era: Era, reply: mokeql_cache::Repl
         Status::Bypass(Bypass::TooLarge) => "bypass;reason=too-large",
         Status::Bypass(Bypass::Capacity) => "bypass;reason=capacity",
         Status::Bypass(Bypass::NoCache) => "bypass;reason=no-cache",
+        Status::Bypass(Bypass::NoEpoch) => "bypass;reason=no-epoch",
         Status::Bypass(Bypass::Error) => "bypass;reason=error",
         Status::Bypass(Bypass::Partial) => "bypass;reason=partial",
     };
@@ -908,9 +909,7 @@ pub(crate) fn cached_response(id: &RawValue, era: Era, reply: mokeql_cache::Repl
     let mut head = result_head(id);
     let body = if reply.status == Status::Bypass(Bypass::Error) {
         let message = std::str::from_utf8(&reply.body).expect("tool error message");
-        let mut error = call::error_result(id, message, era);
-        error.pop();
-        Bytes::from(error).slice(head.len()..)
+        Bytes::from(call::error_body(None, message, era))
     } else {
         reply.body
     };
@@ -919,6 +918,8 @@ pub(crate) fn cached_response(id: &RawValue, era: Era, reply: mokeql_cache::Repl
         r#"{{"_meta":{{"cache":{{"status":"{status}","age":{age}}}}},"#
     )
     .unwrap();
+    // The _meta prefix opened the result object already.
+    debug_assert_eq!(body.first(), Some(&b'{'));
     let chunks = PrebuiltReply::new(head, body.slice(1..));
     let length = chunks.remaining;
     let mut response = Response::new(Body::new(chunks));

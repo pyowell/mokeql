@@ -108,6 +108,7 @@ async fn overlapping_misses_use_one_flight_unless_disabled() {
         let cache = Cache::default();
         let mut p = policy();
         p.coalesce = coalesce;
+        let counts = std::sync::Arc::new(mokeql_cache::Counters::default());
         let load = |text| {
             move || async move {
                 tokio::task::yield_now().await;
@@ -115,10 +116,13 @@ async fn overlapping_misses_use_one_flight_unless_disabled() {
             }
         };
         let (first, second) = tokio::join!(biased;
-            cache.resolve(Ok(key(0)),&p,vec![],load(b"first")),
-            cache.resolve(Ok(key(0)),&p,vec![],load(b"second"))
+            cache.resolve(Ok(key(0)),&p,vec![counts.clone()],load(b"first")),
+            cache.resolve(Ok(key(0)),&p,vec![counts.clone()],load(b"second"))
         );
         assert_eq!(first.body == second.body, coalesce);
+        let mut metrics = String::new();
+        counts.write_prometheus(&mut metrics, "M", "reader");
+        assert!(metrics.contains(&format!("event=\"coalesced\"}} {}", u8::from(coalesce))));
     }
 }
 
@@ -134,9 +138,29 @@ async fn overlapping_generations_share_one_reservation_limit() {
     // Each individual store is below its weighted target. Together the
     // fourth would exceed 48 MiB, irrespective of housekeeping timing.
     let generations = [Cache::default(), Cache::default(), Cache::default()];
-    for cache in &generations {
-        let reply = cache.resolve(Ok(key(10)), &p, vec![], load).await;
+    let quota = mokeql_cache::ModelQuota::default();
+    for (i, cache) in generations.iter().enumerate() {
+        let reply = cache
+            .resolve(
+                Ok(key(10)),
+                &p,
+                vec![if i == 0 {
+                    quota.counters()
+                } else {
+                    mokeql_cache::ModelQuota::default().counters()
+                }],
+                load,
+            )
+            .await;
         assert_eq!(reply.status, Status::Miss);
+        if i == 0 {
+            // A second role on the same model would exceed its quota, even
+            // with room under both the catalog target and process limit.
+            let other = cache
+                .resolve(Ok(key(11)), &p, vec![quota.counters()], load)
+                .await;
+            assert_eq!(other.status, Status::Bypass(Bypass::Capacity));
+        }
     }
     let next = Cache::default();
     let reply = next.resolve(Ok(key(10)), &p, vec![], load).await;

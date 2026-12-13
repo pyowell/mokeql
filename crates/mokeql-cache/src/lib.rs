@@ -8,6 +8,7 @@ pub enum Bypass {
     TooLarge,
     Capacity,
     NoCache,
+    NoEpoch,
     Error,
     Partial,
 }

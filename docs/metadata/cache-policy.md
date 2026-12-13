@@ -100,7 +100,9 @@ Every model in a call must opt in, including the targets of relationships
 and permission predicates. The shortest TTL and smallest entry limit win.
 Jitter only shortens the TTL. The role, all session variables and all
 listed or forwarded header values separate entries. If a required header
-is missing, the call runs uncached. Errors, `isError` results and partial
+is missing, the call runs uncached. The same applies when connector
+coalescing is disabled and the local write epoch is unavailable.
+Errors, `isError` results and partial
 results are never cached.
 
 Covered calls report `Cache-Control: private, max-age=N`, `Age` in seconds

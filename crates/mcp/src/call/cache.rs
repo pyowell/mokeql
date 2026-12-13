@@ -8,10 +8,12 @@ use crate::tools::CompiledTool;
 use axum::response::Response;
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
+use indexmap::{Equivalent, IndexMap};
 use metadata_resolve::{Metadata, Qualified};
-use mokeql_cache::{Bypass, Cache, Counters, Key, Loaded, Policy};
+use mokeql_cache::{Bypass, Cache, Counters, Key, Loaded, ModelQuota, Policy};
 use open_dds::{
     data_connector::{CollectionName, DataConnectorName},
+    identifier::SubgraphName,
     models::ModelName,
     permissions::Role,
     query::{Query, QueryRequest},
@@ -29,12 +31,23 @@ use std::sync::{
 type Model = Qualified<ModelName>;
 type Connector = Qualified<DataConnectorName>;
 
+// Same field order and derived hash as Qualified<ModelName>. A compact
+// request already owns both names and an uncovered root needs no allocation.
+#[derive(Hash)]
+struct Root<'a>(&'a SubgraphName, &'a ModelName);
+
+impl Equivalent<Model> for Root<'_> {
+    fn equivalent(&self, model: &Model) -> bool {
+        self.0 == &model.subgraph && self.1 == &model.name
+    }
+}
+
 /// All maps are bounded by the catalog's models, sources and roles.
 /// The store and this identity retire with the catalog on reload.
 pub(crate) struct Runtime {
     generation: u64,
     metadata: Arc<Metadata>,
-    policies: BTreeMap<Model, Policy>,
+    policies: IndexMap<Model, Policy>,
     collections: BTreeMap<Connector, BTreeMap<CollectionName, Option<Model>>>,
     counters: BTreeMap<Role, BTreeMap<Model, Arc<Counters>>>,
     cache: Cache,
@@ -64,6 +77,12 @@ fn canonical_inputs(value: &mut serde_json::Value) {
                 args.sort_all_objects();
             }
             fields.values_mut().for_each(canonical_inputs);
+            // A per-model decoder expands a where object into a conjunction
+            // in input order. The original arguments still distinguish any
+            // arrays explicitly ordered by the caller.
+            if let Some(Value::Array(terms)) = fields.get_mut("and") {
+                terms.sort_by_cached_key(Value::to_string);
+            }
         }
         Value::Array(items) => items.iter_mut().for_each(canonical_inputs),
         _ => {}
@@ -79,7 +98,7 @@ impl Runtime {
         if std::env::var_os("MOKEQL_CACHE").is_some_and(|v| v == "off") {
             return None;
         }
-        let mut policies: BTreeMap<_, _> = policies.into_iter().collect();
+        let mut policies: IndexMap<_, _> = policies.into_iter().collect();
         if policies.is_empty() {
             return None;
         }
@@ -119,15 +138,19 @@ impl Runtime {
                 }
             }
         }
+        let quotas: Vec<_> = policies
+            .keys()
+            .map(|m| (m, ModelQuota::default()))
+            .collect();
         let counters = metadata
             .roles
             .iter()
             .map(|role| {
                 (
                     role.clone(),
-                    policies
-                        .keys()
-                        .map(|model| (model.clone(), Arc::default()))
+                    quotas
+                        .iter()
+                        .map(|(model, quota)| ((*model).clone(), quota.counters()))
                         .collect(),
                 )
             })
@@ -164,19 +187,21 @@ impl Runtime {
             CompiledTool::Aggregate(aggregate) => &aggregate.model.tables.target,
             CompiledTool::CompactQuery(_) => {
                 let QueryRequest::V1(op) = query_parts(call).0;
-                for root in op.queries.values() {
+                let roots = op.queries.values().map(|root| {
                     let target = match root {
                         Query::Model(q) => &q.target,
                         Query::ModelAggregate(q) => &q.target,
                         Query::ModelGroups(q) => &q.target,
                         Query::Command(_) => return None,
                     };
-                    let (model, _) = self.policies.get_key_value(&Qualified::new(
-                        target.subgraph.clone(),
-                        target.model_name.clone(),
-                    ))?;
-                    models.insert(model);
+                    self.policies
+                        .get_key_value(&Root(&target.subgraph, &target.model_name))
+                        .map(|(model, _)| model)
+                });
+                if roots.clone().any(|root| root.is_none()) {
+                    return None;
                 }
+                models.extend(roots.flatten());
                 return Some(Coverage {
                     runtime: self,
                     models,
@@ -249,12 +274,7 @@ impl Coverage<'_> {
                 })
             }) {
             Err(Bypass::NoCache)
-        } else {
-            let epoch = engine
-                .http_context
-                .ndc_flights
-                .as_ref()
-                .map_or(0, |f| f.epoch());
+        } else if let Some(flights) = &engine.http_context.ndc_flights {
             // Preserve output order in the decoded query. Also distinguish source
             // operators with identical untagged OpenDD JSON (ADR 0015).
             let mut body: serde_json::Value = serde_json::from_slice(request.body).ok()?;
@@ -269,7 +289,7 @@ impl Coverage<'_> {
                     .ok()?;
             Key::new(
                 runtime.generation,
-                epoch,
+                flights.epoch(),
                 &operation,
                 &args,
                 &session.role.0,
@@ -277,6 +297,8 @@ impl Coverage<'_> {
                 policy.headers.iter().map(String::as_str),
                 &forwarded,
             )
+        } else {
+            Err(Bypass::NoEpoch)
         };
         let reply = runtime
             .cache
@@ -298,12 +320,7 @@ impl Coverage<'_> {
                     )
                     .await
                     {
-                        Ok(mut body) => {
-                            // No id prefix. Remove the envelope terminator, retaining
-                            // exactly the serialized result and no spare capacity.
-                            body.pop();
-                            Loaded::Complete(Bytes::from(body.into_boxed_slice()))
-                        }
+                        Ok(body) => Loaded::Complete(Bytes::from(body.into_boxed_slice())),
                         Err(error) => Loaded::Uncacheable(
                             Bypass::Error,
                             Bytes::from(error.message(expose_internal_errors)),
@@ -443,6 +460,10 @@ mod tests {
             super::canonical_inputs(&mut value);
             serde_json::to_string(&value).unwrap()
         };
+        assert_eq!(
+            encode(json!({"filter":{"and":[{"comparison":"a"},{"comparison":"b"}]}})),
+            encode(json!({"filter":{"and":[{"comparison":"b"},{"comparison":"a"}]}}))
+        );
         let a = encode(json!({"modelName":"M","arguments":{"x":1,"y":2},
             "selection":{"arguments":{"field":{}},"b":{"field":{}}}}));
         assert_eq!(

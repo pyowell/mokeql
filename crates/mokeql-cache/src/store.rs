@@ -36,7 +36,22 @@ pub enum Loaded {
 }
 
 #[derive(Debug, Default)]
+pub struct ModelQuota(Arc<AtomicU64>);
+
+impl ModelQuota {
+    /// Each role has separate counters but all roles spend the same model budget.
+    pub fn counters(&self) -> Arc<Counters> {
+        Arc::new(Counters {
+            model_bytes: self.0.clone(),
+            ..Counters::default()
+        })
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct Counters {
+    model_bytes: Arc<AtomicU64>,
+    coalesced: AtomicU64,
     hits: AtomicU64,
     misses: AtomicU64,
     bypasses: AtomicU64,
@@ -58,6 +73,7 @@ impl Counters {
         for (event, value) in [
             ("hit", &self.hits),
             ("miss", &self.misses),
+            ("coalesced", &self.coalesced),
             ("bypass", &self.bypasses),
             ("eviction", &self.evictions),
         ] {
@@ -86,7 +102,18 @@ impl Counters {
 // so delayed housekeeping and overlapping catalog generations share a hard cap.
 const TARGET: u64 = 32 * 1024 * 1024;
 const LIMIT: u64 = 48 * 1024 * 1024;
+const MODEL_LIMIT: u64 = 24 * 1024 * 1024;
 static RESERVED: AtomicU64 = AtomicU64::new(0);
+
+fn reserve(bytes: &AtomicU64, weight: u32, limit: u64) -> Result<(), Bypass> {
+    bytes
+        .fetch_update(Relaxed, Relaxed, |n| {
+            let next = n + u64::from(weight);
+            (next <= limit).then_some(next)
+        })
+        .map(|_| ())
+        .map_err(|_| Bypass::Capacity)
+}
 
 struct Entry {
     created: Instant,
@@ -98,6 +125,11 @@ struct Entry {
 
 impl Drop for Entry {
     fn drop(&mut self) {
+        for counter in &self.counters {
+            counter
+                .model_bytes
+                .fetch_sub(u64::from(self.weight), Relaxed);
+        }
         RESERVED.fetch_sub(u64::from(self.weight), Relaxed);
     }
 }
@@ -154,7 +186,8 @@ impl Cache {
         } else if let Ok(key) = key
             && policy.coalesce
         {
-            self.flights
+            let (reply, role) = self
+                .flights
                 .run(key, || {
                     let cache = self.clone();
                     let policy = policy.clone();
@@ -168,8 +201,13 @@ impl Cache {
                         cache.fill(Ok(key), &policy, &counters, pending.await)
                     }
                 })
-                .await
-                .0
+                .await;
+            if role == coalesce::Role::Joined {
+                for counter in &counters {
+                    counter.coalesced.fetch_add(1, Relaxed);
+                }
+            }
+            reply
         } else {
             self.fill(key, policy, &counters, load().await)
         };
@@ -228,12 +266,16 @@ impl Cache {
         let weight = u32::try_from(body.len() + 512 + std::mem::size_of_val(counters))
             .map_err(|_| Bypass::Capacity)?;
         let ttl = policy.lifetime();
-        RESERVED
-            .fetch_update(Relaxed, Relaxed, |n| {
-                let next = n + u64::from(weight);
-                (next <= LIMIT).then_some(next)
-            })
-            .map_err(|_| Bypass::Capacity)?;
+        reserve(&RESERVED, weight, LIMIT)?;
+        for (i, counter) in counters.iter().enumerate() {
+            if let Err(reason) = reserve(&counter.model_bytes, weight, MODEL_LIMIT) {
+                for prior in &counters[..i] {
+                    prior.model_bytes.fetch_sub(u64::from(weight), Relaxed);
+                }
+                RESERVED.fetch_sub(u64::from(weight), Relaxed);
+                return Err(reason);
+            }
+        }
         self.entries.insert(
             key,
             Arc::new(Entry {

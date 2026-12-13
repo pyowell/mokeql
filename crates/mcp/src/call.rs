@@ -593,17 +593,20 @@ fn open_result(out: &mut Vec<u8>, era: Era) -> usize {
 /// already in `out`, are then copied once more, escaped, as one text block
 /// (ADR 0016, "Writing the result"): 2025-11-25 clients may show the model
 /// only `content`.
-fn close_result(out: &mut Vec<u8>, start: usize, era: Era) {
-    match era {
-        Era::Modern => out.extend_from_slice(CALL_RESULT_TAIL),
+fn close_result(out: &mut Vec<u8>, start: usize, era: Era, enveloped: bool) {
+    let tail = match era {
+        Era::Modern => CALL_RESULT_TAIL,
         Era::Legacy => {
             out.push(b'}');
             let end = out.len();
             out.extend_from_slice(LEGACY_TEXT_HEAD);
             push_escaped(out, start, end);
-            out.extend_from_slice(LEGACY_TEXT_TAIL);
+            LEGACY_TEXT_TAIL
         }
-    }
+    };
+    // A cache fill serializes just the result object. Only a direct reply
+    // also closes a JSON-RPC envelope.
+    out.extend_from_slice(&tail[..tail.len() - usize::from(!enveloped)]);
 }
 
 /// Room for the output in a reply of `era`: twice it, and some escapes, for a
@@ -674,7 +677,7 @@ fn write_rows(
     out.extend_from_slice(&head);
     let start = open_result(&mut out, era);
     write_output(&mut out, response, shape)?;
-    close_result(&mut out, start, era);
+    close_result(&mut out, start, era, id.is_some());
     Ok(out)
 }
 
@@ -715,7 +718,7 @@ fn write_queries(
         write_output(&mut out, response, &output.shape)?;
         out.push(b'}');
     }
-    close_result(&mut out, start, era);
+    close_result(&mut out, start, era, id.is_some());
     Ok(out)
 }
 
@@ -779,8 +782,12 @@ fn prebuilt_result(id: &RawValue, result: &[u8], era: Era) -> Vec<u8> {
 /// The reply with an `isError` result and one text block (with no
 /// `resultType` in the legacy era).
 pub(crate) fn error_result(id: &RawValue, message: &str, era: Era) -> Vec<u8> {
+    error_body(Some(id), message, era)
+}
+
+pub(crate) fn error_body(id: Option<&RawValue>, message: &str, era: Era) -> Vec<u8> {
     tracing_util::audit::failure(tracing_util::audit::Failure::Tool);
-    let head = result_head(id);
+    let head = id.map(result_head).unwrap_or_default();
     let mut out = Vec::with_capacity(head.len() + message.len() + 96);
     out.extend_from_slice(&head);
     out.extend_from_slice(match era {
@@ -788,7 +795,10 @@ pub(crate) fn error_result(id: &RawValue, message: &str, era: Era) -> Vec<u8> {
         Era::Legacy => &br#"{"content":[{"type":"text","text":"#[..],
     });
     serde_json::to_writer(&mut out, message).expect("a string serializes");
-    out.extend_from_slice(br#"}],"isError":true}}"#);
+    out.extend_from_slice(br#"}],"isError":true}"#);
+    if id.is_some() {
+        out.push(b'}');
+    }
     out
 }
 
@@ -853,7 +863,7 @@ mod tests {
         let mut out = result_head(id);
         let start = open_result(&mut out, era);
         out.extend_from_slice(open.as_bytes());
-        close_result(&mut out, start, era);
+        close_result(&mut out, start, era, true);
         String::from_utf8(out).expect("UTF-8")
     }
 
