@@ -38,13 +38,36 @@ impl Drop for Node {
 }
 
 impl Node {
-    fn checked<T>(&mut self, result: reqwest::Result<T>) -> T {
+    fn checked<T>(&mut self, result: Result<T, impl std::fmt::Display>) -> T {
         result.unwrap_or_else(|error| {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                check_exit(status);
+            // A peer EOF can precede the child's waitable exit status. As in
+            // metadata_reload, allow that race only on error. Never retry.
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(100) {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    check_exit(status);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
             }
             panic!("test request failed: {error}");
         })
+    }
+
+    async fn send(&mut self, request: reqwest::RequestBuilder) -> reqwest::Response {
+        self.checked(request.send().await)
+    }
+
+    async fn begin_upload(&mut self, headers: &[u8]) -> tokio::net::TcpStream {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let mut stream = self.checked(tokio::net::TcpStream::connect(self.address).await);
+        self.checked(stream.write_all(headers).await);
+        let mut head = [0; 12];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut head)).await;
+        let read = self.checked(read);
+        self.checked(read);
+        assert_eq!(&head, b"HTTP/1.1 100");
+        stream
     }
 
     async fn start(binary: &str, audit: bool) -> Self {
@@ -232,22 +255,20 @@ async fn unrecognized_audit_switch_warns_without_echoing_the_value() {
 
 #[tokio::test]
 async fn emulated_role_is_authorized_but_never_an_audit_identity() {
-    let node = Node::launch(
+    let mut node = Node::launch(
         Command::new(BINARY),
         Some("on"),
         &[],
         Some(Input::Emulation),
     )
     .await;
-    let response = node
+    let request = node
         .post("/graphql")
         .header("x-mokeql-role", "secret-role")
-        .json(&json!({"query":"{ __typename }"}))
-        .send()
-        .await
-        .unwrap();
+        .json(&json!({"query":"{ __typename }"}));
+    let response = node.send(request).await;
     assert_eq!(response.status(), 200);
-    assert!(response.json::<Value>().await.unwrap()["data"]["__typename"].is_string());
+    assert!(node.checked(response.json::<Value>().await)["data"]["__typename"].is_string());
     let records = node.records().await;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["outcome"], "success");
@@ -258,18 +279,14 @@ async fn emulated_role_is_authorized_but_never_an_audit_identity() {
 async fn only_enabled_requests_emit_redacted_records() {
     for enabled in [false, true] {
         let mut node = Node::start(BINARY, enabled).await;
-        let response = node
-            .post("/graphql")
-            .json(&json!({
-                "query":"query secretQuery { secretAlias: __typename }",
-                "variables":{"opaque":"secret-variable"}
-            }))
-            .send()
-            .await
-            .unwrap();
+        let request = node.post("/graphql").json(&json!({
+            "query":"query secretQuery { secretAlias: __typename }",
+            "variables":{"opaque":"secret-variable"}
+        }));
+        let response = node.send(request).await;
         assert_eq!(response.status(), 200);
         assert!(response.headers().contains_key("server-timing"));
-        assert!(response.text().await.unwrap().contains("secretAlias"));
+        assert!(node.checked(response.text().await).contains("secretAlias"));
         node.expect_metric("mokeql_audit_written_total", usize::from(enabled), 3)
             .await;
         #[cfg(target_os = "linux")]
@@ -322,74 +339,106 @@ impl Node {
     }
 }
 
-// A 200 alone does not say whether the query or RPC succeeded. The timed
-// probe checks the same response shapes after stopping its clock.
-fn check_http_200(case: &str, body: &Value) {
-    match case {
-        "graphql" => {
-            assert!(body["data"]["__typename"].is_string());
-            assert!(body.get("errors").is_none());
+// The concurrent isolation test and the timed probe must exercise and
+// validate the same protocol outcomes, including failures at HTTP 200.
+#[derive(Clone, Copy)]
+enum Case {
+    Graphql,
+    Validation,
+    Miss,
+    List { modern: bool },
+    UnknownTool { modern: bool },
+    InvalidArguments { modern: bool },
+    Denied,
+    Malformed,
+}
+
+impl Case {
+    fn request(self, node: &Node) -> reqwest::RequestBuilder {
+        match self {
+            Self::Graphql => node
+                .post("/graphql")
+                .json(&json!({"query":"{ __typename }"})),
+            Self::Validation => node
+                .post("/graphql")
+                .json(&json!({"query":"{ secretField }"})),
+            Self::Miss => node.miss(),
+            Self::List { modern } => node.mcp("tools/list", modern, json!({})),
+            Self::UnknownTool { modern } => node.mcp(
+                "tools/call",
+                modern,
+                json!({"name":"secret-tool","arguments":{}}),
+            ),
+            Self::InvalidArguments { modern } => node.mcp(
+                "tools/call",
+                modern,
+                json!({"name":"query_notes","arguments":{"fields":["secretArg"]}}),
+            ),
+            Self::Denied => node.post("/mcp").header("x-mokeql-role", "secret-role"),
+            Self::Malformed => node
+                .post("/graphql")
+                .header("content-type", "application/json")
+                .body("{"),
         }
-        "graphql_error" | "validation" => {
-            assert!(body["errors"].is_array());
-            assert!(body["errors"][0]["message"].is_string());
-            assert_ne!(body["errors"][0]["message"], "PersistedQueryNotFound");
+    }
+
+    fn check(self, status: reqwest::StatusCode, bytes: &[u8]) {
+        let body = || {
+            assert_eq!(status, 200);
+            serde_json::from_slice::<Value>(bytes).unwrap()
+        };
+        match self {
+            Self::Graphql => {
+                let body = body();
+                assert!(body["data"]["__typename"].is_string());
+                assert!(body.get("errors").is_none());
+            }
+            Self::Validation => {
+                let body = body();
+                assert!(body["errors"].is_array());
+                assert!(body["errors"][0]["message"].is_string());
+                assert_ne!(body["errors"][0]["message"], "PersistedQueryNotFound");
+            }
+            Self::Miss => assert_eq!(body()["errors"][0]["message"], "PersistedQueryNotFound"),
+            Self::UnknownTool { .. } => assert!(body()["error"].is_object()),
+            Self::InvalidArguments { .. } => {
+                let body = body();
+                assert_eq!(body["result"]["isError"], true, "{body}");
+            }
+            Self::List { .. } => assert!(body()["result"]["tools"].is_array()),
+            Self::Denied => assert_eq!(status, 401),
+            Self::Malformed => assert_eq!(status, 400),
         }
-        "persisted_query_miss" | "miss" => {
-            assert_eq!(body["errors"][0]["message"], "PersistedQueryNotFound");
-        }
-        "json_rpc_error" | "rpc_error" => assert!(body["error"].is_object()),
-        "tool_error" => assert_eq!(body["result"]["isError"], true, "{body}"),
-        "success" | "legacy" | "modern" => assert!(body["result"]["tools"].is_array()),
-        _ => panic!("unknown HTTP 200 case {case}"),
     }
 }
 
 #[tokio::test]
 async fn concurrent_http_200_outcomes_belong_to_their_callers() {
-    let node = Node::start(BINARY, true).await;
+    let mut node = Node::start(BINARY, true).await;
     let mut cases = vec![
-        (
-            node.post("/graphql")
-                .json(&json!({"query":"{ secretField }"})),
-            "graphql_error",
-            "user",
-        ),
-        (node.miss(), "persisted_query_miss", "editor"),
+        (Case::Validation, "graphql_error", "user"),
+        (Case::Miss, "persisted_query_miss", "editor"),
     ];
     for modern in [false, true] {
         cases.extend([
-            (node.mcp("tools/list", modern, json!({})), "success", "user"),
-            (
-                node.mcp(
-                    "tools/call",
-                    modern,
-                    json!({"name":"secret-tool","arguments":{}}),
-                ),
-                "json_rpc_error",
-                "editor",
-            ),
-            (
-                node.mcp(
-                    "tools/call",
-                    modern,
-                    json!({"name":"query_notes","arguments":{"fields":["secretArg"]}}),
-                ),
-                "tool_error",
-                "user",
-            ),
+            (Case::List { modern }, "success", "user"),
+            (Case::UnknownTool { modern }, "json_rpc_error", "editor"),
+            (Case::InvalidArguments { modern }, "tool_error", "user"),
         ]);
     }
-    let mut expected = futures_util::future::join_all(cases.into_iter().map(
-        |(request, outcome, role)| async move {
-            let response = request.header("x-mokeql-role", role).send().await.unwrap();
-            assert_eq!(response.status(), 200);
-            let body: Value = response.json().await.unwrap();
-            check_http_200(outcome, &body);
-            (outcome, role)
-        },
-    ))
-    .await;
+    let requests = cases.into_iter().map(|(case, outcome, role)| {
+        let request = case.request(&node).header("x-mokeql-role", role);
+        async move {
+            let response = request.send().await?;
+            case.check(response.status(), &response.bytes().await?);
+            Ok::<_, reqwest::Error>((outcome, role))
+        }
+    });
+    let mut expected: Vec<_> = futures_util::future::join_all(requests)
+        .await
+        .into_iter()
+        .map(|result| node.checked(result))
+        .collect();
     let records = node.records().await;
     let mut actual: Vec<_> = records
         .iter()
@@ -408,47 +457,27 @@ async fn concurrent_http_200_outcomes_belong_to_their_callers() {
 
 #[tokio::test]
 async fn early_denials_and_malformed_requests_never_trust_input() {
-    let node = Node::start(BINARY, true).await;
+    let mut node = Node::start(BINARY, true).await;
     for path in ["/graphql", "/mcp"] {
         let url = format!("http://{}{path}", node.address);
         let denied = node
-            .client
-            .post(url)
-            .bearer_auth("secret-token")
-            .send()
-            .await
-            .unwrap();
+            .send(node.client.post(url).bearer_auth("secret-token"))
+            .await;
         assert_eq!(denied.status(), 400);
         let denied = node
-            .post(path)
-            .header("x-mokeql-role", "secret-role")
-            .send()
-            .await
-            .unwrap();
+            .send(node.post(path).header("x-mokeql-role", "secret-role"))
+            .await;
         assert_eq!(denied.status(), 401);
-        let malformed = node
+        let request = node
             .post(path)
             .header("content-type", "application/json")
-            .body("{secret-body")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(malformed.status(), 400);
+            .body("{secret-body");
+        assert_eq!(node.send(request).await.status(), 400);
     }
-    assert_eq!(
-        node.post("/mcp")
-            .header("origin", "https://secret.invalid")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
-    let response = node
-        .mcp("secret-method", false, json!({"secret-param":true}))
-        .send()
-        .await
-        .unwrap();
+    let request = node.post("/mcp").header("origin", "https://secret.invalid");
+    assert_eq!(node.send(request).await.status(), 403);
+    let request = node.mcp("secret-method", false, json!({"secret-param":true}));
+    let response = node.send(request).await;
     assert_eq!(response.status(), 200);
     let mut records = node.records().await;
     records.sort_by_key(|event| event["request_id"].as_u64().unwrap());
@@ -472,8 +501,7 @@ async fn early_denials_and_malformed_requests_never_trust_input() {
 
 #[tokio::test]
 async fn disconnect_and_both_overload_paths_finish_once() {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let node = Node::with_args(
+    let mut node = Node::with_args(
         BINARY,
         true,
         &["--max-in-flight", "1", "--max-connections", "2"],
@@ -481,39 +509,30 @@ async fn disconnect_and_both_overload_paths_finish_once() {
     )
     .await;
     // The health connection and a second, unfinished request occupy the two slots.
-    let mut stream = tokio::net::TcpStream::connect(node.address).await.unwrap();
-    stream.write_all(format!("POST /graphql HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Length: 99\r\nExpect: 100-continue\r\n\r\n",node.token).as_bytes()).await.unwrap();
-    let mut head = [0; 12];
-    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut head))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(&head, b"HTTP/1.1 100");
-    let shed = node.post("/mcp").send().await.unwrap();
+    let headers = format!(
+        "POST /graphql HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\nContent-Length: 99\r\nExpect: 100-continue\r\n\r\n",
+        node.token
+    );
+    let stream = node.begin_upload(headers.as_bytes()).await;
+    let shed = node.send(node.post("/mcp")).await;
     assert_eq!(shed.status(), 503);
     assert_eq!(shed.headers()["x-mokeql-overload-reason"], "wait_timeout");
     assert_eq!(shed.headers()["retry-after"], "1");
-    assert!(shed.text().await.unwrap().contains("error"));
-    let refused = reqwest::Client::new()
+    assert!(node.checked(shed.text().await).contains("error"));
+    let request = reqwest::Client::new()
         .post(format!("http://{}/graphql", node.address))
-        .body(vec![b'x'; 65_537])
-        .send()
-        .await
-        .unwrap();
+        .body(vec![b'x'; 65_537]);
+    let refused = node.send(request).await;
     assert_eq!(refused.status(), 503);
     assert_eq!(
         refused.headers()["x-mokeql-overload-reason"],
         "connection_bound"
     );
     assert_eq!(refused.headers()["retry-after"], "1");
-    assert!(refused.text().await.unwrap().contains("errors"));
-    let mut interrupted = tokio::net::TcpStream::connect(node.address).await.unwrap();
-    interrupted.write_all(b"POST /mcp HTTP/1.1\r\nHost: test\r\nContent-Length: 999\r\nExpect: 100-continue\r\n\r\n").await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), interrupted.read_exact(&mut head))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(&head, b"HTTP/1.1 100");
+    assert!(node.checked(refused.text().await).contains("errors"));
+    let interrupted = node.begin_upload(
+        b"POST /mcp HTTP/1.1\r\nHost: test\r\nContent-Length: 999\r\nExpect: 100-continue\r\n\r\n"
+    ).await;
     drop(interrupted);
     drop(stream);
     let mut records = node.records().await;
@@ -532,12 +551,8 @@ async fn disconnect_and_both_overload_paths_finish_once() {
 
 impl Node {
     async fn metric(&mut self, name: &str) -> usize {
-        let result = self
-            .client
-            .get(format!("http://{}/metrics", self.address))
-            .send()
-            .await;
-        let response = self.checked(result);
+        let request = self.client.get(format!("http://{}/metrics", self.address));
+        let response = self.send(request).await;
         let text = self.checked(response.text().await);
         text.lines()
             .filter_map(|l| l.split_once(' '))
@@ -549,8 +564,7 @@ impl Node {
     }
 
     async fn ping(&mut self) {
-        let result = self.mcp("ping", false, json!({})).send().await;
-        let response = self.checked(result);
+        let response = self.send(self.mcp("ping", false, json!({}))).await;
         assert_eq!(response.status(), 200);
         assert_eq!(
             self.checked(response.json::<Value>().await)["result"],
@@ -616,8 +630,9 @@ async fn coalesced_callers_keep_separate_records_and_rows_stay_out() {
         release.notify_one();
     });
     for response in [first, second] {
+        let response = node.checked(response);
         assert_eq!(
-            response.unwrap().json::<Value>().await.unwrap()["data"]["notes"][0]["id"],
+            node.checked(response.json::<Value>().await)["data"]["notes"][0]["id"],
             "secret-row"
         );
     }
@@ -635,15 +650,11 @@ async fn coalesced_callers_keep_separate_records_and_rows_stay_out() {
 
 #[tokio::test]
 async fn a_missing_websocket_upgrade_is_malformed_before_authentication() {
-    let node = Node::start(BINARY, true).await;
-    let response = node
-        .client
-        .get(format!("http://{}/graphql", node.address))
-        .send()
-        .await
-        .unwrap();
+    let mut node = Node::start(BINARY, true).await;
+    let request = node.client.get(format!("http://{}/graphql", node.address));
+    let response = node.send(request).await;
     assert_eq!(response.status(), 400);
-    let _ = response.bytes().await.unwrap();
+    node.checked(response.bytes().await);
     let records = node.records().await;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["outcome"], "malformed");
@@ -684,15 +695,13 @@ async fn a_response_plugin_can_replace_but_cannot_forge_a_graphql_outcome() {
                     }
                 }
             }));
-        let node = Node::with_args(BINARY, true, &[], Some(metadata.to_string())).await;
-        let response = node
+        let mut node = Node::with_args(BINARY, true, &[], Some(metadata.to_string())).await;
+        let request = node
             .post("/graphql")
-            .json(&json!({"query":"{ __typename }"}))
-            .send()
-            .await
-            .unwrap();
+            .json(&json!({"query":"{ __typename }"}));
+        let response = node.send(request).await;
         assert_eq!(response.status(), 200);
-        let body: Value = response.json().await.unwrap();
+        let body: Value = node.checked(response.json().await);
         if hook == "keep" {
             assert!(body["data"]["__typename"].is_string());
         } else {
@@ -719,11 +728,11 @@ async fn persisted_miss_before_a_pre_parse_plugin_is_an_error() {
             "config": { "request": { "headers": {}, "session": {}, "rawRequest": { "query": {}, "variables": {} } } }
         }
     }));
-    let node = Node::with_args(BINARY, true, &[], Some(metadata.to_string())).await;
-    let miss = node.miss().send().await.unwrap();
+    let mut node = Node::with_args(BINARY, true, &[], Some(metadata.to_string())).await;
+    let miss = node.send(node.miss()).await;
     assert_eq!(miss.status(), 200);
     assert_eq!(
-        miss.json::<Value>().await.unwrap()["errors"][0]["message"],
+        node.checked(miss.json::<Value>().await)["errors"][0]["message"],
         "PersistedQueryNotFound"
     );
     let records = node.records().await;
@@ -893,54 +902,18 @@ async fn paired_latency() {
                 }))
             };
             let cases = [
-                (
-                    "graphql",
-                    node.post("/graphql")
-                        .json(&json!({"query":"{ __typename }"})),
-                    200,
-                ),
-                (
-                    "validation",
-                    node.post("/graphql")
-                        .json(&json!({"query":"{ secretField }"})),
-                    200,
-                ),
-                ("miss", node.miss(), 200),
-                ("legacy", node.mcp("tools/list", false, json!({})), 200),
-                ("modern", node.mcp("tools/list", true, json!({})), 200),
-                (
-                    "rpc_error",
-                    node.mcp(
-                        "tools/call",
-                        true,
-                        json!({"name":"secret-tool","arguments":{}}),
-                    ),
-                    200,
-                ),
-                (
-                    "tool_error",
-                    node.mcp(
-                        "tools/call",
-                        false,
-                        json!({"name":"query_notes","arguments":{"fields":["secretArg"]}}),
-                    ),
-                    200,
-                ),
-                (
-                    "denied",
-                    node.post("/mcp").header("x-mokeql-role", "secret-role"),
-                    401,
-                ),
-                (
-                    "malformed",
-                    node.post("/graphql")
-                        .header("content-type", "application/json")
-                        .body("{"),
-                    400,
-                ),
+                ("graphql", Case::Graphql),
+                ("validation", Case::Validation),
+                ("miss", Case::Miss),
+                ("legacy", Case::List { modern: false }),
+                ("modern", Case::List { modern: true }),
+                ("rpc_error", Case::UnknownTool { modern: true }),
+                ("tool_error", Case::InvalidArguments { modern: false }),
+                ("denied", Case::Denied),
+                ("malformed", Case::Malformed),
             ];
-            for (name, request, status) in cases {
-                let request = request.build().unwrap();
+            for (name, case) in cases {
+                let request = case.request(&node).build().unwrap();
                 let mut times = Vec::with_capacity(SAMPLES);
                 for i in 0..WARMUP + SAMPLES {
                     let request = request.try_clone().unwrap();
@@ -950,10 +923,7 @@ async fn paired_latency() {
                     let actual = response.status();
                     let bytes = node.checked(response.bytes().await);
                     let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap();
-                    assert_eq!(actual, status);
-                    if status == 200 {
-                        check_http_200(name, &serde_json::from_slice(&bytes).unwrap());
-                    }
+                    case.check(actual, &bytes);
                     if i >= WARMUP {
                         times.push(elapsed);
                     }

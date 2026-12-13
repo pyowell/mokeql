@@ -90,8 +90,10 @@ The node exports four unlabelled counters at `/metrics`.
 
 After connections finish, shutdown waits up to 250 ms for the writer.
 At timeout the node counts and abandons the queued records immediately.
-One write in progress can still finish. The listener has already closed,
-so a final scrape cannot be relied upon to see the shutdown counters.
+One write in progress can still finish or be lost on process exit. The
+listener has already closed. No scrape can see counter increments made
+during this final drain. A process-level shutdown report would need a
+separate output path that cannot block on the stalled sink.
 This is a best-effort log. Consumers must tolerate gaps and incomplete lines.
 
 ## Measurement requirements and limits
@@ -142,7 +144,8 @@ Over all 480 pairs, enabled p99 was 113.23% of main. See the
 [confirmation](#eight-client-confirmation) for the control and uncertainty.
 
 The comparison uses [the workspace harness](adr/0013-latency-harness-is-our-own-rust-load-generator.md)
-and its default 5% gate. Both sides were built on the same large sandbox
+and its default 5% gate. The primary runs and supplemental probes used
+the same `large` boat sandbox. Both binaries were built there
 with `cargo build --release --locked -p engine --bin mokeql -p latency-harness --bin latency-harness`.
 The reference is main at `92adfc920` including #229 and #230.
 The **control** runs the exact same executable a second time. Off and on
@@ -338,9 +341,9 @@ For this separate diagnostic `http_audit::paired_latency` drives an actual
 pipe and checks expected HTTP statuses and the bodies of 200 responses
 after the timer stops. Run the optimized test from the
 engine crate on Linux with `--ignored --exact paired_latency --nocapture`.
-The diagnostic used `9c02aeb0f` before #230 and the audit changes built
-on that base. Set `AUDIT_BASELINE_BIN` and `AUDIT_CANDIDATE_BIN` to the
-two release binaries. Use `taskset -c 6` for the client, `AUDIT_SERVER_CPU=2`,
+This probe ran on the same `large` sandbox against `92adfc920`. Set
+`AUDIT_BASELINE_BIN` and `AUDIT_CANDIDATE_BIN` to the two release binaries. Use `taskset -c 6` for the client,
+`AUDIT_SERVER_CPU=2`,
 `AUDIT_WRITER_CPU=4` and `AUDIT_READER_CPU=5`. Only tests set affinity.
 
 Each of 100 rounds measures 3,000 calls per case and variant after
@@ -356,54 +359,54 @@ Use `stats::median` on the per-round percentiles and paired percentages.
 The diagnostic has a separate main-vs-main control.
 
 All nine cases and all three configurations had paired p50 and p99
-below 105%. The highest p50 / p99 ratios were 100.28% / 102.30% off,
-101.73% / 102.16% on and 100.20% / 101.27% with the pipe stalled.
-The control stayed within two percentage points of 100%. The 100
-healthy-pipe runs recorded no drops. Every stalled run observed drops
-and continued to serve requests. These measurements used a separate
-CPU for the writer. They cannot establish its cost on a shared CPU.
+below 105%. The highest p50 / p99 ratios were 101.37% / 103.91% off,
+103.76% / 103.97% on and 100.29% / 100.55% with the pipe stalled.
+The control ranged from 96.66% to 100.65%. The 100 healthy-pipe runs
+recorded no drops. Every stalled run observed drops and continued to
+serve requests. These measurements used a separate CPU for the writer.
+They cannot establish its cost on a shared CPU.
 
 Median round **p50 / p99 in µs**.
 
 | Request | Main | Control | Off | On | Stalled |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GraphQL root | 145.5 / 211.9 | 145.2 / 215.2 | 137.9 / 207.2 | 146.9 / 211.0 | 142.7 / 211.3 |
-| GraphQL validation error | 142.0 / 210.4 | 138.7 / 203.3 | 138.3 / 203.1 | 142.7 / 207.6 | 144.4 / 209.8 |
-| Persisted-query miss | 132.7 / 199.5 | 137.3 / 201.5 | 128.3 / 199.7 | 133.6 / 197.6 | 131.8 / 196.8 |
-| Legacy `tools/list` | 121.8 / 191.8 | 127.3 / 192.9 | 125.0 / 191.6 | 123.4 / 189.4 | 125.9 / 189.2 |
-| Modern `tools/list` | 127.1 / 197.8 | 127.3 / 196.3 | 127.2 / 193.7 | 128.9 / 193.5 | 124.2 / 191.4 |
-| Modern unknown tool | 120.9 / 185.4 | 124.0 / 192.4 | 121.7 / 186.4 | 123.5 / 190.8 | 122.1 / 184.9 |
-| Legacy tool argument error | 127.2 / 189.2 | 128.9 / 194.3 | 128.5 / 195.3 | 131.8 / 196.8 | 128.0 / 190.7 |
-| MCP role denied | 105.6 / 171.9 | 103.3 / 168.8 | 104.1 / 168.6 | 102.6 / 169.8 | 100.9 / 166.0 |
-| Malformed GraphQL body | 120.4 / 188.5 | 124.3 / 191.2 | 124.3 / 189.8 | 125.4 / 191.0 | 125.6 / 189.3 |
+| GraphQL root | 134.3 / 198.6 | 133.2 / 198.4 | 133.3 / 200.7 | 136.9 / 202.0 | 133.1 / 199.0 |
+| GraphQL validation error | 131.5 / 196.4 | 131.3 / 195.1 | 128.3 / 189.2 | 133.1 / 198.9 | 128.6 / 191.2 |
+| Persisted-query miss | 126.1 / 189.6 | 120.1 / 185.8 | 122.6 / 188.7 | 123.3 / 189.1 | 119.7 / 181.8 |
+| Legacy `tools/list` | 116.5 / 181.4 | 113.4 / 178.3 | 114.2 / 174.7 | 117.5 / 179.4 | 111.7 / 179.1 |
+| Modern `tools/list` | 121.3 / 188.0 | 116.5 / 179.8 | 116.2 / 180.6 | 122.3 / 190.4 | 117.2 / 180.4 |
+| Modern unknown tool | 114.9 / 178.6 | 111.5 / 175.8 | 113.3 / 176.0 | 119.7 / 181.8 | 112.8 / 177.6 |
+| Legacy tool argument error | 117.3 / 179.2 | 116.8 / 181.6 | 119.1 / 182.9 | 121.2 / 185.2 | 116.4 / 177.3 |
+| MCP role denied | 92.9 / 155.3 | 96.2 / 156.5 | 95.3 / 153.8 | 97.5 / 159.0 | 94.0 / 154.3 |
+| Malformed GraphQL body | 113.4 / 175.6 | 114.7 / 174.4 | 113.9 / 176.6 | 115.2 / 179.3 | 112.8 / 173.0 |
 
 Paired **p50 / p99 as percentages of main**.
 
 | Request | Control | Off | On | Stalled |
 | --- | ---: | ---: | ---: | ---: |
-| GraphQL root | 101.09 / 101.69 | 97.24 / 99.15 | 99.88 / 98.78 | 100.20 / 100.58 |
-| GraphQL validation error | 101.05 / 101.02 | 97.09 / 98.35 | 100.12 / 101.36 | 99.76 / 99.25 |
-| Persisted-query miss | 101.32 / 99.53 | 96.22 / 96.23 | 97.93 / 95.24 | 98.97 / 98.30 |
-| Legacy `tools/list` | 99.66 / 99.16 | 99.75 / 98.34 | 98.20 / 99.88 | 99.66 / 96.62 |
-| Modern `tools/list` | 100.68 / 100.88 | 98.41 / 95.13 | 100.26 / 98.46 | 97.61 / 96.97 |
-| Modern unknown tool | 100.50 / 100.96 | 100.28 / 100.11 | 101.51 / 102.16 | 98.23 / 99.05 |
-| Legacy tool argument error | 101.24 / 100.13 | 97.55 / 102.30 | 101.73 / 101.58 | 97.92 / 101.27 |
-| MCP role denied | 100.38 / 98.72 | 98.00 / 99.19 | 97.98 / 100.63 | 98.23 / 96.11 |
-| Malformed GraphQL body | 98.00 / 99.59 | 98.63 / 97.82 | 98.14 / 100.23 | 97.85 / 99.07 |
+| GraphQL root | 98.68 / 99.96 | 100.03 / 102.02 | 102.21 / 102.67 | 100.29 / 99.03 |
+| GraphQL validation error | 97.74 / 98.82 | 97.13 / 96.51 | 99.81 / 100.28 | 96.18 / 97.60 |
+| Persisted-query miss | 97.17 / 97.71 | 98.42 / 100.45 | 99.97 / 103.88 | 96.35 / 96.74 |
+| Legacy `tools/list` | 96.66 / 98.22 | 98.21 / 99.92 | 101.93 / 100.78 | 98.29 / 97.37 |
+| Modern `tools/list` | 97.76 / 98.34 | 100.52 / 99.79 | 101.74 / 102.84 | 97.39 / 95.64 |
+| Modern unknown tool | 98.66 / 97.81 | 100.56 / 98.34 | 103.76 / 101.14 | 99.51 / 97.86 |
+| Legacy tool argument error | 98.18 / 98.96 | 99.80 / 101.92 | 103.00 / 103.97 | 99.21 / 97.12 |
+| MCP role denied | 100.30 / 100.65 | 99.56 / 101.09 | 102.30 / 101.69 | 100.20 / 98.80 |
+| Malformed GraphQL body | 99.91 / 99.48 | 101.37 / 103.91 | 102.61 / 103.14 | 99.61 / 100.55 |
 
 Median round **p95 / p99.9 in µs**.
 
 | Request | Main | Control | Off | On | Stalled |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GraphQL root | 192.9 / 243.9 | 195.9 / 248.7 | 187.9 / 235.3 | 193.0 / 242.1 | 191.0 / 246.3 |
-| GraphQL validation error | 189.8 / 235.8 | 184.8 / 233.8 | 184.8 / 231.7 | 187.5 / 245.4 | 189.1 / 235.3 |
-| Persisted-query miss | 178.3 / 228.1 | 182.0 / 229.6 | 178.8 / 223.1 | 181.0 / 227.4 | 179.4 / 226.3 |
-| Legacy `tools/list` | 171.2 / 217.3 | 174.0 / 231.1 | 171.3 / 220.5 | 169.4 / 219.6 | 169.7 / 214.7 |
-| Modern `tools/list` | 175.2 / 224.2 | 178.8 / 224.7 | 172.7 / 220.3 | 175.3 / 216.5 | 171.0 / 215.5 |
-| Modern unknown tool | 164.5 / 214.9 | 171.7 / 214.8 | 167.7 / 210.7 | 171.2 / 221.0 | 166.0 / 211.7 |
-| Legacy tool argument error | 169.6 / 214.9 | 174.9 / 222.6 | 177.6 / 218.0 | 178.5 / 220.2 | 173.4 / 215.7 |
-| MCP role denied | 152.8 / 195.1 | 148.1 / 191.9 | 150.3 / 189.6 | 148.4 / 196.8 | 147.3 / 193.4 |
-| Malformed GraphQL body | 167.7 / 219.5 | 173.1 / 216.3 | 170.3 / 215.4 | 171.2 / 214.0 | 170.3 / 216.8 |
+| GraphQL root | 179.3 / 225.3 | 177.6 / 224.2 | 181.7 / 225.8 | 179.4 / 231.3 | 179.6 / 226.7 |
+| GraphQL validation error | 177.4 / 221.6 | 174.8 / 222.2 | 170.8 / 220.3 | 180.6 / 229.5 | 170.8 / 216.8 |
+| Persisted-query miss | 169.8 / 213.9 | 166.3 / 211.8 | 168.2 / 214.9 | 168.2 / 217.5 | 161.4 / 209.8 |
+| Legacy `tools/list` | 161.9 / 206.6 | 159.3 / 205.8 | 156.2 / 200.4 | 159.6 / 205.1 | 157.9 / 204.3 |
+| Modern `tools/list` | 166.4 / 211.3 | 162.1 / 207.9 | 160.4 / 207.0 | 171.0 / 212.5 | 159.9 / 205.0 |
+| Modern unknown tool | 161.3 / 204.6 | 155.6 / 199.5 | 154.8 / 201.2 | 161.8 / 206.2 | 156.9 / 202.8 |
+| Legacy tool argument error | 161.2 / 205.4 | 163.3 / 203.8 | 161.9 / 210.0 | 165.9 / 206.9 | 156.6 / 199.9 |
+| MCP role denied | 135.7 / 180.1 | 137.7 / 179.5 | 134.3 / 176.1 | 140.6 / 183.6 | 133.9 / 176.7 |
+| Malformed GraphQL body | 156.7 / 201.5 | 155.7 / 198.2 | 156.4 / 203.0 | 159.7 / 205.4 | 152.5 / 198.6 |
 
 ### Overload and coalesced requests
 
@@ -454,9 +457,67 @@ Median round **p95 / p99.9 in µs**.
 | GraphQL connection bound | 237.7 / 313.7 | 237.2 / 304.2 | 241.8 / 303.8 | 241.4 / 312.6 |
 | Joined GraphQL pair | 737.2 / 855.5 | 735.0 / 847.3 | 750.4 / 878.3 | 772.4 / 905.7 |
 
+### Verified-token cache hits and misses
+
+A supplemental run enabled the verified-token cache in the synthetic
+JWT fixture, leaving all other settings unchanged. It used one client on CPU 1, server and writer on CPU 0,
+stdout drained on CPU 5, and the same two release binaries. Each of
+120 rounds rotated the four variants and the order of five cases. Each
+case sent 200 warm-ups and 1,000 timed requests. The client checked
+every response after timing, using the same harness percentiles as the
+pipe probe. The role was always `user`.
+
+- For a hit, repeat the warmed token. For a miss, change the synthetic
+  subject on every request, keeping its length and role fixed. Deltas
+  of `mokeql_jwt_verified_token_cache_hits_total` and
+  `mokeql_jwt_verified_token_cache_misses_total` had to confirm exactly
+  1,000 hits or 1,000 misses in every measured batch.
+- For the GraphQL root query, repeat the same comment or supply a fresh
+  fixed-width counter in it. This changes the normalized-query cache key
+  without changing the response. The labels describe the text sent.
+  The server does not report actual normalized-query hits per request.
+  The MCP operation was modern `tools/list`.
+
+The counters confirmed all 2,400 measured batches. The highest paired
+ratios with auditing off were 101.49% for p50 and 101.08% for p99.
+The control ranged from 97.40% to 101.40%. Enabled p50 stayed under
+105% while p99 ranged from 107.78% to 109.88%. The fresh-text GraphQL
+case had the largest p99 increase. No enabled run reported drops.
+
+Median round **p50 / p99 in µs**.
+
+| Request | Main | Control | Off | On |
+| --- | ---: | ---: | ---: | ---: |
+| GraphQL, repeated text, token hit | 135.1 / 201.3 | 132.6 / 192.7 | 133.3 / 197.4 | 141.2 / 216.5 |
+| GraphQL, fresh text, token hit | 147.4 / 211.5 | 146.8 / 208.9 | 145.9 / 208.9 | 150.3 / 231.6 |
+| GraphQL, repeated text, token miss | 154.6 / 220.7 | 156.6 / 222.4 | 155.6 / 220.8 | 162.8 / 240.5 |
+| Modern MCP list, token hit | 119.2 / 183.4 | 120.7 / 181.5 | 118.9 / 185.3 | 123.8 / 196.9 |
+| Modern MCP list, token miss | 141.8 / 208.0 | 140.2 / 204.2 | 139.4 / 200.0 | 146.7 / 222.0 |
+
+Paired **p50 / p99 as percentages of main**.
+
+| Request | Control | Off | On |
+| --- | ---: | ---: | ---: |
+| GraphQL, repeated text, token hit | 98.50 / 97.40 | 98.05 / 98.45 | 104.71 / 108.03 |
+| GraphQL, fresh text, token hit | 100.43 / 99.43 | 100.11 / 100.08 | 104.58 / 109.88 |
+| GraphQL, repeated text, token miss | 98.20 / 101.40 | 101.49 / 100.64 | 104.33 / 107.99 |
+| Modern MCP list, token hit | 100.21 / 100.62 | 100.03 / 101.08 | 104.14 / 109.35 |
+| Modern MCP list, token miss | 99.42 / 100.36 | 99.73 / 99.07 | 103.84 / 107.78 |
+
+Median round **p95 / p99.9 in µs**.
+
+| Request | Main | Control | Off | On |
+| --- | ---: | ---: | ---: | ---: |
+| GraphQL, repeated text, token hit | 181.0 / 220.3 | 173.8 / 214.3 | 178.8 / 217.6 | 190.0 / 241.9 |
+| GraphQL, fresh text, token hit | 191.2 / 233.8 | 189.5 / 234.7 | 190.6 / 238.7 | 203.3 / 269.4 |
+| GraphQL, repeated text, token miss | 200.1 / 249.1 | 200.3 / 247.8 | 199.2 / 242.0 | 210.7 / 272.6 |
+| Modern MCP list, token hit | 164.0 / 202.1 | 163.0 / 204.1 | 165.1 / 204.9 | 172.2 / 223.5 |
+| Modern MCP list, token miss | 187.0 / 229.6 | 184.5 / 228.0 | 181.7 / 231.0 | 194.8 / 253.1 |
+
 ### Comparison before MCP dispatch changed
 
-The reference `9c02aeb0f` included metadata reload, before the MCP
+The same `large` sandbox hosted these earlier measurements. The
+reference `9c02aeb0f` included metadata reload, before the MCP
 dispatch changes in #230. The same comparison ran for 240 loopback
 rounds and an initial 72 Postgres rounds. These are separate paired
 p50 / p99 percentages, with no pooling across versions of main.
@@ -478,10 +539,14 @@ Postgres comparison on the new base. Both sets had zero request errors.
 All 4,423,680 expected loopback IDs and 369,792 Postgres IDs were present
 exactly once.
 
+On that same base the 100-round error and stalled-pipe comparison had
+maximum p99 ratios of 102.30% off, 102.16% on and 101.27% stalled.
+All nine cases ran again against `92adfc920` as shown above.
+
 ### Earlier comparisons
 
 Main gained a new HTTP dispatcher during this work. The following results
-use `85149aeaf`, before that change. They are separate from the comparison
+use `85149aeaf` on `large` boat sandboxes, before that change. They are separate from the comparison
 above. The first build used the same non-waking writer, before corrections
 to plugin and upgrade outcomes. Across 240 loopback rounds with 16,384
 measured calls per run, off p99 was 98.14% / 100.89% at C1 / C8. On p99
@@ -529,7 +594,8 @@ On Linux, 100 MCP pings at 50 per second with tracing unsampled produced
 shutdown. On the new build there were zero of either. Waiting now happens
 on the writer's timer. This check ran separately from the latency tests.
 
-The earlier five-round pipe experiment reached 236% of main at p99 with
+The earlier five-round pipe experiment on a `large` boat sandbox reached
+236% of main at p99 with
 auditing off. Moving the writer to another CPU still left enabled p99 up
 to 137%. An initial ten-round harness run on an earlier base also showed
 108.55% for a main-vs-main p99 control. These runs could not resolve 5%.
@@ -557,8 +623,8 @@ after both one and 21 requests. This predates the rebase and measures heap
 allocations only. Even at the proposed 50,000 connections per node the
 writer and queue are shared and no session history accumulates.
 
-The 500,000-session fleet target, RSS, latency by cache outcome and
-disconnect latency remain **unmeasured** here. A disconnected caller
+The 500,000-session fleet target, RSS, latency by observed normalized-query
+cache outcome and disconnect latency remain **unmeasured** here. A disconnected caller
 has no last response byte. Tests check that it leaves one cancellation
 record, including when the node refuses a connection.
 The 3% instruction gate is unchanged. The harness stops the engine between

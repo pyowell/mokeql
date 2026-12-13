@@ -378,7 +378,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
 
-    async fn protected_mcp() -> (axum::Router, String) {
+    async fn protected_mcp(scope: &str) -> (axum::Router, String) {
         use axum::{Json, Router, routing::get};
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -436,7 +436,7 @@ mod tests {
         let token = encode(
             &header,
             &json!({
-                "iss":issuer, "aud":resource, "scope":"secret-scope", "sub":"secret-sub",
+                "iss":issuer, "aud":resource, "scope":scope, "sub":"secret-sub",
                 "exp":jsonwebtoken::get_current_timestamp()+3600,
                 "claims":{"x-mokeql-default-role":"user","x-mokeql-allowed-roles":["user","editor"]}
             }),
@@ -452,7 +452,7 @@ mod tests {
         use serde_json::Value;
         use tower::ServiceExt as _;
 
-        let (app, token) = protected_mcp().await;
+        let (app, token) = protected_mcp("secret-scope").await;
         let request = Request::post("/mcp")
             .header("authorization", format!("Bearer {token}"))
             .header("x-mokeql-role", "editor")
@@ -489,13 +489,61 @@ mod tests {
         assert!(received.try_recv().is_err());
     }
 
-    #[test]
-    fn queued_events_are_inline_and_never_truncate_a_role_into_another_identity() {
+    fn capture_queue() -> (Log, Receiver<Event>) {
         let (sender, events) = sync_channel(1);
         let log = Arc::new(Queue {
             sender,
             pending: Arc::default(),
         });
+        (log, events)
+    }
+
+    #[tokio::test]
+    async fn queued_http_event_keeps_only_the_authorized_role_as_text() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt as _;
+
+        let (app, token) = protected_mcp("mokeql:read secret-scope").await;
+        let request = Request::post("/mcp")
+            .header("authorization", format!("Bearer {token}"))
+            .header("cookie", "secret-cookie")
+            .header("x-mokeql-role", "editor")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"jsonrpc":"2.0","id":"secret-id","method":"tools/call","params":{"name":"secret-tool","arguments":{"x":"secret-argument"}}}"#,
+            ))
+            .unwrap();
+        let (log, events) = capture_queue();
+        let response = crate::serve::Tracked {
+            future: app.oneshot(request),
+            audit: Guard::start(Some(&log), "/mcp"),
+            in_flight: None,
+            http2: false,
+        }
+        .await
+        .unwrap();
+        assert_eq!(response.status(), 200);
+        let body = axum::body::to_bytes(Body::new(response.into_body()), 4096)
+            .await
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["id"], "secret-id");
+        assert!(reply["error"].is_object());
+
+        // Intercept the actual HTTP event before a writer can serialize it.
+        let event = events.try_recv().unwrap();
+        assert!(matches!(event.endpoint, Endpoint::Mcp));
+        assert_eq!(event.status, Some(200));
+        assert!(event.report.authorized);
+        assert_eq!(event.report.role(), Some("editor"));
+        assert!(event.report.operation.is_none());
+        assert!(matches!(event.report.failure, Some(Failure::JsonRpc)));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn queued_events_are_inline_and_never_truncate_a_role_into_another_identity() {
+        let (log, events) = capture_queue();
         for role in [
             None,
             Some("secret\nrole"),
