@@ -2,6 +2,7 @@ use crate::{Bypass, Key};
 use bytes::Bytes;
 use moka::notification::RemovalCause;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
@@ -61,18 +62,20 @@ pub struct Counters {
     invalidated: AtomicU64,
 }
 
+fn escape(label: &str) -> String {
+    label
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
 impl Counters {
     pub fn bypasses(&self) -> u64 {
         self.bypasses.load(Relaxed)
     }
 
     pub fn write_prometheus(&self, output: &mut String, model: &str, role: &str) {
-        use std::fmt::Write as _;
-        let escape = |s: &str| {
-            s.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('\n', "\\n")
-        };
+        let (model, role) = (escape(model), escape(role));
         for (event, value) in [
             ("hit", &self.hits),
             ("miss", &self.misses),
@@ -81,19 +84,21 @@ impl Counters {
         ] {
             writeln!(
                 output,
-                "mokeql_result_cache_total{{model=\"{}\",role=\"{}\",event=\"{event}\"}} {}",
-                escape(model),
-                escape(role),
+                "mokeql_result_cache_total{{model=\"{model}\",role=\"{role}\",event=\"{event}\"}} {}",
                 value.load(Relaxed)
             )
             .unwrap();
         }
+    }
+
+    pub fn write_evictions(&self, output: &mut String, model: &str, role: &str) {
+        let (model, role) = (escape(model), escape(role));
         for (cause, value) in [
             ("expired", &self.expired),
             ("size", &self.size),
             ("write", &self.invalidated),
         ] {
-            writeln!(output, "mokeql_result_cache_evictions_total{{model=\"{}\",role=\"{}\",cause=\"{cause}\"}} {}", escape(model), escape(role), value.load(Relaxed)).unwrap();
+            writeln!(output, "mokeql_result_cache_evictions_total{{model=\"{model}\",role=\"{role}\",cause=\"{cause}\"}} {}", value.load(Relaxed)).unwrap();
         }
     }
 

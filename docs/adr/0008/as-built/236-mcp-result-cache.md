@@ -180,7 +180,9 @@ on the same Postgres and connector. The fixture, seed, pinning and
 requests ran in shuffled order at concurrency one. Each of 24 rounds
 ran six arms, reversing order on even rounds and rotating by one after
 each pair. The [trimmed report](236-mcp-result-cache.json) includes
-the integrated series, per-tool percentiles and counter totals. All
+the integrated series, binary SHA-256 digests, per-tool percentiles and
+counter totals. The subsequent review grouped the metric families on
+scrape and added tests. It did not change MCP request handling. All
 288,000 measured requests succeeded.
 
 Main and both controls used the identical main executable. The candidate
@@ -218,3 +220,12 @@ tools/list were 0.10% and 0.06% respectively. Modern list measured
 fell. The follow-up adds `iai_mcp_uncovered` for a model read without
 a policy. It counts a warmed `tools/call` through to serialized bytes
 and checks that the request reaches the connector.
+
+On a large sandbox the new case measured 238,517–238,815 instructions
+in five runs. A paired build measured 238,719 on main `a5d39769f` and
+238,637 on the integrated build before metric grouping (−0.03%). For
+this comparison only, main received the new benchmark, manifest entry
+and header constant. Both sides used the gate's linker flag and separate
+build directories. The case runs a loopback connector with a fixed empty
+row set on the same current-thread runtime as the handler. The 3% gate
+will have a native baseline for this case once it lands on main.

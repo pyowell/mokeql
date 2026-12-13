@@ -506,6 +506,11 @@ async fn metadata_activates_cache_and_metrics_on_the_running_engine() {
         .text()
         .await
         .unwrap();
+    let (events, evictions) = metrics
+        .split_once("# TYPE mokeql_result_cache_evictions_total counter\n")
+        .unwrap();
+    assert!(!evictions.contains("mokeql_result_cache_total{"));
+    assert!(!events.contains("mokeql_result_cache_evictions_total{"));
     for model in ["Movies", "MovieAnalytics"] {
         for cause in ["size", "expired", "write"] {
             assert!(metrics.contains(&format!(r#"mokeql_result_cache_evictions_total{{model="default.{model}",role="admin",cause="{cause}"}} 0"#)), "{metrics}");
@@ -574,4 +579,47 @@ async fn seeded_sessions_with_the_same_tenant_never_share_across_roles() {
         }
     }
     assert!(different > 0 && different < 32);
+}
+
+#[tokio::test]
+async fn remote_permission_connector_presets_partition_even_without_declared_headers() {
+    let mut metadata = fixture().await;
+    for object in metadata["subgraphs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .flat_map(|graph| graph["objects"].as_array_mut().unwrap())
+    {
+        let kind = object["kind"].as_str().unwrap().to_owned();
+        let definition = &mut object["definition"];
+        if kind == "DataConnectorLink" && definition["name"] == "db" {
+            let schema = &mut definition["schema"]["schema"];
+            schema["scalar_types"]["Headers"] = json!({
+                "representation":{"type":"json"},"aggregate_functions":{},"comparison_operators":{}
+            });
+            let collection = schema["collections"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|c| c["name"] == "movie_analytics")
+                .unwrap();
+            collection["arguments"]["headers"] = json!({"type":{"type":"named","name":"Headers"}});
+            definition["argumentPresets"] = json!([{"argument":"headers","value":{"httpHeaders":{
+                "forward":["X-Mokeql-Tenant"],"additional":{}
+            }}}]);
+        }
+        if kind == "CachePolicy" && definition["target"]["model"] == "MovieAnalytics" {
+            definition["keyBy"]["headers"] = json!(["x-mokeql-site", "x-mokeql-tenant"]);
+        }
+    }
+    let state = without_declared_headers(&metadata, mcp::ToolMode::PerModel);
+    let mut headers = HeaderMap::new();
+    headers.insert("x-mokeql-site", "blue".parse().unwrap());
+    for (tenant, expected) in [("a", "miss"), ("b", "miss"), ("a", "hit")] {
+        headers.insert("x-mokeql-tenant", tenant.parse().unwrap());
+        let (tool, args) = movie_request(false);
+        let (reply, _) =
+            run_call(&state, tool, args, true, headers.clone(), 1, "same-session").await;
+        assert_eq!(reply[mokeql_brand::CACHE_HEADER], expected);
+    }
 }

@@ -168,11 +168,18 @@ impl Runtime {
     }
 
     pub(crate) fn write_metrics(&self, output: &mut String) {
+        // Each Prometheus family must be contiguous, including its TYPE line.
         output.push_str("# TYPE mokeql_result_cache_total counter\n");
+        self.write_family(output, Counters::write_prometheus);
         output.push_str("# TYPE mokeql_result_cache_evictions_total counter\n");
+        self.write_family(output, Counters::write_evictions);
+    }
+
+    fn write_family(&self, output: &mut String, write: fn(&Counters, &mut String, &str, &str)) {
         for (role, models) in &self.counters {
             for (model, counters) in models {
-                counters.write_prometheus(
+                write(
+                    counters,
                     output,
                     &format!("{}.{}", model.subgraph, model.name),
                     &role.0,

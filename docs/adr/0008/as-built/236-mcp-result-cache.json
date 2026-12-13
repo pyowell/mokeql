@@ -409,7 +409,7 @@
 {"round":20,"arm":"miss","requests":4000,"errors":0,"us":{"all":[1045.9,1500.1]}},
 {"round":20,"arm":"control_a","requests":4000,"errors":0,"us":{"all":[1137.1,1880.3]}},
 {"round":20,"arm":"control_b","requests":4000,"errors":0,"us":{"all":[1066.2,1854.8]}}]},
-"integrated":{"base":"a5d39769f5e4d599b2750f6585809929591501b0","sandbox_type":"large","initial_order":["main","plain","hit","miss","controlA","controlB"],"events_including_warmup":["hit","miss","bypass"],"runs":[
+"integrated":{"sha256":{"main":"68b9cc5a519e1c01f9a6bec1a046d40a360c75976af8fa5a96ee16b8e56c967d","candidate":"e3e5315832c7f1f4dad05e2c32ca0b8975ea90fbfcef6644470be8a452e231a0","client":"321b32aeb1087382e3d37eda1366dc306f18c753f14e3712c4059590f9193acb"},"base":"a5d39769f5e4d599b2750f6585809929591501b0","sandbox_type":"large","initial_order":["main","plain","hit","miss","controlA","controlB"],"events_including_warmup":["hit","miss","bypass"],"runs":[
 {"round":1,"arm":"main","requests":2000,"errors":0,"us":{"count":[232.1,407],"first":[244.5,436.9],"lookup":[242.8,430.8],"next":[245.8,475.3],"all":[241.9,437.3]},"events":[0,0,0]},
 {"round":1,"arm":"plain","requests":2000,"errors":0,"us":{"count":[262.7,453.6],"first":[282.4,486.5],"lookup":[276.4,495.9],"next":[278.6,511.7],"all":[276,495.9]},"events":[0,0,0]},
 {"round":1,"arm":"hit","requests":2000,"errors":0,"us":{"count":[35.3,75.5],"first":[37.8,70.7],"lookup":[38.5,65.6],"next":[37.7,82.4],"all":[37.7,75.5]},"events":[2304,16,0]},

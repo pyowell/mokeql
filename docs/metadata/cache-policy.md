@@ -94,6 +94,10 @@ stores, cache headers, cache metadata or result-cache metrics. Changing the
 switch requires a restart. A metadata reload keeps the switch and builds
 a fresh empty store with the new policies.
 
+Embedded callers pass the switch to `EngineState::from_metadata_with_cache`.
+`EngineState::from_metadata` allows metadata policies by default. Neither
+library constructor reads the process environment.
+
 Each `tools/call` must have a policy on every model it reads, including
 relationship targets and permission predicates. The shortest TTL and
 smallest entry limit win. Jitter only shortens the TTL. The key includes
