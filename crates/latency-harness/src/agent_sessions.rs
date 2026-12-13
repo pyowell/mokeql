@@ -52,6 +52,10 @@ enum Request {
 }
 
 impl Request {
+    fn is_tool(&self) -> bool {
+        matches!(self, Self::Call { .. })
+    }
+
     fn name(&self) -> Option<&str> {
         match self {
             Self::Read { uri } => Some(uri),
@@ -147,15 +151,12 @@ impl Replay {
         Ok(replay)
     }
 
-    fn profile(&self, index: u32) -> usize {
-        let draw = crate::draw::mix(self.seed ^ (u64::from(index) << 32));
-        usize::try_from(draw % self.users.len() as u64).expect("bounded by the profile count")
-    }
-
-    fn session(&self, index: u32) -> (User, impl Iterator<Item = &Step>) {
-        let mut user = self.users[self.profile(index)].clone();
-        user.name = format!("{}-{index}", user.name);
+    fn session(&self, index: u32) -> (usize, User, impl Iterator<Item = &Step>) {
         let seed = self.seed ^ (u64::from(index) << 32);
+        let profile = usize::try_from(crate::draw::mix(seed) % self.users.len() as u64)
+            .expect("bounded by the profile count");
+        let mut user = self.users[profile].clone();
+        user.name = format!("{}-{index}", user.name);
         let steps = self
             .steps
             .iter()
@@ -164,7 +165,7 @@ impl Replay {
                 let draw = crate::draw::mix(seed ^ (slot as u64 + 1));
                 (draw % 100 < u64::from(step.percent.unwrap_or(100))).then_some(step)
             });
-        (user, steps)
+        (profile, user, steps)
     }
 }
 
@@ -174,10 +175,15 @@ const WINDOWS: [u32; 3] = [5, 30, 60];
 struct Counts {
     requests: u32,
     last: Option<(u32, u32)>,
-    fills: [u32; 3],
-    repeats: [u32; 3],
-    hits: [u32; 3],
-    saved_ns: [u64; 3],
+    windows: [WindowCounts; WINDOWS.len()],
+}
+
+#[derive(Default)]
+struct WindowCounts {
+    filled_at: u32,
+    repeats: u32,
+    hits: u32,
+    saved_ns: u64,
 }
 
 #[derive(serde::Serialize)]
@@ -192,35 +198,38 @@ struct Window {
 impl Counts {
     fn record(&mut self, session: u32, at: u32, avoidable_ns: u64) {
         self.requests += 1;
-        for (i, seconds) in WINDOWS.into_iter().enumerate() {
+        for (window, seconds) in self.windows.iter_mut().zip(WINDOWS) {
             if let Some((previous, last)) = self.last
                 && previous == session
                 && at - last < seconds
             {
-                self.repeats[i] += 1;
-                if at - self.fills[i] < seconds {
-                    self.hits[i] += 1;
-                    self.saved_ns[i] += avoidable_ns;
+                window.repeats += 1;
+                if at - window.filled_at < seconds {
+                    window.hits += 1;
+                    window.saved_ns += avoidable_ns;
                     continue;
                 }
             }
-            self.fills[i] = at;
+            window.filled_at = at;
         }
         self.last = Some((session, at));
     }
 
-    fn windows(&self, eligible: bool) -> [Window; 3] {
-        std::array::from_fn(|i| Window {
-            seconds: WINDOWS[i],
-            repeats: self.repeats[i],
-            repeat_ratio: f64::from(self.repeats[i]) / f64::from(self.requests),
-            hits: if eligible { self.hits[i] } else { 0 },
-            saved_ns: if eligible { self.saved_ns[i] } else { 0 },
+    fn windows(&self, eligible: bool) -> [Window; WINDOWS.len()] {
+        std::array::from_fn(|i| {
+            let window = &self.windows[i];
+            Window {
+                seconds: WINDOWS[i],
+                repeats: window.repeats,
+                repeat_ratio: f64::from(window.repeats) / f64::from(self.requests),
+                hits: if eligible { window.hits } else { 0 },
+                saved_ns: if eligible { window.saved_ns } else { 0 },
+            }
         })
     }
 }
 
-// ADR 0021's as-built note, steady mcp_decode p50 at one-core-c1.
+// docs/adr/0017/as-built/142-decoded-call-cache.md, steady mcp_decode p50 at one-core-c1.
 // An optimistic proxy for the work a hypothetical result hit must still do.
 const HIT_FLOOR_NS: u64 = 23_300;
 
@@ -270,6 +279,7 @@ impl Miss {
 #[derive(Default)]
 struct KeyStats {
     counts: Counts,
+    samples: Vec<u64>,
     engine_ns: u64,
     connector_ns: u64,
     elapsed_ns: u64,
@@ -278,7 +288,6 @@ struct KeyStats {
 #[derive(Default)]
 struct Report<'a> {
     keys: BTreeMap<(usize, &'a str), KeyStats>,
-    samples: BTreeMap<&'a str, Vec<u64>>,
 }
 
 impl<'a> Report<'a> {
@@ -291,8 +300,8 @@ impl<'a> Report<'a> {
         elapsed_ns: u64,
         miss: Miss,
     ) {
-        self.samples.entry(label).or_default().push(elapsed_ns);
         let key = self.keys.entry((profile, label)).or_default();
+        key.samples.push(elapsed_ns);
         key.counts.record(session, at, miss.avoidable_ns);
         key.engine_ns += miss.engine_ns;
         key.connector_ns += miss.connector_ns;
@@ -300,32 +309,42 @@ impl<'a> Report<'a> {
     }
 
     fn finish(self, replay: &Replay) -> Value {
-        let latency_us: BTreeMap<_, _> = self
-            .samples
-            .into_iter()
-            .map(|(label, samples)| {
-                (
-                    label,
-                    crate::stats::Summary::from_samples(samples).map(crate::report::Latency::from),
-                )
-            })
-            .collect();
+        let summarize = |samples| {
+            crate::stats::Summary::from_samples(samples).map(crate::report::Latency::from)
+        };
+        let mut roles = BTreeMap::<_, BTreeMap<_, Vec<u64>>>::new();
         let keys: Vec<_> = self
             .keys
             .into_iter()
             .map(|((profile, label), key)| {
                 let user = &replay.users[profile];
+                roles.entry(&user.role).or_default().entry(label).or_default().extend(key.samples);
                 let (method, params) = replay.requests[label].rpc();
                 json!({
                     "role":user.role, "session_variables":user.session_variables,
                     "request":label, "method":method, "params":params,
-                    "requests":key.counts.requests, "windows":key.counts.windows(method == "tools/call"),
+                    "requests":key.counts.requests, "windows":key.counts.windows(replay.requests[label].is_tool()),
                     "miss_totals_ns":{"server_engine":key.engine_ns, "connector":key.connector_ns,
+                        "engine_overhead":key.elapsed_ns - key.connector_ns,
                         "end_to_end":key.elapsed_ns}
                 })
             })
             .collect();
-        json!({"latency_us":latency_us, "keys":keys})
+        let mut paths = BTreeMap::<_, Vec<u64>>::new();
+        let mut by_role = json!({});
+        for (role, requests) in roles {
+            for (label, samples) in requests {
+                paths.entry(label).or_default().extend_from_slice(&samples);
+                by_role[role][label] = json!(summarize(samples));
+            }
+        }
+        let mut all = Vec::new();
+        let mut latency = json!({});
+        for (label, samples) in paths {
+            all.extend_from_slice(&samples);
+            latency[label] = json!(summarize(samples));
+        }
+        json!({"latency_us":latency, "by_role_us":by_role, "overall_us":summarize(all), "keys":keys})
     }
 }
 
@@ -382,7 +401,11 @@ impl Client {
             .get("server-timing")
             .context("missing Server-Timing")?
             .to_str()?;
-        let cost = Miss::read(header, matches!(request, Request::Call { .. }))?;
+        let cost = Miss::read(header, request.is_tool())?;
+        ensure!(
+            cost.connector_ns <= elapsed,
+            "connector time exceeds end-to-end latency"
+        );
         Ok((elapsed, cost, body))
     }
 
@@ -445,7 +468,7 @@ impl Replay {
         let mut report = Report::default();
         let mut id = 0;
         for index in 0..self.sessions {
-            let (user, steps) = self.session(index);
+            let (profile, user, steps) = self.session(index);
             let token = crate::draw::token(&self.jwt, &user)?;
             for step in steps {
                 id += 1;
@@ -454,7 +477,7 @@ impl Replay {
                     .send(&self.requests[label], &token, id)
                     .await
                     .with_context(|| format!("session {index}, {label}"))?;
-                report.record(self.profile(index), label, index, step.at_s, elapsed, miss);
+                report.record(profile, label, index, step.at_s, elapsed, miss);
             }
         }
         Ok(report.finish(self))
@@ -480,6 +503,16 @@ pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
     fs::create_dir_all(&logs)?;
     let machine = Machine::detect();
     let cpus = Cpus::new(machine.cpus)?;
+    // This subcommand drives the client on the calling thread. Reserve
+    // core zero for the engine just as bench's pinned child client does.
+    let affinity = std::process::Command::new("taskset")
+        .args(["-pc", &cpus.others, &std::process::id().to_string()])
+        .output()?;
+    ensure!(
+        affinity.status.success(),
+        "could not pin replay client: {}",
+        String::from_utf8_lossy(&affinity.stderr)
+    );
     let stack = &replay.stack;
     ensure!(
         stack.processes.is_empty() && stack.engine.synthetic.is_none(),
@@ -558,7 +591,7 @@ mod tests {
         let schedule = |r: &Replay| {
             (0..8)
                 .map(|i| {
-                    let (user, steps) = r.session(i);
+                    let (_, user, steps) = r.session(i);
                     (
                         user.name,
                         steps
@@ -687,6 +720,34 @@ mod tests {
         assert_eq!(
             jwt["claimsConfig"]["namespace"]["location"],
             format!("/{}", replay.jwt.claims_namespace)
+        );
+    }
+
+    #[test]
+    fn percentiles_slice_by_role_and_pool_all_individual_samples() {
+        let replay = Replay::parse(WORKLOAD).unwrap();
+        let mut report = Report::default();
+        for (profile, elapsed) in [(0, 2_000_000), (1, 3_000_000), (2, 5_000_000)] {
+            report.record(
+                profile,
+                "lookup",
+                0,
+                1,
+                elapsed,
+                Miss {
+                    connector_ns: 900_000,
+                    engine_ns: 100_000,
+                    avoidable_ns: 950_000,
+                },
+            );
+        }
+        let result = report.finish(&replay);
+        assert_eq!(result["by_role_us"]["admin"]["lookup"]["p99"], 3000.0);
+        assert_eq!(result["by_role_us"]["user"]["lookup"]["p50"], 5000.0);
+        assert_eq!(result["overall_us"]["p50"], 3000.0);
+        assert_eq!(
+            result["keys"][0]["miss_totals_ns"]["engine_overhead"],
+            1_100_000
         );
     }
 
