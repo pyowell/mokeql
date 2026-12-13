@@ -1,4 +1,5 @@
-// MokeQL modified this upstream file: times serialization, uses tier 1 caches (ADR 0015), takes persisted queries by id (ADR 0019) and reports typed operations and errors for HTTP auditing
+// MokeQL modified this upstream file: times serialization, uses tier 1 caches (ADR 0015), takes persisted queries by id (ADR 0019) and reports typed operations and errors for HTTP auditing and the shared result cache (ADR 0008)
+mod cache;
 use std::sync::Arc;
 
 use axum::{
@@ -17,7 +18,7 @@ use hasura_authn_core::Session;
 use lang_graphql as gql;
 use tier1_cache::persisted;
 use tracing_util::audit::{self, Failure, Operation};
-use tracing_util::{SpanVisibility, Successful, set_status_on_current_span};
+use tracing_util::{SpanVisibility, set_status_on_current_span};
 
 #[allow(clippy::print_stdout)]
 pub async fn handle_request(
@@ -37,6 +38,13 @@ pub async fn handle_request(
         .pre_response_plugins
         .sync_hooks
         .is_empty();
+    if let Some(runtime) = state.mcp_catalog.result_cache() {
+        let response = Box::pin(cache::handle(
+            &state, runtime, &session, &headers, request, persisted,
+        ))
+        .await;
+        return defer(response, can_replace);
+    }
     let tracer = tracing_util::global_tracer();
     let response = tracer
         .in_span_async(
@@ -90,19 +98,10 @@ pub async fn handle_request(
             return persisted_rejection(persisted::Rejection::NotFound);
         }
     };
-    if response.does_contain_error() {
-        audit::failure(Failure::Graphql);
-    }
-    set_status_on_current_span(&response);
-    let response = response.inner();
-    let mut response = tracer
-        .in_span(
-            "serialize_response",
-            "Serialize the GraphQL response",
-            SpanVisibility::Internal,
-            || Successful::new(response.into_response()),
-        )
-        .into_inner();
+    defer(cache::plain(response), can_replace)
+}
+
+fn defer(mut response: axum::response::Response, can_replace: bool) -> axum::response::Response {
     if can_replace && let Some(outcome) = audit::GraphqlOutcome::defer() {
         // Continuing preserves the response parts. A plugin replacement
         // cannot inherit the execution outcome of the discarded response.

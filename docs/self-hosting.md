@@ -539,7 +539,7 @@ authentication.
 | --- | --- |
 | `GET /health` | HTTP 200 below the connection bound. At the bound it returns an empty 503, even on an existing connection. The probe's own connection counts. A full admission queue alone leaves health at 200. |
 | `GET /metrics` | Prometheus text for connections, admission, the verified-token cache and, when enabled, coalescing. Available even on a full node. |
-| `mokeql_result_cache_total{model,event}` | Hits, misses, bypasses and coalesced calls for models with a policy. Counts sum across roles by default and reset on reload. |
+| `mokeql_result_cache_total{model,event}` | GraphQL and MCP hits, misses, bypasses and coalesced calls for models with a policy. Counts sum across roles by default and reset on reload. |
 | `mokeql_result_cache_evictions_total{model,cause}` | Evictions due to expiry, size pressure or local writes. Counts sum across roles by default and reset on reload. |
 | `Server-Timing` | Stage durations in milliseconds, including `admission_wait` when queued. `total` ends before writing the response body. Measure end-to-end latency at the client. |
 

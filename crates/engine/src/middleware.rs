@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019)
+// MokeQL modified this upstream file: keeps the root span open until the response body is written, with a write_response span, and sends Server-Timing including result cache status on /graphql; hands plugins the text of a persisted query sent by id (ADR 0019)
 use std::borrow::Cow;
 
 use crate::EngineState;
@@ -22,6 +22,12 @@ use pre_response_plugin::execute::ProcessedPreResponsePluginResponse;
 use tracing_util::{SpanVisibility, TraceableHttpResponse};
 
 use super::types::RequestType;
+
+#[derive(Clone, Copy)]
+pub(crate) struct GraphqlCacheTiming {
+    pub status: &'static str,
+    pub elapsed: std::time::Duration,
+}
 
 /// Middleware to start tracing of the `/graphql` request.
 /// This middleware must be active for the entire duration
@@ -56,6 +62,26 @@ pub async fn graphql_request_tracing_middleware(
                         RequestType::Http => with_server_timing(next.run(request)).await,
                         RequestType::WebSocket => next.run(request).await,
                     };
+                    // Admission prepends its wait to a single timing header.
+                    // Keep cache and total together, with total last.
+                    if let Some(cache) = response.extensions_mut().remove::<GraphqlCacheTiming>() {
+                        let mut timing = format!(
+                            "cache;desc=\"{}\";dur={:.3}",
+                            cache.status,
+                            cache.elapsed.as_secs_f64() * 1000.
+                        );
+                        if let Some(stages) = response
+                            .headers()
+                            .get(SERVER_TIMING)
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            timing.push_str(", ");
+                            timing.push_str(stages);
+                        }
+                        if let Ok(value) = timing.parse() {
+                            response.headers_mut().insert(SERVER_TIMING, value);
+                        }
+                    }
                     get_text_map_propagator(|propagator| {
                         propagator.inject_context(
                             &Context::current(),

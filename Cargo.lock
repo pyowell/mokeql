@@ -2328,6 +2328,7 @@ dependencies = [
  "metadata-resolve",
  "mimalloc",
  "mokeql-brand",
+ "mokeql-cache",
  "mokeql-metadata",
  "mokeql-migrate",
  "ndc-models 0.2.12",

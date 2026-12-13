@@ -18,3 +18,4 @@ Decided Nov 9, 2026 (spec v0.3 and v0.4); the per-model rule by Paul on Dec 5, 2
 
 - [As built: replaying MCP agent sessions to assess result caching (#235)](0008/as-built/235-cache-justification.md)
 - [As built: MCP result cache (#236)](0008/as-built/236-mcp-result-cache.md)
+- [As built: GraphQL result cache (#237)](0008/as-built/237-graphql-result-cache.md)
