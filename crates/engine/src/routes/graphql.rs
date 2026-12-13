@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use axum::{
     Extension, Json,
-    extract::{ConnectInfo, State},
+    extract::{
+        ConnectInfo, State,
+        ws::{WebSocketUpgrade, rejection::WebSocketUpgradeRejection},
+    },
     response::IntoResponse,
 };
 use futures_util::FutureExt;
@@ -28,6 +31,12 @@ pub async fn handle_request(
         Ok(resolved) => resolved,
         Err(rejection) => return persisted_rejection(rejection),
     };
+    let can_replace = !state
+        .resolved_metadata
+        .plugin_configs
+        .pre_response_plugins
+        .sync_hooks
+        .is_empty();
     let tracer = tracing_util::global_tracer();
     let response = tracer
         .in_span_async(
@@ -86,14 +95,20 @@ pub async fn handle_request(
     }
     set_status_on_current_span(&response);
     let response = response.inner();
-    tracer
+    let mut response = tracer
         .in_span(
             "serialize_response",
             "Serialize the GraphQL response",
             SpanVisibility::Internal,
             || Successful::new(response.into_response()),
         )
-        .into_inner()
+        .into_inner();
+    if can_replace && let Some(outcome) = audit::GraphqlOutcome::defer() {
+        // Continuing preserves the response parts. A plugin replacement
+        // cannot inherit the execution outcome of the discarded response.
+        response.extensions_mut().insert(outcome);
+    }
+    response
 }
 
 pub async fn handle_explain_request(
@@ -134,8 +149,15 @@ pub async fn handle_websocket_request(
     ConnectInfo(client_address): ConnectInfo<std::net::SocketAddr>,
     headers: axum::http::header::HeaderMap,
     State(engine_state): State<EngineState>,
-    ws: axum::extract::ws::WebSocketUpgrade,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> impl IntoResponse {
+    let ws = match ws {
+        Ok(upgrade) => upgrade,
+        Err(rejection) => {
+            audit::failure(Failure::InvalidUpgrade);
+            return rejection.into_response();
+        }
+    };
     // Create the context for the websocket server
     let context = graphql_ws::Context {
         connection_expiry: graphql_ws::ConnectionExpiry::Never,

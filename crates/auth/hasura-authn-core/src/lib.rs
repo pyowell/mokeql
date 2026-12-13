@@ -317,12 +317,18 @@ pub async fn resolve_session(
                 .remove::<tracing_util::audit::BeforeCompression<fn(Body) -> Body>>()
         })
         .flatten();
-    let response = next.run(request).await;
+    let mut response = next.run(request).await;
     if let Some(observe) = observe
-        && response.status() == StatusCode::OK
         && tracing_util::audit::unclassified()
     {
-        return Ok(response.map(observe.0));
+        if let Some(outcome) = response
+            .extensions_mut()
+            .remove::<tracing_util::audit::GraphqlOutcome>()
+        {
+            outcome.restore();
+        } else if response.status() == StatusCode::OK {
+            return Ok(response.map(observe.0));
+        }
     }
     Ok(response)
 }

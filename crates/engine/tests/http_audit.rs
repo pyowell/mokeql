@@ -38,12 +38,12 @@ impl Drop for Node {
 }
 
 impl Node {
-    fn measured<T>(&mut self, result: reqwest::Result<T>) -> T {
+    fn checked<T>(&mut self, result: reqwest::Result<T>) -> T {
         result.unwrap_or_else(|error| {
             if let Some(status) = self.child.try_wait().unwrap() {
                 check_exit(status);
             }
-            panic!("measurement request failed: {error}");
+            panic!("test request failed: {error}");
         })
     }
 
@@ -204,11 +204,16 @@ impl Node {
         for text in [&out, &err] {
             assert!(!text.contains("secret") && !text.contains(&self.token));
         }
-        let events = out
+        let events: Vec<Value> = out
             .lines()
             .filter(|line| line.starts_with('{'))
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
+        let ids: std::collections::HashSet<_> = events
+            .iter()
+            .map(|event| event["request_id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids.len(), events.len(), "duplicate audit request ID");
         (events, err)
     }
 }
@@ -216,7 +221,7 @@ impl Node {
 #[tokio::test]
 async fn unrecognized_audit_switch_warns_without_echoing_the_value() {
     for value in ["1", "true", "ON", "secret-setting"] {
-        let node = Node::launch(Command::new(BINARY), Some(value), &[], None).await;
+        let mut node = Node::launch(Command::new(BINARY), Some(value), &[], None).await;
         node.ping().await;
         let (events, diagnostics) = node.finish().await;
         assert!(events.is_empty());
@@ -252,7 +257,7 @@ async fn emulated_role_is_authorized_but_never_an_audit_identity() {
 #[tokio::test]
 async fn only_enabled_requests_emit_redacted_records() {
     for enabled in [false, true] {
-        let node = Node::start(BINARY, enabled).await;
+        let mut node = Node::start(BINARY, enabled).await;
         let response = node
             .post("/graphql")
             .json(&json!({
@@ -265,6 +270,10 @@ async fn only_enabled_requests_emit_redacted_records() {
         assert_eq!(response.status(), 200);
         assert!(response.headers().contains_key("server-timing"));
         assert!(response.text().await.unwrap().contains("secretAlias"));
+        node.expect_metric("mokeql_audit_written_total", usize::from(enabled), 3)
+            .await;
+        #[cfg(target_os = "linux")]
+        assert_eq!(audit_threads(node.child.id()).len(), usize::from(enabled));
         let records = node.records().await;
         assert_eq!(records.len(), usize::from(enabled));
         if enabled {
@@ -313,6 +322,29 @@ impl Node {
     }
 }
 
+// A 200 alone does not say whether the query or RPC succeeded. The timed
+// probe checks the same response shapes after stopping its clock.
+fn check_http_200(case: &str, body: &Value) {
+    match case {
+        "graphql" => {
+            assert!(body["data"]["__typename"].is_string());
+            assert!(body.get("errors").is_none());
+        }
+        "graphql_error" | "validation" => {
+            assert!(body["errors"].is_array());
+            assert!(body["errors"][0]["message"].is_string());
+            assert_ne!(body["errors"][0]["message"], "PersistedQueryNotFound");
+        }
+        "persisted_query_miss" | "miss" => {
+            assert_eq!(body["errors"][0]["message"], "PersistedQueryNotFound");
+        }
+        "json_rpc_error" | "rpc_error" => assert!(body["error"].is_object()),
+        "tool_error" => assert_eq!(body["result"]["isError"], true, "{body}"),
+        "success" | "legacy" | "modern" => assert!(body["result"]["tools"].is_array()),
+        _ => panic!("unknown HTTP 200 case {case}"),
+    }
+}
+
 #[tokio::test]
 async fn concurrent_http_200_outcomes_belong_to_their_callers() {
     let node = Node::start(BINARY, true).await;
@@ -353,15 +385,7 @@ async fn concurrent_http_200_outcomes_belong_to_their_callers() {
             let response = request.header("x-mokeql-role", role).send().await.unwrap();
             assert_eq!(response.status(), 200);
             let body: Value = response.json().await.unwrap();
-            match outcome {
-                "graphql_error" => assert!(body["errors"].is_array()),
-                "persisted_query_miss" => {
-                    assert_eq!(body["errors"][0]["message"], "PersistedQueryNotFound");
-                }
-                "json_rpc_error" => assert!(body["error"].is_object()),
-                "tool_error" => assert_eq!(body["result"]["isError"], true, "{body}"),
-                _ => assert!(body["result"]["tools"].is_array()),
-            }
+            check_http_200(outcome, &body);
             (outcome, role)
         },
     ))
@@ -380,11 +404,6 @@ async fn concurrent_http_200_outcomes_belong_to_their_callers() {
     expected.sort_unstable();
     actual.sort_unstable();
     assert_eq!(actual, expected);
-    let ids: std::collections::HashSet<_> = records
-        .iter()
-        .map(|event| event["request_id"].as_u64().unwrap())
-        .collect();
-    assert_eq!(ids.len(), records.len());
 }
 
 #[tokio::test]
@@ -512,16 +531,14 @@ async fn disconnect_and_both_overload_paths_finish_once() {
 }
 
 impl Node {
-    async fn metric(&self, name: &str) -> usize {
-        let text = self
+    async fn metric(&mut self, name: &str) -> usize {
+        let result = self
             .client
             .get(format!("http://{}/metrics", self.address))
             .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
+            .await;
+        let response = self.checked(result);
+        let text = self.checked(response.text().await);
         text.lines()
             .filter_map(|l| l.split_once(' '))
             .find(|(key, _)| *key == name)
@@ -531,10 +548,24 @@ impl Node {
             .unwrap()
     }
 
-    async fn ping(&self) {
-        let response = self.mcp("ping", false, json!({})).send().await.unwrap();
+    async fn ping(&mut self) {
+        let result = self.mcp("ping", false, json!({})).send().await;
+        let response = self.checked(result);
         assert_eq!(response.status(), 200);
-        assert_eq!(response.json::<Value>().await.unwrap()["result"], json!({}));
+        assert_eq!(
+            self.checked(response.json::<Value>().await)["result"],
+            json!({})
+        );
+    }
+
+    async fn expect_metric(&mut self, name: &str, count: usize, seconds: u64) {
+        tokio::time::timeout(Duration::from_secs(seconds), async {
+            while self.metric(name).await != count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{name} did not reach {count}"));
     }
 }
 
@@ -545,13 +576,8 @@ async fn failed_stdout_is_counted_without_diagnostics_or_response_changes() {
     for _ in 0..10 {
         node.ping().await;
     }
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while node.metric("mokeql_audit_write_failures_total").await != 10 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    node.expect_metric("mokeql_audit_write_failures_total", 10, 3)
+        .await;
     assert_eq!(node.metric("mokeql_audit_dropped_total").await, 0);
     assert!(node.records().await.is_empty());
 }
@@ -572,7 +598,7 @@ async fn coalesced_callers_keep_separate_records_and_rows_stay_out() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let metadata =
         include_str!("mokeql_names/metadata.json").replace("127.0.0.1:1", &address.to_string());
-    let node = Node::with_args(BINARY, true, &[], Some(metadata)).await;
+    let mut node = Node::with_args(BINARY, true, &[], Some(metadata)).await;
     let query = |role| {
         node.post("/graphql")
             .header("x-mokeql-role", role)
@@ -608,6 +634,78 @@ async fn coalesced_callers_keep_separate_records_and_rows_stay_out() {
 }
 
 #[tokio::test]
+async fn a_missing_websocket_upgrade_is_malformed_before_authentication() {
+    let node = Node::start(BINARY, true).await;
+    let response = node
+        .client
+        .get(format!("http://{}/graphql", node.address))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let _ = response.bytes().await.unwrap();
+    let records = node.records().await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["outcome"], "malformed");
+    assert!(records[0]["role"].is_null());
+}
+
+#[tokio::test]
+async fn a_response_plugin_can_replace_but_cannot_forge_a_graphql_outcome() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new()
+        .route(
+            "/keep",
+            axum::routing::post(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .route(
+            "/replace",
+            axum::routing::post(|| async {
+                axum::Json(json!({"errors":[{"message":"secret-replacement"}]}))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    for (hook, outcome) in [("keep", "success"), ("replace", "unclassified")] {
+        let mut metadata: Value =
+            serde_json::from_str(include_str!("mokeql_names/metadata.json")).unwrap();
+        metadata["subgraphs"][0]["objects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "kind": "LifecyclePluginHook", "version": "v1",
+                "definition": {
+                    "name": "postprocess", "pre": "response",
+                    "url": {"value":format!("http://{address}/{hook}")},
+                    "config": {
+                        "mode":{"type":"synchronous"},
+                        "request":{"rawRequest":{"query":{},"variables":{}},"rawResponse":{}}
+                    }
+                }
+            }));
+        let node = Node::with_args(BINARY, true, &[], Some(metadata.to_string())).await;
+        let response = node
+            .post("/graphql")
+            .json(&json!({"query":"{ __typename }"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: Value = response.json().await.unwrap();
+        if hook == "keep" {
+            assert!(body["data"]["__typename"].is_string());
+        } else {
+            assert_eq!(body["errors"][0]["message"], "secret-replacement");
+        }
+        let records = node.records().await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["role"], "user");
+        assert_eq!(records[0]["outcome"], outcome);
+    }
+}
+
+#[tokio::test]
 async fn persisted_miss_before_a_pre_parse_plugin_is_an_error() {
     let mut metadata: Value =
         serde_json::from_str(include_str!("mokeql_names/metadata.json")).unwrap();
@@ -633,35 +731,84 @@ async fn persisted_miss_before_a_pre_parse_plugin_is_an_error() {
     assert_eq!(records[0]["outcome"], "persisted_query_miss");
 }
 
-async fn fill_pipe(node: &Node) -> usize {
-    let mut sent = 0;
-    while node.metric("mokeql_audit_dropped_total").await == 0 {
-        assert!(sent < 4096);
-        for _ in 0..128 {
-            node.ping().await;
-            sent += 1;
+async fn fill_pipe(node: &mut Node) -> usize {
+    // Pipe capacity varies. A queue drop alone could mean the writer
+    // hasn't run yet. Where stdout uses poll, also wait for a timeout
+    // while the read end is still open and deliberately unread.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut sent = 0;
+        loop {
+            for _ in 0..128 {
+                node.ping().await;
+                sent += 1;
+            }
+            if node.metric("mokeql_audit_dropped_total").await > 0 {
+                if !cfg!(any(target_os = "linux", target_os = "macos"))
+                    || node.metric("mokeql_audit_write_failures_total").await > 0
+                {
+                    return sent;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
-    }
-    sent
+    })
+    .await
+    .expect("stdout did not stall and fill the audit queue")
 }
 
 #[tokio::test]
 async fn a_full_stdout_pipe_sheds_events_without_stalling_http_or_shutdown() {
-    let node = Node::start(BINARY, true).await;
-    let sent = fill_pipe(&node).await;
+    let mut node = Node::start(BINARY, true).await;
+    let sent = fill_pipe(&mut node).await;
     let dropped = node.metric("mokeql_audit_dropped_total").await;
     let written = node.metric("mokeql_audit_written_total").await;
     let failed = node.metric("mokeql_audit_write_failures_total").await;
+    assert!(dropped > 0);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(failed > 0, "no write timed out on the unread pipe");
     // The controlled sink test pins the exact count. Here the OS can
     // deschedule the writer at any point before or during a write.
     assert!(sent - (written + dropped + failed) <= 256 + 1);
     let records = node.records().await;
     assert!((written..=sent - dropped - failed).contains(&records.len()));
-    let unique: std::collections::HashSet<_> = records
-        .iter()
-        .map(|event| event["request_id"].as_u64().unwrap())
-        .collect();
-    assert_eq!(unique.len(), records.len());
+}
+
+fn audit_threads(pid: u32) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|task| {
+            std::fs::read_to_string(task.join("comm")).is_ok_and(|name| name.trim() == "audit")
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_same_audit_writer_serves_both_metadata_generations() {
+    let mut node = Node::start(BINARY, true).await;
+    node.ping().await;
+    node.expect_metric("mokeql_audit_written_total", 1, 3).await;
+    let pid = node.child.id();
+    let writers = audit_threads(pid);
+    assert_eq!(writers.len(), 1);
+    assert_eq!(node.metric("mokeql_metadata_generation").await, 1);
+    assert!(
+        Command::new("kill")
+            .args(["-HUP", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    node.expect_metric("mokeql_metadata_generation", 2, 15)
+        .await;
+    node.ping().await;
+    node.expect_metric("mokeql_audit_written_total", 2, 3).await;
+    assert_eq!(audit_threads(pid), writers);
+    let records = node.records().await;
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["request_id"], 1);
+    assert_eq!(records[1]["request_id"], 2);
 }
 
 /// The writer inherits the server's taskset. Move just that thread after
@@ -670,13 +817,7 @@ fn pin_writer(pid: u32, cpu: &str) {
     let server = std::env::var("AUDIT_SERVER_CPU").unwrap();
     let cpu = cpu.parse::<u32>().unwrap();
     assert_ne!(cpu, server.parse::<u32>().unwrap());
-    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap();
-    let writers: Vec<_> = tasks
-        .map(|entry| entry.unwrap().path())
-        .filter(|task| {
-            std::fs::read_to_string(task.join("comm")).is_ok_and(|name| name.trim() == "audit")
-        })
-        .collect();
+    let writers = audit_threads(pid);
     let [writer] = writers.as_slice() else {
         panic!("expected exactly one audit thread");
     };
@@ -700,8 +841,8 @@ fn pin_task(task: &std::path::Path, cpu: u32) {
 
 /// Supplemental on-demand probe. The latency-harness gate rejects intentional
 /// protocol errors and owns stdout, so it cannot measure these failures or a
-/// full pipe. Keep successful calls here as controls. Emit raw nanoseconds
-/// for latency_harness::stats::Summary instead of duplicating its ranking.
+/// full pipe. Keep successful calls here as controls. Use the harness's
+/// percentile calculation on Linux, where it is a test dependency.
 #[tokio::test]
 #[ignore = "paired latency measurement requires two release binaries"]
 #[allow(clippy::print_stdout)]
@@ -738,7 +879,7 @@ async fn paired_latency() {
                 pin_writer(node.child.id(), &cpu);
             }
             let reader = if *mode == "stalled" {
-                fill_pipe(&node).await;
+                fill_pipe(&mut node).await;
                 None
             } else {
                 let mut pipe = node.child.stdout.take().unwrap();
@@ -805,15 +946,28 @@ async fn paired_latency() {
                     let request = request.try_clone().unwrap();
                     let start = Instant::now();
                     let result = node.client.execute(request).await;
-                    let response = node.measured(result);
-                    assert_eq!(response.status(), status);
-                    let _ = node.measured(response.bytes().await);
-                    let elapsed = start.elapsed().as_nanos();
+                    let response = node.checked(result);
+                    let actual = response.status();
+                    let bytes = node.checked(response.bytes().await);
+                    let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap();
+                    assert_eq!(actual, status);
+                    if status == 200 {
+                        check_http_200(name, &serde_json::from_slice(&bytes).unwrap());
+                    }
                     if i >= WARMUP {
                         times.push(elapsed);
                     }
                 }
-                println!("sample {round} {mode} {name} {times:?}");
+                #[cfg(target_os = "linux")]
+                {
+                    let summary = latency_harness::stats::Summary::from_samples(times).unwrap();
+                    println!(
+                        "sample {round} {mode} {name} {} {} {} {}",
+                        summary.p50, summary.p95, summary.p99, summary.p99_9
+                    );
+                }
+                #[cfg(not(target_os = "linux"))]
+                println!("raw {round} {mode} {name} {times:?}");
             }
             if *enabled {
                 let drops = node.metric("mokeql_audit_dropped_total").await;

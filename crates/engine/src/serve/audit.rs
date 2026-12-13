@@ -89,6 +89,7 @@ impl Event {
         };
         let outcome = match (self.status, self.report.failure) {
             (None, _) | (_, Some(Failure::Disconnected)) => "cancelled",
+            (_, Some(Failure::InvalidUpgrade)) => "malformed",
             (Some(401 | 403), _) => "denied",
             (Some(400), _) if !self.report.authorized => "denied",
             (Some(503), _) if self.overloaded => "overloaded",
@@ -123,8 +124,7 @@ impl Event {
     fn unclassified_graphql(&self) -> bool {
         matches!(self.endpoint, Endpoint::Graphql)
             && self.report.authorized
-            && self.report.operation.is_none()
-            && self.report.failure.is_none()
+            && self.report.unclassified()
     }
 }
 

@@ -14,7 +14,8 @@ request has its own event even when it shares a connector flight. The event
 does not describe a connection, a WebSocket message, or a stdio exchange.
 An OPTIONS preflight returning 200 and a WebSocket upgrade returning 101
 count as successful HTTP exchanges. Neither means a query ran. GraphQL
-over WebSocket after the handshake is unaudited.
+over WebSocket after the handshake is unaudited. A missing or invalid
+upgrade on `GET /graphql` is `malformed`, even before a session exists.
 Trace sampling has no bearing on whether a request produces an event.
 
 **Identity** is the resolved role after authorization. A role requested by a
@@ -48,9 +49,12 @@ Protocol errors can have a non-200 status. A failed upload counts as
 `cancelled` even if middleware created a 500 response. For GraphQL, the
 handler reports its typed outcome. With plugins, a persisted-query miss can
 also precede the handler. Only the exact constant rejection frame is recognized
-before compression. Other authorized HTTP 200 replies that bypass the handler
-are `unclassified`. A plugin that replaces an executed result does not rewrite
-the execution outcome. The audit log neither decodes nor stores bodies.
+before compression. When a synchronous pre-response plugin can replace
+the result, the typed outcome travels with the original response. If the
+plugin continues, the response keeps its outcome. If the plugin replaces
+the response, the original outcome is discarded. Opaque HTTP 200
+replacements and other unrecognized replies that bypass the handler are
+`unclassified`. The audit log neither decodes nor stores bodies.
 
 ## Capacity and failure behavior
 
@@ -226,15 +230,15 @@ absolute departure from 100% was 2.07 percentage points. Individual rounds
 were noisy. For example, only 51 of 240 control p99s at concurrency eight
 were within ±5% of main. The comparison depends on repeated pairs.
 
-As a sensitivity check, the table shows the 106th through 135th ordered
+As a sensitivity check, the table shows the 105th through 136th ordered
 paired percentages. These bound a 95.48% two-sided sign interval for
 the median if rounds are independent. Scheduling may correlate rounds.
 These intervals do not replace the harness verdict.
 
 | Profile | Control p50 | Control p99 | Off p50 | Off p99 |
 | --- | ---: | ---: | ---: | ---: |
-| C1 | 98.83–100.57 | 95.44–100.66 | 98.87–101.36 | 95.60–100.42 |
-| C8 | 98.88–100.33 | 97.36–103.42 | 100.78–101.79 | 97.99–104.61 |
+| C1 | 98.65–100.58 | 95.43–100.73 | 98.85–101.40 | 95.56–100.65 |
+| C8 | 98.79–100.34 | 97.20–103.46 | 100.53–101.93 | 97.92–104.95 |
 
 **On** exceeded the threshold at C1 p99 and both C8 percentiles. C8
 median round p99 rose from 284.9 to 387.0 µs (+102.1 µs). The median
@@ -264,8 +268,8 @@ The two mixed profiles passed with auditing off. With auditing on, C1 p99
 and both C8 percentiles exceeded 105%. The main-vs-main C1 p99 control
 was 93.82%, and only three of its 72 rounds were within ±5%. This is
 insufficient to distinguish a 5% change on that profile. The lower off
-ratios do not establish a speedup. The 29th–44th ordered off p99 ratios
-were 87.29–102.35% at C1 and 93.26–104.41% at C8.
+ratios do not establish a speedup. The 28th–45th ordered off p99 ratios
+were 85.45–103.05% at C1 and 93.04–104.52% at C8.
 
 Both the loopback and Postgres runs had zero HTTP or protocol errors.
 All 738,432 expected Postgres IDs were present once, including warm-ups

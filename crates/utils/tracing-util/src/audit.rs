@@ -12,6 +12,7 @@ pub enum Operation {
 #[derive(Clone, Copy)]
 pub enum Failure {
     Disconnected,
+    InvalidUpgrade,
     Graphql,
     PersistedQueryMiss,
     JsonRpc,
@@ -24,11 +25,7 @@ pub enum Failure {
 pub struct BeforeCompression<F>(pub F);
 
 pub fn unclassified() -> bool {
-    CURRENT.with_borrow(|current| {
-        current
-            .as_ref()
-            .is_some_and(|report| report.operation.is_none() && report.failure.is_none())
-    })
+    CURRENT.with_borrow(|current| current.as_ref().is_some_and(Report::unclassified))
 }
 
 #[derive(Default)]
@@ -49,6 +46,10 @@ thread_local! {
 }
 
 impl Report {
+    pub fn unclassified(&self) -> bool {
+        self.operation.is_none() && self.failure.is_none()
+    }
+
     /// Restore both reports on return, suspension or unwind. Never hold a
     /// thread-local borrow while the route is running.
     pub fn scope<T>(&mut self, poll: impl FnOnce() -> T) -> T {
@@ -74,6 +75,35 @@ impl Report {
     pub fn role(&self) -> Option<&str> {
         let role = self.role.as_ref()?;
         std::str::from_utf8(&role.bytes[..usize::from(role.len)]).ok()
+    }
+}
+
+/// A synchronous plugin may replace the executed response. Keep its typed
+/// outcome on the original response until the session layer sees it again.
+#[derive(Clone)]
+pub struct GraphqlOutcome {
+    operation: Option<Operation>,
+    failure: Option<Failure>,
+}
+
+impl GraphqlOutcome {
+    pub fn defer() -> Option<Self> {
+        CURRENT.with_borrow_mut(|current| {
+            let report = current.as_mut()?;
+            Some(Self {
+                operation: report.operation.take(),
+                failure: report.failure.take(),
+            })
+        })
+    }
+
+    pub fn restore(self) {
+        if let Some(kind) = self.operation {
+            operation(kind);
+        }
+        if let Some(kind) = self.failure {
+            failure(kind);
+        }
     }
 }
 
