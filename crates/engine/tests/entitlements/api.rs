@@ -137,6 +137,56 @@ fn api_credentials_are_required_and_the_endpoint_is_fixed_https() {
 }
 
 #[tokio::test]
+async fn api_denied_dns_lookup_redacts_the_destination_even_with_debug_logging() {
+    const NAME: &str = "MOKEQL_TEST_283_BEARER";
+    if std::env::var_os(NAME).is_some() {
+        tracing_util::initialize_tracing(
+            None,
+            "test".into(),
+            None,
+            tracing_util::PropagateBaggage::Disable,
+            tracing_util::ExportTracesStdout::Disable,
+        )
+        .unwrap();
+        let mut source = sources::api_source();
+        source["api"]["url"] = json!("https://localhost/memberships");
+        source["api"]["bearerToken"]["valueFromEnv"] = json!(NAME);
+        let (status, body) = response(state(&graph(&source)).unwrap()).await;
+        assert_eq!(status, 403);
+        assert_eq!(
+            body["errors"][0]["message"],
+            "Entitlement resolution denied"
+        );
+        tracing::debug!(target: "reqwest", "denied response {body}");
+        return;
+    }
+    // Exercise the engine's log bridge in isolation from other tests.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "api::api_denied_dns_lookup_redacts_the_destination_even_with_debug_logging",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(NAME, "synthetic-service")
+        .env("RUST_LOG", "reqwest=debug,hyper_util=debug")
+        .output()
+        .expect("infrastructure failure launching the DNS test");
+    assert_eq!(
+        output
+            .status
+            .code()
+            .expect("infrastructure failure: signal"),
+        0
+    );
+    let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert!(text.contains("denied response"), "{text}");
+    for private in ["localhost", "127.0.0.1", "::1", NAME, "synthetic-service"] {
+        assert!(!text.contains(private), "{text}");
+    }
+}
+
+#[tokio::test]
 async fn api_sends_only_its_credential_and_the_verified_principal() {
     use axum::{Json, Router, routing::post};
     let address = in_process::serve(Router::new().route(

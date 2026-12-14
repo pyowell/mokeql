@@ -13,6 +13,7 @@ use reqwest::{
 };
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
+use tracing::{Dispatch, instrument::WithSubscriber as _};
 
 struct ApiResolver<F> {
     policy: DestinationPolicy,
@@ -156,7 +157,12 @@ impl EntitlementResolver for Endpoint {
                 return Err(Denied::Invalid);
             }
             let deadline = Instant::now() + self.timeout;
-            let answer = timeout_at(deadline, self.read(lookup.principal.subject()))
+            // reqwest logs the URI before DNS even for a blocked answer.
+            // Suppress transport events only while polling this lookup.
+            let read = self
+                .read(lookup.principal.subject())
+                .with_subscriber(Dispatch::none());
+            let answer = timeout_at(deadline, read)
                 .await
                 .map_err(|_| Denied::Timeout)?;
             // A synchronous parse and mapping can finish in the final poll
@@ -174,34 +180,35 @@ mod tests {
     use super::*;
     use std::net::SocketAddr;
 
+    fn answer(addresses: &'static [&'static str]) -> Resolving {
+        Box::pin(async move { Ok(Box::new(addresses.iter().map(|s| s.parse().unwrap())) as Addrs) })
+    }
+
     #[tokio::test]
     async fn api_dns_filters_every_answer_on_each_connection() {
         // One name changes from mixed A/AAAA records to blocked records only.
         let answers = std::sync::Mutex::new(
             [
-                vec![
+                answer(&[
                     "10.0.0.1:0",
                     "[2001:db8::1]:0",
                     "[::192.168.0.1]:0",
                     "192.0.2.1:0",
                     "127.0.0.1:0",
-                ],
-                vec![
+                ]),
+                answer(&[
                     "[::ffff:127.0.0.1]:0",
                     "[fd00:ec2::254]:0",
                     "169.254.169.254:0",
-                ],
+                ]),
             ]
             .into_iter(),
         );
         let resolver = ApiResolver {
-            policy: Default::default(),
+            policy: DestinationPolicy::default(),
             lookup: |name: Name| -> Resolving {
                 assert_eq!(name.as_str(), "provider.invalid");
-                let answer = answers.lock().unwrap().next().unwrap();
-                Box::pin(async move {
-                    Ok(Box::new(answer.into_iter().map(|s| s.parse().unwrap())) as Addrs)
-                })
+                answers.lock().unwrap().next().unwrap()
             },
         };
         let connect = || resolver.resolve("provider.invalid".parse().unwrap());
@@ -223,18 +230,15 @@ mod tests {
         .unwrap();
         let resolver = ApiResolver {
             policy: api.destinations,
-            lookup: |_: Name| -> Resolving {
-                let answer = [
+            lookup: |_: Name| {
+                answer(&[
                     "[::ffff:10.0.0.1]:0",
                     "127.0.0.1:0",
                     "[fd00:ec2::254]:0",
                     "[fc00::1]:0",
                     "[::169.254.169.254]:0",
                     "100.100.100.200:0",
-                ];
-                Box::pin(async move {
-                    Ok(Box::new(answer.into_iter().map(|s| s.parse().unwrap())) as Addrs)
-                })
+                ])
             },
         };
         let allowed = resolver

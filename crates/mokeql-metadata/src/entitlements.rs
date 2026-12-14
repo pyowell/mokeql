@@ -75,7 +75,7 @@ impl DestinationPolicy {
                     return self.allows_v4(v4);
                 }
                 // AWS reserves fd00:ec2::/32. Google Cloud metadata also
-                // lives in ULA space (see ADR 0031, #283).
+                // lives in ULA space. See docs/adr/0031/as-built/283-api-source-hardening.md.
                 !ip.is_unicast_link_local()
                     && !ip.is_multicast()
                     && !matches!(
@@ -136,7 +136,7 @@ impl Api {
             BearerToken::ValueFromEnv(name) => ensure!(
                 name.starts_with("MOKEQL_")
                     && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-                super::write_grants::invalid(
+                super::validation_error(
                     "entitlement API credential validation (valueFromEnv must start with MOKEQL_)",
                     "use only ASCII letters, digits and underscores".into()
                 )
@@ -154,7 +154,7 @@ impl Api {
                 .and_then(|host| host.trim_matches(['[', ']']).parse().ok());
             ensure!(
                 ip.is_some_and(|ip| self.destinations.allows(ip)),
-                super::write_grants::invalid(
+                super::validation_error(
                     "entitlement API destination validation",
                     "address blocked by policy".into()
                 )

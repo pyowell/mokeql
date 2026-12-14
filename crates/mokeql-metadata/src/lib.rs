@@ -10,6 +10,7 @@ mod write_grants;
 
 pub use cache_policy::{CacheKeySpec, CachePolicy};
 pub use write_grants::validation_stage;
+use write_grants::{InvalidGrant as ValidationError, invalid as validation_error};
 
 use anyhow::{Result, ensure};
 use mcp::McpSettings;
@@ -385,12 +386,12 @@ fn split(
         );
         (kind.register)(extensions, &at, graph, definition).map_err(|err| {
             // Preserve the static diagnostic used by reload.
-            if err.is::<write_grants::InvalidGrant>() {
+            if err.is::<ValidationError>() {
                 return err;
             }
             let detail = format!("{at}.definition: {err}");
             if kind.name == "McpConfig" {
-                anyhow::Error::new(write_grants::invalid("McpConfig syntax", detail))
+                anyhow::Error::new(validation_error("McpConfig syntax", detail))
             } else {
                 anyhow::Error::msg(detail)
             }

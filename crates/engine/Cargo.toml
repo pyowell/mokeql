@@ -97,6 +97,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true }
+tracing = { workspace = true }
 uuid = { workspace = true }
 
 [build-dependencies]

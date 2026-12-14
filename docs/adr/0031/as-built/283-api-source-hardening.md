@@ -23,6 +23,11 @@ addresses from that lookup. A second lookup could return different
 addresses. Empty and failed lookups yield the same bounded denial.
 Connection reuse, the entitlement stage and the cache are unchanged.
 
+The [transport logs the destination before resolution](https://docs.rs/reqwest/0.12.28/src/reqwest/connect.rs.html#929).
+The adapter suppresses tracing events while polling its HTTP lookup. A
+subprocess test enables transport debug logging, checks a denied response
+for disclosure and verifies that logging resumes outside the lookup.
+
 The [resolver](https://docs.rs/reqwest/0.12.28/src/reqwest/dns/resolve.rs.html#20-34)
 receives a name and returns socket addresses. An explicit URI port
 [takes precedence](https://docs.rs/hyper-util/0.1.20/src/hyper_util/client/legacy/connect/http.rs.html#990-997).
