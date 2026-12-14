@@ -346,7 +346,7 @@ impl Coverage<'_> {
                     &operation,
                     &args,
                     &session.role.0,
-                    &session.variables,
+                    &session.variables.result_key(),
                     policy.headers.iter().map(String::as_str),
                     &forwarded,
                 )

@@ -256,15 +256,6 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
     )
     .map_err(StartupError::ReadSchema)?;
 
-    if state.auth_config.has_entitlements()
-        && !server
-            .unstable_features
-            .contains(&UnstableFeature::EntitlementSources)
-    {
-        return Err(StartupError::ReadSchema(anyhow::anyhow!(
-            "EntitlementProvider is experimental pending the per-user cache"
-        )));
-    }
     if !server.coalesce {
         state.http_context.ndc_flights = None;
     }

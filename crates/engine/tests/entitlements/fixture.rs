@@ -57,10 +57,14 @@ pub fn jwt_config(cache: bool) -> Value {
 }
 
 pub fn token(nonce: u8) -> String {
+    token_for("user-7", nonce)
+}
+
+pub fn token_for(subject: &str, nonce: u8) -> String {
     jsonwebtoken::encode(
         &jsonwebtoken::Header::default(),
         &json!({
-            "sub":"user-7", "iss":"directory", "exp":4_102_444_800_u64, "nonce":nonce,
+            "sub":subject, "iss":"directory", "exp":4_102_444_800_u64, "nonce":nonce,
             "claims":{"x-mokeql-allowed-roles":["user","editor"], "x-mokeql-default-role":"user",
             "x-mokeql-projects":[7,9], "x-mokeql-extra":true, "x-mokeql-user-id":"user-7"}
         }),

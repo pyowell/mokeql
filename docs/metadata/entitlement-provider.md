@@ -1,11 +1,10 @@
 # EntitlementProvider v1
 
 One optional object in `supergraph.objects` supplies trusted permission
-variables on every authenticated request. The binary rejects this kind
-unless started with the internal `--unstable-feature entitlement-sources`
-flag. Configured providers ship with [#261](https://github.com/pyowell/mokeql/issues/261).
-This experimental path has no per-user cache or TTL setting. Without the
-object, the flag has no effect.
+variables on every authenticated request. Declaring the provider opts in
+to the mandatory stage and its bounded cache. The former internal
+`--unstable-feature entitlement-sources` flag is accepted for existing
+deployments and has no effect. Omit the object to keep ordinary authentication.
 
 ## File example
 
@@ -26,7 +25,9 @@ scalars. Add this object to the supergraph alongside any other [MokeQL kinds](mo
     ],
     "maxBytesPerUser": 65536,
     "maxEntriesPerUser": 1000,
-    "timeoutMs": 500
+    "timeoutMs": 500,
+    "ttlSeconds": 30,
+    "cacheBytes": 33554432
   }
 }
 ```
@@ -99,7 +100,7 @@ access if it is the only row filter. Scalar mappings require exactly one row.
   Role, default role, allowed roles, user ID, principal, token marker and
   trace-mapped names are reserved. Stage values replace conflicting inputs.
   Existing role and model permissions still apply.
-- The three numeric settings are optional positive integers. Defaults
+- The numeric settings are optional integers. Only `cacheBytes` accepts zero. Defaults
   are shown above. The size limits count the whole compact UTF-8 JSON
   variable map including keys, and scalar entries across all variables.
   Exceeding either denies the user with `ENTITLEMENTS_TOO_LARGE`. The
@@ -109,6 +110,42 @@ access if it is the only row filter. Scalar mappings require exactly one row.
   The model deadline includes receiving the body. Invalid data, missing
   results, source errors and timeouts deny access. A malformed file prevents
   publication. Only complete results can reach permission filters.
+
+## Freshness and revocation
+
+Each node caches grants independently. The default `ttlSeconds` is 30
+(range 30–60), measured from the start of the read. Hits never extend it.
+A change to one subject in the model takes effect on the next refresh,
+at most one TTL after the source reflects the change for new requests.
+There is no per-user purge endpoint. File edits require a successful
+reload or restart. For immediate changes, publish on every node.
+Existing reads can finish. A failed reload preserves the active grants.
+
+Set `cacheBytes` to a smaller budget or to zero to force fresh reads.
+The maximum and default are 32 MiB per node. This budget charges keys,
+markers, typed values and bookkeeping. Entries that do not fit are served
+only for the current fill. Eviction forces a miss. Neither this setting nor
+the result-cache switch can disable permission checks. If a lookup fails,
+all requests sharing that fill are denied. No failure or stale value is reused.
+
+Each verified principal has one current set of grants in this provider
+and metadata generation. The first use of a new token refreshes it.
+Two live tokens can alternate and see the same latest grants. The engine
+uses the full verified JWT digest or the trusted webhook marker. A hook
+that omits its marker relies on TTL and reload for changes. A third
+distinct marker displaces the older one. The provider must return grants
+for the principal independently of the token or selected role.
+
+On protected MCP, requests lacking read or role scope receive
+`insufficient_scope` before a source read. WebSocket operations and
+subscription polls repeat authentication, including any webhook call,
+and reuse fresh grants. Changed authorization closes the socket.
+Reloads adding, replacing or removing a provider require reconnecting.
+
+The `mokeql_entitlement_*` series on `/metrics` cover entries, charged
+bytes, in-flight fills, hits, misses, joins, evictions, fills, failures
+and cumulative fill seconds by source type. Counters reset on publication.
+No subject, marker, grant, provider name or role is a label.
 
 See [ADR 0031](../adr/0031-mandatory-entitlement-stage.md) for the proposed
 defaults and rollout.

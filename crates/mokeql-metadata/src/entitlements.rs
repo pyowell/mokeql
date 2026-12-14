@@ -18,6 +18,10 @@ pub struct Provider {
     pub max_entries_per_user: usize,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u32,
+    #[serde(default = "default_ttl")]
+    pub ttl_seconds: u64,
+    #[serde(default = "max_cache_bytes")]
+    pub cache_bytes: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +60,13 @@ fn target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SessionVariableName,
         return Err(serde::de::Error::custom("invalid entitlement target"));
     }
     Ok(name.parse().unwrap())
+}
+
+fn default_ttl() -> u64 {
+    30
+}
+fn max_cache_bytes() -> usize {
+    32 * 1024 * 1024
 }
 
 fn default_bytes() -> usize {
@@ -104,6 +115,14 @@ pub(super) fn parse(value: Value) -> Result<Provider> {
     ensure!(
         (1..=10_000).contains(&provider.timeout_ms),
         "entitlement timeoutMs must be between 1 and 10000"
+    );
+    ensure!(
+        (30..=60).contains(&provider.ttl_seconds),
+        "entitlement ttlSeconds must be between 30 and 60"
+    );
+    ensure!(
+        provider.cache_bytes <= max_cache_bytes(),
+        "entitlement cacheBytes exceeds 32 MiB"
     );
     Ok(provider)
 }

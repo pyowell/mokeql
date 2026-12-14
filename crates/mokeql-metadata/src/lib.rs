@@ -42,6 +42,10 @@ pub struct Resolved {
 
 impl Extensions {
     pub fn resolve(self, metadata: &metadata_resolve::Metadata) -> Result<Resolved> {
+        ensure!(
+            self.provider.is_none(),
+            "EntitlementProvider must be bound before publication"
+        );
         let mut resolved = Resolved::default();
         cache_policy::resolve(self.policies, metadata, &mut resolved)?;
         agent_prompt::resolve(self.prompts, metadata, &mut resolved.defaults)?;

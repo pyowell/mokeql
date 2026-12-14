@@ -1446,13 +1446,36 @@ async fn entitlement_reload_rebuilds_the_file_with_equal_flags_and_keeps_the_las
     fs::write(&file, r#"{"user-7":[{"region":"east"}]}"#).unwrap();
     engine.publish(3).await;
     assert_eq!(socket.request(request()).await.status(), 200);
-    fs::write(&file, "{}").unwrap();
-    assert_eq!(socket.request(request()).await.status(), 200);
-    engine.publish(4).await;
-    assert_eq!(socket.request(request()).await.status(), 403);
+    assert_eq!(socket.request(list()).await.body(), before.body());
+    let mut ws = upgrade(&engine).await;
+    let ack = exchange(
+        &mut ws,
+        json!({"type":"connection_init","payload":{
+            "headers":{"authorization":format!("Bearer {}",entitlement_fixture::token(1))}
+        }}),
+    )
+    .await;
+    assert_eq!(ack["type"], "connection_ack");
     fs::write(&file, r#"{"private-subject":[{"region":null}]}"#).unwrap();
     engine.signal(Signal::HUP);
     engine.wait_for("metadata reload failed", 1).await;
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 3);
+    assert_eq!(socket.request(request()).await.status(), 200);
+    assert_eq!(socket.request(list()).await.body(), before.body());
+    let query = json!({"type":"subscribe","id":"keep","payload":{"query":"{ __typename }"}});
+    assert_eq!(exchange(&mut ws, query).await["type"], "next");
+    fs::write(&file, "{}").unwrap();
+    assert_eq!(socket.request(request()).await.status(), 200);
+    engine.publish(4).await;
+    assert_eq!(
+        timeout(WAIT, close_code(&mut ws)).await.unwrap(),
+        CloseCode::Normal
+    );
+    assert_eq!(socket.request(request()).await.status(), 403);
+    assert_eq!(socket.request(list()).await.status(), 403);
+    fs::write(&file, r#"{"private-subject":[{"region":null}]}"#).unwrap();
+    engine.signal(Signal::HUP);
+    engine.wait_for("metadata reload failed", 2).await;
     assert_eq!(engine.metric("mokeql_metadata_generation").await, 4);
     assert_eq!(socket.request(request()).await.status(), 403);
     assert!(!engine.log().contains("private-subject"));
@@ -1462,7 +1485,7 @@ async fn entitlement_reload_rebuilds_the_file_with_equal_flags_and_keeps_the_las
 }
 
 #[tokio::test]
-async fn entitlement_metadata_cannot_silently_enable_an_uncached_production_source() {
+async fn entitlement_metadata_enables_the_cache_without_a_flag() {
     let mut input = graph();
     let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
     fs::write(engine.files.path().join("access.json"), "{}").unwrap();
@@ -1470,20 +1493,76 @@ async fn entitlement_metadata_cannot_silently_enable_an_uncached_production_sour
         "name":"regions","key":"principal.userId","source":{"file":{"path":"access.json"}},
         "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
     }}]});
-    engine.replace(input.to_string());
-    engine.signal(Signal::HUP);
+    engine.reload(&input, 2).await;
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 2);
+    assert_eq!(
+        engine.metric("mokeql_metadata_reload_failures_total").await,
+        0
+    );
+    assert_eq!(engine.metric("mokeql_entitlement_entries").await, 0);
+}
+
+#[tokio::test]
+async fn subscription_polls_reuse_the_grants_until_the_generation_retires() {
     timeout(WAIT, async {
-        while engine.metric("mokeql_metadata_generation").await == 1
-            && engine.metric("mokeql_metadata_reload_failures_total").await == 0
-        {
+        let mut input = graph();
+        let _connector = connector(&mut input).await;
+        let config: Value = serde_json::from_str(include_str!(
+            "execute/subscriptions/introspection/metadata.json"
+        ))
+        .unwrap();
+        input["supergraph"] = config["supergraph"].clone();
+        for object in input["subgraphs"][0]["objects"].as_array_mut().unwrap() {
+            if object["kind"] == "Model" && object["definition"]["name"] == "Notes" {
+                object["definition"]["graphql"]["selectMany"]["subscription"] =
+                    json!({"rootField":"watchNotes","pollingIntervalMs":20});
+            } else if object["kind"] == "ModelPermissions"
+                && object["definition"]["modelName"] == "Notes"
+            {
+                object["definition"]["permissions"][0]["select"]["allowSubscriptions"] =
+                    json!(true);
+            }
+        }
+        let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
+        fs::write(
+            engine.files.path().join("access.json"),
+            r#"{"user-7":[{"region":"east"}]}"#,
+        )
+        .unwrap();
+        input["supergraph"]["objects"].as_array_mut().unwrap().push(json!({
+            "kind":"EntitlementProvider","version":"v1","definition":{
+                "name":"regions","key":"principal.userId","source":{"file":{"path":"access.json"}},
+                "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
+            }
+        }));
+        engine.reload(&input, 2).await;
+        let mut ws = upgrade(&engine).await;
+        let ack = exchange(
+            &mut ws,
+            json!({"type":"connection_init","payload":{
+                "headers":{"authorization":format!("Bearer {}",entitlement_fixture::token(1))}
+            }}),
+        )
+        .await;
+        assert_eq!(ack["type"], "connection_ack");
+        let first = exchange(
+            &mut ws,
+            json!({"type":"subscribe","id":"one","payload":{
+                "query":"subscription { watchNotes { id } }"
+            }}),
+        )
+        .await;
+        assert_eq!(first["type"], "next", "{first}");
+        while engine.metric("mokeql_entitlement_hits_total").await < 4 {
             sleep(Duration::from_millis(5)).await;
         }
+        assert_eq!(engine.metric("mokeql_entitlement_fills_total").await, 1);
+        engine.publish(3).await;
+        let code = close_code(&mut ws).await;
+        // A poll observing retirement may send Forbidden before the drain.
+        assert!(code == CloseCode::Normal || code == CloseCode::from(4403));
+        assert_eq!(engine.metric("mokeql_entitlement_entries").await, 0);
     })
     .await
     .unwrap();
-    assert_eq!(engine.metric("mokeql_metadata_generation").await, 1);
-    assert_eq!(
-        engine.metric("mokeql_metadata_reload_failures_total").await,
-        1
-    );
 }

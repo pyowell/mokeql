@@ -45,7 +45,7 @@ pub fn get_mcp_route(
     let (router, post_mcp) = oauth::routes(&state).unwrap_or_else(|| {
         (
             Router::new(),
-            post(handle_mcp)
+            crate::routes::scope_results(&state, post(handle_mcp))
                 .route_layer(from_fn_with_state(with_mcp_errors(()), resolve_session))
                 .route_layer(from_fn_with_state(
                     with_mcp_errors(state.clone()),

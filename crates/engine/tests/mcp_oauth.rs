@@ -736,7 +736,15 @@ async fn protected_discovery_keeps_the_principal_private_on_hits_and_misses() {
         }
         let token = sign(&payload, FIRST, "first");
         for _ in 0..2 {
-            let (auth, _) = resolved.authenticate_mcp(&client, &token).await.unwrap();
+            let (auth, _) = resolved
+                .authenticate_mcp(
+                    &client,
+                    &token,
+                    &axum::http::HeaderMap::new(),
+                    |_, _| Ok(()),
+                )
+                .await
+                .unwrap();
             assert_eq!(
                 auth.identity.principal().map(|p| (p.issuer(), p.subject())),
                 subject.map(|s| (ISSUER, s))
@@ -804,6 +812,14 @@ async fn protected_discovery_and_calls_require_entitlements_even_on_verification
             assert!(!body.contains("member") && !body.contains(token));
         }
     }
+    payload["scope"] = json!("other:read");
+    let under_scoped = sign(&payload, FIRST, "first");
+    let response = post(&client, &base, "tools/list", true)
+        .bearer_auth(under_scoped)
+        .send()
+        .await
+        .unwrap();
+    insufficient(response, "mokeql:read").await;
     let list = |base: &str| post(&client, base, "tools/list", true).bearer_auth(&allowed);
     let before = list(&protected(&auth).await)
         .send()

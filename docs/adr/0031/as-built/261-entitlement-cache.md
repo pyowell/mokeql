@@ -1,0 +1,98 @@
+# As built: bounded entitlement cache and rollout
+
+[ADR 0031](../../0031-mandatory-entitlement-stage.md) · [#261](https://github.com/pyowell/mokeql/issues/261)
+
+## Authorization and invalidation
+
+Declaring a [provider](../../../metadata/entitlement-provider.md) opts in
+to the stage and its cache. The internal preview flag remains accepted
+for existing deployments. Without a provider there is no entitlement
+cache, marker computation or extra middleware. Fail closed is the only
+policy. noAuth and stdio still lack a verified principal.
+
+The [cache](../../../../crates/engine/src/state/entitlements/cache.rs)
+belongs to one bound provider and metadata generation. The key within
+that namespace is the exact [verified issuer and subject](../../0030/as-built/258-principal-and-journal.md)
+plus the marker, including explicit absence. The model and file read
+only the subject within the single issuer. This permits two live markers
+to use **one** current list. A new marker removes the old grants before
+the source read. Successful refresh remembers the new and last filling
+markers. A third marker displaces the oldest. Returning to a prior token
+can never select an older list. A missing webhook marker relies on TTL.
+
+Concurrent requests for the same key share the complete result or denial.
+A different marker waits and rechecks the slot. This serializes reads for
+one principal so a slow reply cannot overwrite a newer one. Leader
+cancellation frees the slot and denies waiters. Flights are request state,
+bounded separately at 256 leaders and 256 waiters per principal's flight.
+Excess demand denies. No lock is held over source I/O.
+
+- TTL starts at the source read, uses monotonic time and never slides.
+  Database revocation for one user can lag by one TTL after the source
+  reflects it. There is no purge endpoint. A file edit requires reload.
+  Do not rely on TTL for working sets or write dispatch.
+- Before publishing a valid candidate, reload retires the previous cache
+  and releases its entries. An old HTTP read can finish but cannot insert.
+  The new cache starts empty. Failed reloads leave the prior generation
+  intact, including grants that allowed access.
+- WebSocket connections drain immediately on a provider transition.
+  Operations and polls reauthenticate without holding the init-state
+  read lock over I/O. The cost of each poll includes a JWT verification,
+  roughly 38k extra instructions for the [marker](259-entitlement-stage.md),
+  or a webhook round trip, plus the entitlement lookup and Session merge.
+  The subscription test observes one fill across initialization and polls.
+- OAuth checks read and selected-role scopes before the stage, then checks
+  the final Session. An under-scoped token gets the OAuth challenge.
+- [ADR 0008](../../0008-caching-is-opt-in-and-guarded.md) still controls
+  result caching. On configured HTTP routes with a result policy, the
+  result key includes the verified issuer and subject in addition to
+  all typed variables. The principal is excluded from ordinary Session
+  serialization. The two-route test holds role, user-ID claim and grants
+  identical across subjects, then changes the same subject's grants.
+- The aggregate metrics reset with the generation. The only label on
+  fill duration is the fixed source type. Cache and result-cache
+  switches leave authorization mandatory.
+
+## Sizing and source load
+
+[Spec 02](../../../spec/02-north-star-and-latency-budget.md#high-concurrency)
+models 500,000 distinct subjects. Under per-request round robin each node
+can see all of them, despite holding only 50,000 connections at the ten-node
+floor. The proposed [ADR 0020 exception](../../0020-session-and-cache-model-for-high-concurrency.md)
+gives each node 32 MiB, or 67.1 bytes per subject. That holds 32,768
+entries at 1 KiB all-in or at most 512 maximum-size 64 KiB JSON payloads
+before overhead. The weighed bound includes principal, two markers, indexes,
+typed arrays, strings and map overhead. It is not an RSS limit. The immutable
+file index is separate metadata.
+
+The [Rust simulation](../../../../crates/engine/tests/entitlement_sources.rs)
+uses a seeded aggregate Poisson stream of 50,000 requests/s, uniform subject
+selection and global round robin. This models independent exponential gaps
+averaging 10 s per session. Start empty, warm for 60 s and measure for 300 s
+(15,002,843 requests). Instant fills, one marker, no failures or invalidations.
+Compare unlimited space with FIFO at 1 KiB per entry. Calls/s equal
+50,000 × miss share, before coalescing. No fleet run.
+
+| Nodes | TTL | TTL alone | Source calls/s | 32 MiB hits | Source calls/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 30 s | 75.06% | 12,469 | 6.56% | 46,721 |
+| 1 | 60 s | 84.84% | 7,581 | 6.56% | 46,721 |
+| 10 | 30 s | 23.08% | 38,459 | 6.55% | 46,725 |
+| 10 | 60 s | 37.71% | 31,144 | 6.55% | 46,725 |
+
+The [23% estimate](https://github.com/pyowell/mokeql/issues/261)
+holds before eviction. With uniform demand, eviction dominates at this
+size. Longer TTL increases revocation lag and helps only if entries survive.
+Sticky routing could improve locality at the cost of load balancing.
+A shared tier adds coordination and another round trip. These remain options
+for Paul. The simulation is reproducible on boat with
+`cargo test --release -p engine --test entitlement_sources entitlement_hit_ratio -- --ignored --nocapture`.
+
+## Defaults for Paul to confirm
+
+- Node-local cache, 32 MiB weighed cap, FIFO and 30 s TTL (30–60 s).
+  Setting `cacheBytes` to zero disables reuse independently.
+- Two remembered markers, TTL-bounded single-user staleness, no admin hook.
+- Scope checks before provider I/O, immediate WebSocket drain, fail closed.
+- [Source limits](260-db-and-file-sources.md) include the fixed 32 MiB file
+  cap and wire limit of 16 times the per-user byte cap, minimum 64 KiB.

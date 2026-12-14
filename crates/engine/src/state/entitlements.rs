@@ -1,4 +1,5 @@
 //! Per-generation source binding. Only the authenticated principal selects rows.
+mod cache;
 mod model;
 use super::{EngineState, Path, ResolvedAuthConfig, authn};
 use anyhow::{Result, ensure};
@@ -30,14 +31,29 @@ impl EngineState {
         let targets = || names.iter().map(String::as_str);
         EntitlementStage::validate_targets(targets()).map_err(anyhow::Error::msg)?;
         let issuer = auth.entitlement_issuer().map_err(anyhow::Error::msg)?;
+        let bind = |source, kind| {
+            EntitlementStage::new(
+                generation,
+                targets(),
+                cache::Cache::new(source, kind, provider.cache_bytes, provider.ttl_seconds),
+            )
+        };
         let stage = match provider.source {
             Source::File { path } => {
                 let file = FileSource::load(directory, &path, issuer, &provider.mapping, limits)?;
-                EntitlementStage::new(generation, targets(), file)
+                if provider.cache_bytes == 0 {
+                    EntitlementStage::new(generation, targets(), file)
+                } else {
+                    bind(Box::new(file), "file")
+                }
             }
             Source::Model(ref model) => {
                 let db = model::Database::new(metadata, model, issuer, &provider, limits)?;
-                EntitlementStage::new(generation, targets(), db)
+                if provider.cache_bytes == 0 {
+                    EntitlementStage::new(generation, targets(), db)
+                } else {
+                    bind(Box::new(db), "model")
+                }
             }
         }
         .map_err(anyhow::Error::msg)?;

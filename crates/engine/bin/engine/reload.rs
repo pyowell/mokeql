@@ -110,9 +110,10 @@ mod unix {
         drains: &mut JoinSet<()>,
         connections: &graphql_ws::Connections<graphql_ws::NoOpWebSocketMetrics>,
         mut shutdown: watch::Receiver<()>,
+        delay: Duration,
     ) -> tokio::task::AbortHandle {
         let sockets = Arc::downgrade(&connections.0);
-        let deadline = tokio::time::Instant::now() + WEBSOCKET_DRAIN;
+        let deadline = tokio::time::Instant::now() + delay;
         drains.spawn(async move {
             let mut stopping = tokio::select! {
                 _ = shutdown.changed() => true,
@@ -389,7 +390,7 @@ mod unix {
         })?;
         let graphql_state = Arc::new(schema);
         let tier1 = tier1_cache::Tier1Caches::for_schema(&graphql_state).map(Arc::new);
-        let policy = old.auth_config.auth_config_flags;
+        let policy = old.auth_config.auth_config_flags();
         let changed = allow_switch != policy.allow_switching_role
             || check_aud
                 != (policy.require_audience_validation == AudienceValidationMode::Required);
@@ -470,9 +471,6 @@ mod unix {
         let log = diagnostics().map_err(|e| StartupError::ReadSchema(e.into()))?;
         let warnings = log.clone();
         let cache_enabled = server.cache;
-        let allow_provider = server
-            .unstable_features
-            .contains(&engine::internal_flags::UnstableFeature::EntitlementSources);
         let build = Arc::new(move |old: Arc<Generation>| -> Result<_, &'static str> {
             let number = old.number.checked_add(1).ok_or("generation overflow")?;
             let (mut state, provider) = candidate(
@@ -491,7 +489,7 @@ mod unix {
                 if let Some(existing) = live.iter().find_map(|policy| {
                     policy
                         .upgrade()
-                        .filter(|p| p.auth_config_flags == state.auth_config.auth_config_flags)
+                        .filter(|p| p.auth_config_flags() == state.auth_config.auth_config_flags())
                 }) {
                     state.auth_config = Arc::new(existing);
                 } else {
@@ -501,9 +499,6 @@ mod unix {
             // Reuse only verification. Bind the candidate's stage *after*
             // choosing the policy, including when its flags are unchanged.
             if let Some(provider) = provider {
-                if !allow_provider {
-                    return Err("experimental entitlement provider");
-                }
                 let (auth, notices) = EngineState::bind_entitlements(
                     state.auth_config.verification_policy(),
                     provider,
@@ -547,13 +542,26 @@ mod unix {
                     {
                         Ok(next) => {
                             let number = next.number;
+                            // Fence admission before publication. No candidate can
+                            // receive requests yet, and existing reads may finish.
+                            let previous = current.load_full().expect("single publisher");
+                            let delay = if previous.state.auth_config.has_entitlements()
+                                || next.state.auth_config.has_entitlements()
+                            {
+                                previous.state.auth_config.retire_entitlements();
+                                Duration::ZERO
+                            } else {
+                                WEBSOCKET_DRAIN
+                            };
+                            drop(previous);
                             let retired = current
                                 .swap(Some(Arc::new(next)))
                                 .expect("single publisher");
                             while drains.try_join_next().is_some() {}
                             let sockets =
                                 retired.state.graphql_websocket_server.connections.clone();
-                            let drain = watch_sockets(&mut drains, &sockets, stop.subscribe());
+                            let drain =
+                                watch_sockets(&mut drains, &sockets, stop.subscribe(), delay);
                             let _ = log.try_send(format!(
                                 "published metadata generation {number} in {} us",
                                 start.elapsed().as_micros()
@@ -589,6 +597,7 @@ mod unix {
                 &mut drains,
                 &active.state.graphql_websocket_server.connections,
                 stop.subscribe(),
+                WEBSOCKET_DRAIN,
             );
             drop(stop);
             let _ = tokio::task::spawn_blocking(move || drop(active)).await;
@@ -648,7 +657,7 @@ mod unix {
             .insert(connection.id.clone(), connection);
         let mut drains = JoinSet::new();
         let (_shutdown, stopping) = watch::channel(());
-        watch_sockets(&mut drains, sockets, stopping);
+        watch_sockets(&mut drains, sockets, stopping, WEBSOCKET_DRAIN);
         assert!(session.try_read().is_ok());
         sleep(WEBSOCKET_DRAIN + Duration::from_secs(1)).await;
         // handle_subscribe must read this state before executing anything.

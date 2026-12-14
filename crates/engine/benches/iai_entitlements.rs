@@ -93,12 +93,17 @@ struct SourceInput {
 }
 
 fn source_setup(database: bool) -> &'static SourceInput {
+    // Preserve the two original uncached source measurements.
+    prepare(database, false, false)
+}
+
+fn prepare(database: bool, cached: bool, cold: bool) -> &'static SourceInput {
     maintenance_clock::freeze();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let graph = if database {
+    let mut graph = if database {
         let mut graph = sources::model_input(runtime.block_on(sources::connector()));
         // Valgrind instruments both the loopback connector and client.
         graph["supergraph"]["objects"][0]["definition"]["timeoutMs"] = 10_000.into();
@@ -106,12 +111,19 @@ fn source_setup(database: bool) -> &'static SourceInput {
     } else {
         sources::file_input()
     };
+    if !cached {
+        graph["supergraph"]["objects"][0]["definition"]["cacheBytes"] = 0.into();
+    }
     let input = Input {
         state: sources::state(&graph).unwrap(),
         headers: sources::headers(),
     };
+    let mut warmup = input.state.clone();
+    if cold {
+        warmup.auth_config = std::sync::Arc::new(input.state.auth_config.verification_policy());
+    }
     runtime
-        .block_on(fixture::authorize(&input.state, &input.headers))
+        .block_on(fixture::authorize(&warmup, &input.headers))
         .unwrap();
     input.jwt().run_verified_token_cache_maintenance();
     Box::leak(Box::new(SourceInput { runtime, input }))
@@ -131,4 +143,34 @@ fn source(fixture: &'static SourceInput) {
 }
 
 library_benchmark_group!(name = adapters; benchmarks = source);
-main!(library_benchmark_groups = stage, adapters);
+
+#[library_benchmark]
+#[bench::hit(prepare(false, true, false))]
+#[bench::miss(prepare(false, true, true))]
+fn cached(fixture: &'static SourceInput) {
+    let input = black_box(&fixture.input);
+    black_box(
+        fixture
+            .runtime
+            .block_on(fixture::authorize(&input.state, &input.headers))
+            .unwrap(),
+    );
+}
+
+#[library_benchmark]
+#[bench::coalesce(prepare(true, true, true))]
+fn concurrent(fixture: &'static SourceInput) {
+    fixture
+        .runtime
+        .block_on(authorize_pair(black_box(&fixture.input)));
+}
+
+// Keep the async state machine out of the Callgrind toggle symbol.
+async fn authorize_pair(input: &Input) {
+    let read = || fixture::authorize(&input.state, &input.headers);
+    let (a, b) = tokio::join!(read(), read());
+    black_box((a.unwrap(), b.unwrap()));
+}
+
+library_benchmark_group!(name = reuse; benchmarks = cached, concurrent);
+main!(library_benchmark_groups = stage, adapters, reuse);
