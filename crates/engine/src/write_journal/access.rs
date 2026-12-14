@@ -1,19 +1,17 @@
 //! Durable access records share the write journal's file protections, never
 //! its locks, failure counter, receipt recovery or record format.
+mod health;
 use super::{
     Principal, Subject, now,
     storage::{DEADLINE, Files, Kind, MAX_LINE},
 };
+use health::{Caller, Failure, Health, Work};
 use mokeql_metadata::entitlements::AccessAudit;
 use serde::{Deserialize, Serialize};
 use std::{
     io,
     path::PathBuf,
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, Weak, mpsc},
     time::Duration,
 };
 use tokio::sync::oneshot;
@@ -51,7 +49,14 @@ pub(crate) struct Record {
 }
 
 enum Request {
-    Append(Vec<u8>, oneshot::Sender<()>),
+    #[cfg(test)]
+    Inject(Box<dyn FnOnce() -> io::Result<()> + Send>),
+    Append {
+        line: Vec<u8>,
+        caller: Caller,
+        epoch: u64,
+        ack: oneshot::Sender<Result<(), &'static str>>,
+    },
     Validate(mpsc::SyncSender<bool>),
     Verify(mpsc::SyncSender<()>),
 }
@@ -65,7 +70,7 @@ pub(crate) struct Journal {
     key: [u8; 32],
     paths: (PathBuf, PathBuf),
     sender: mpsc::SyncSender<Request>,
-    failed: AtomicBool,
+    health: Arc<Mutex<Health>>,
 }
 
 impl Journal {
@@ -87,75 +92,50 @@ impl Journal {
         {
             let (verified, validation) = mpsc::sync_channel(1);
             journal
-                .send(Request::Validate(verified))
+                .sender
+                .try_send(Request::Validate(verified))
                 .map_err(|_| unavailable())?;
             if !validation
                 .recv_timeout(RECOVERY)
                 .map_err(|_| unavailable())?
             {
-                journal.failed.store(true, Ordering::Release);
                 return Err(unavailable());
             }
-            // Recheck the live pair and timeout latch before publication.
+            // Recheck the live pair before publication.
             journal
-                .send(Request::Verify(ready))
+                .sender
+                .try_send(Request::Verify(ready))
                 .map_err(|_| unavailable())?;
             startup.recv_timeout(DEADLINE).map_err(|_| unavailable())?;
-            if journal.failed.load(Ordering::Acquire) {
-                return Err(unavailable());
-            }
+            journal.health.lock().unwrap().expedite();
             return Ok(journal);
         }
         anyhow::ensure!(live.len() < 32, "too many live access journals");
         let (sender, requests) = mpsc::sync_channel(256);
+        let health = Arc::new(Mutex::new(Health::default()));
+        let state = health.clone();
         std::thread::Builder::new().spawn(move || {
-            let Ok((mut files, _)) = Files::open(&log, &checkpoint, Kind::Access) else {
+            let Ok((files, _)) = Files::open(&log, &checkpoint, Kind::Access) else {
                 return;
             };
             if ready.send(()).is_err() {
                 return;
             }
-            for request in requests {
-                match request {
-                    Request::Append(line, ack) => {
-                        if files.append(&line).is_err() {
-                            break;
-                        }
-                        let _ = ack.send(());
-                    }
-                    Request::Validate(ack) => {
-                        let Ok(check) = files.access_validation() else {
-                            break;
-                        };
-                        let _ = std::thread::Builder::new().spawn(move || {
-                            let _ = ack.send(check().is_ok());
-                        });
-                    }
-                    Request::Verify(ack) => {
-                        if files.verify().is_err() {
-                            break;
-                        }
-                        let _ = ack.send(());
-                    }
-                }
-            }
+            run(files, requests, &state);
         })?;
         startup.recv_timeout(RECOVERY).map_err(|_| unavailable())?;
         let journal = Arc::new(Self {
             paths,
             key: rand::random(),
             sender,
-            failed: AtomicBool::new(false),
+            health,
         });
         live.push(Arc::downgrade(&journal));
         Ok(journal)
     }
 
-    fn send(&self, request: Request) -> io::Result<()> {
-        if self.failed.load(Ordering::Acquire) || self.sender.try_send(request).is_err() {
-            return Err(io::ErrorKind::Other.into());
-        }
-        Ok(())
+    pub(crate) fn write_metrics(&self, out: &mut String) {
+        self.health.lock().unwrap().write_metrics(out);
     }
 
     pub(crate) fn record(
@@ -190,15 +170,130 @@ impl Journal {
         record.models = models;
         let mut line = serde_json::to_vec(&record)?;
         line.push(b'\n');
-        let (ack, reply) = oneshot::channel();
         if line.len() > MAX_LINE {
-            return Err(io::ErrorKind::InvalidData.into());
+            return Err(self.health.lock().unwrap().deny("oversized"));
         }
-        self.send(Request::Append(line, ack))?;
-        if !matches!(tokio::time::timeout(DEADLINE, reply).await, Ok(Ok(()))) {
-            self.failed.store(true, Ordering::Release);
-            return Err(io::ErrorKind::Other.into());
+        let caller = record.principal.map(|p| (p.issuer, p.subject));
+        let (ack, reply) = oneshot::channel();
+        let epoch = {
+            let mut health = self.health.lock().unwrap();
+            let epoch = health
+                .admit(&caller)
+                .map_err(|reason| health.deny(reason))?;
+            if let Err(error) = self.sender.try_send(Request::Append {
+                line,
+                caller,
+                epoch,
+                ack,
+            }) {
+                let (mpsc::TrySendError::Full(Request::Append { caller, .. })
+                | mpsc::TrySendError::Disconnected(Request::Append { caller, .. })) = error
+                else {
+                    unreachable!()
+                };
+                health.release(&caller);
+                return Err(health.deny("queue"));
+            }
+            health.queued();
+            epoch
+        };
+        match tokio::time::timeout(DEADLINE, reply).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(reason))) => Err(self.health.lock().unwrap().deny(reason)),
+            _ => {
+                let mut health = self.health.lock().unwrap();
+                if health.current(epoch) {
+                    health.fail(Failure::Timeout);
+                }
+                Err(health.deny("timeout"))
+            }
         }
-        Ok(())
     }
 }
+
+fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Arc<Mutex<Health>>) {
+    #[cfg(test)]
+    let mut fault = None;
+    for request in requests {
+        match request {
+            #[cfg(test)]
+            Request::Inject(inject) => fault = Some(inject),
+            Request::Append {
+                line,
+                caller,
+                epoch,
+                ack,
+            } => {
+                // Old work cannot repair or extend an outage. Check
+                // again after I/O in case an acknowledgement timed out.
+                let work = state.lock().unwrap().start(epoch);
+                if matches!(work, Work::Expired) {
+                    state.lock().unwrap().release(&caller);
+                    let _ = ack.send(Err("backoff"));
+                    continue;
+                }
+                let mut write = || {
+                    if matches!(work, Work::Recover) {
+                        files.recover_access()?;
+                    }
+                    #[cfg(test)]
+                    if let Some(inject) = fault.take() {
+                        inject()?;
+                    }
+                    files.append(&line)
+                };
+                let result = write();
+                let reply = state.lock().unwrap().finish(&caller, epoch, result.is_ok());
+                let _ = ack.send(reply);
+            }
+            Request::Validate(ack) => {
+                // A scan can finish after the reload's deadline. Publish a
+                // detected fault even when nobody is left to receive the reply.
+                let health = Arc::clone(state);
+                let report = move |valid: bool| {
+                    if !valid {
+                        health.lock().unwrap().fail(Failure::Validation);
+                    }
+                    let _ = ack.send(valid);
+                };
+                if state.lock().unwrap().unhealthy() {
+                    report(files.recover_access().is_ok());
+                    continue;
+                }
+                let Ok(check) = files.access_validation() else {
+                    report(false);
+                    continue;
+                };
+                let _ = std::thread::Builder::new().spawn(move || {
+                    report(check().is_ok());
+                });
+            }
+            Request::Verify(ack) => {
+                if files.verify().is_err() {
+                    state.lock().unwrap().fail(Failure::Validation);
+                    continue;
+                }
+                let _ = ack.send(());
+            }
+        }
+    }
+}
+
+// A blocked diagnostic pipe must not extend an append deadline.
+pub(super) fn warn(message: &'static str) {
+    static WARNINGS: std::sync::LazyLock<mpsc::SyncSender<&'static str>> =
+        std::sync::LazyLock::new(|| {
+            let (sender, messages) = mpsc::sync_channel(64);
+            let _ = std::thread::Builder::new().spawn(move || {
+                use std::io::Write as _;
+                for message in messages {
+                    let _ = writeln!(std::io::stderr(), "WARN access audit: {message}");
+                }
+            });
+            sender
+        });
+    let _ = WARNINGS.try_send(message);
+}
+
+#[cfg(all(test, unix))]
+mod tests;

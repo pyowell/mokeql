@@ -1,8 +1,8 @@
-//! One worker owns both file locks. A timeout abandons the worker and
+//! One worker owns both file locks. A write-journal timeout abandons the worker and
 //! irrevocably disables its sender, even if a stalled fsync later succeeds.
 use super::{Error, Outcome, Record};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
@@ -141,20 +141,59 @@ impl Files {
     ) -> io::Result<(Self, Option<Record>)> {
         let log = locked(log_path)?;
         let checkpoint = locked(checkpoint_path)?;
-        let (bytes, checkpoints, torn, pending) =
-            Self::scan(&log, &checkpoint, checkpoint.metadata()?.len(), kind)?;
-        Ok((
-            Self {
-                log_path: log_path.to_owned(),
-                checkpoint_path: checkpoint_path.to_owned(),
-                log,
-                checkpoint,
-                bytes,
-                checkpoints,
-                torn,
-            },
-            pending,
-        ))
+        let mut files = Self {
+            log_path: log_path.to_owned(),
+            checkpoint_path: checkpoint_path.to_owned(),
+            log,
+            checkpoint,
+            bytes: 0,
+            checkpoints: 0,
+            torn: false,
+        };
+        let pending = match kind {
+            Kind::Access => {
+                files.recover_access()?;
+                None
+            }
+            Kind::Write => {
+                let pending;
+                (files.bytes, files.checkpoints, files.torn, pending) = Self::scan(
+                    &files.log,
+                    &files.checkpoint,
+                    files.checkpoint.metadata()?.len(),
+                    kind,
+                )?;
+                pending
+            }
+        };
+        Ok((files, pending))
+    }
+
+    /// Only the access worker may repair a tail. Keep both locks and never
+    /// roll back a checkpoint already observed by this live writer.
+    pub(super) fn recover_access(&mut self) -> io::Result<()> {
+        let length = self.log.metadata()?.len();
+        let available = self.checkpoint.metadata()?.len();
+        self.log.rewind()?;
+        self.checkpoint.rewind()?;
+        let (bytes, checkpoints, torn, _) =
+            Self::scan(&self.log, &self.checkpoint, available, Kind::Access)?;
+        if bytes < self.bytes || checkpoints < self.checkpoints {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        verify_file(&self.log_path, &self.log, length)?;
+        verify_file(&self.checkpoint_path, &self.checkpoint, available)?;
+        if torn {
+            // Make a second crash restartable: remove a partial digest first.
+            super::access::warn("discarding uncommitted access audit tail");
+            self.checkpoint.set_len(checkpoints)?;
+            self.checkpoint.sync_all()?;
+            self.log.set_len(bytes)?;
+            self.log.sync_all()?;
+        }
+        self.bytes = bytes;
+        self.checkpoints = checkpoints;
+        self.verify()
     }
 
     /// Freeze the committed prefix, not the writer. Independent read handles
@@ -168,8 +207,9 @@ impl Files {
         self.verify()?;
         let (bytes, checks) = (self.bytes, self.checkpoints);
         Ok(move || {
-            let (seen, ..) = Self::scan(log.take(bytes), &checkpoint, checks, Kind::Access)?;
-            if seen != bytes {
+            let (seen, _, torn, _) =
+                Self::scan(log.take(bytes), &checkpoint, checks, Kind::Access)?;
+            if torn || seen != bytes {
                 return Err(io::ErrorKind::InvalidData.into());
             }
             Ok(())
@@ -196,6 +236,33 @@ impl Files {
                 .take(MAX_LINE as u64 + 1)
                 .read_until(b'\n', &mut line)?;
             if count == 0 {
+                break;
+            }
+            if matches!(kind, Kind::Access) && available < checkpoints + 32 {
+                // One serialized writer, log sync first. At most one bounded
+                // line and an exact prefix of its checksum can be in flight.
+                let partial = usize::try_from(available - checkpoints).unwrap();
+                if count > MAX_LINE || !reader.fill_buf()?.is_empty() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                if line.ends_with(b"\n") {
+                    serde_json::from_slice::<super::access::Record>(&line)?;
+                    let mut digest = [0; 32];
+                    checks.read_exact(&mut digest[..partial])?;
+                    if digest[..partial] != blake3::hash(&line).as_bytes()[..partial] {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                } else {
+                    let start = b"{\"timestamp_ms\":";
+                    let record = serde_json::from_slice::<super::access::Record>(&line);
+                    if partial != 0
+                        || !(line.starts_with(start) || start.starts_with(&line))
+                        || record.is_err_and(|error| !error.is_eof())
+                    {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                }
+                torn = true;
                 break;
             }
             if available < checkpoints + 32 && pending.is_some() {

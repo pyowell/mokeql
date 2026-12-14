@@ -1524,39 +1524,112 @@ async fn entitlement_metadata_enables_the_cache_without_a_flag() {
     }
 }
 
-#[tokio::test]
-async fn subscription_polls_reuse_the_grants_until_the_generation_retires() {
-    timeout(WAIT, async {
-        let mut input = graph();
-        let _connector = connector(&mut input).await;
-        let config: Value = serde_json::from_str(include_str!(
-            "execute/subscriptions/introspection/metadata.json"
-        ))
-        .unwrap();
-        input["supergraph"] = config["supergraph"].clone();
-        for object in input["subgraphs"][0]["objects"].as_array_mut().unwrap() {
-            if object["kind"] == "Model" && object["definition"]["name"] == "Notes" {
-                object["definition"]["graphql"]["selectMany"]["subscription"] =
-                    json!({"rootField":"watchNotes","pollingIntervalMs":20});
-            } else if object["kind"] == "ModelPermissions"
-                && object["definition"]["modelName"] == "Notes"
-            {
-                object["definition"]["permissions"][0]["select"]["allowSubscriptions"] =
-                    json!(true);
-            }
+async fn subscription_fixture() -> (Engine, Value, Arc<Gate>) {
+    let mut input = graph();
+    let gate = connector(&mut input).await;
+    let config: Value = serde_json::from_str(include_str!(
+        "execute/subscriptions/introspection/metadata.json"
+    ))
+    .unwrap();
+    input["supergraph"] = config["supergraph"].clone();
+    for object in input["subgraphs"][0]["objects"].as_array_mut().unwrap() {
+        if object["kind"] == "Model" && object["definition"]["name"] == "Notes" {
+            object["definition"]["graphql"]["selectMany"]["subscription"] =
+                json!({"rootField":"watchNotes","pollingIntervalMs":20});
+        } else if object["kind"] == "ModelPermissions"
+            && object["definition"]["modelName"] == "Notes"
+        {
+            object["definition"]["permissions"][0]["select"]["allowSubscriptions"] = json!(true);
         }
-        let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
-        fs::write(
-            engine.files.path().join("access.json"),
-            r#"{"user-7":[{"region":"east"}]}"#,
-        )
-        .unwrap();
-        input["supergraph"]["objects"].as_array_mut().unwrap().push(json!({
+    }
+    let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
+    fs::write(
+        engine.files.path().join("access.json"),
+        r#"{"user-7":[{"region":"east"}]}"#,
+    )
+    .unwrap();
+    input["supergraph"]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
             "kind":"EntitlementProvider","version":"v1","definition":{
                 "name":"regions","key":"principal.userId","source":{"file":{"path":"access.json"}},
                 "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
             }
         }));
+    (engine, input, gate)
+}
+
+fn configure_access_audit(input: &mut Value) -> (tempfile::NamedTempFile, tempfile::NamedTempFile) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let checkpoint = tempfile::NamedTempFile::new().unwrap();
+    let provider = input["supergraph"]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|object| object["kind"] == "EntitlementProvider")
+        .unwrap();
+    provider["definition"]["accessAudit"] =
+        json!({"journal":log.path(),"checkpoint":checkpoint.path()});
+    (log, checkpoint)
+}
+
+#[tokio::test]
+async fn access_audit_commits_one_record_per_subscription_poll() {
+    timeout(WAIT, async {
+        let (engine, mut input, gate) = subscription_fixture().await;
+        let (log, checkpoint) = configure_access_audit(&mut input);
+        engine.reload(&input, 2).await;
+        let mut ws = upgrade(&engine).await;
+        let ack = exchange(
+            &mut ws,
+            json!({"type":"connection_init","payload":{
+                "headers":{"authorization":format!("Bearer {}",entitlement_fixture::token(1))}
+            }}),
+        )
+        .await;
+        assert_eq!(ack["type"], "connection_ack");
+        gate.hold.store(true, Ordering::Relaxed);
+        ws.stream
+            .send(Message::text(
+                json!({"type":"subscribe","id":"one","payload":{
+                    "query":"subscription { watchNotes { id } }"
+                }})
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+        for poll in 1..=3 {
+            // Freeze each fetch after its recheck, before even an unchanged row returns.
+            gate.entered.notified().await;
+            let records: Vec<Value> = fs::read_to_string(log.path())
+                .unwrap()
+                .lines()
+                .map(|s| serde_json::from_str(s).unwrap())
+                .collect();
+            assert_eq!(records.len(), 2 + poll);
+            assert_eq!(
+                checkpoint.as_file().metadata().unwrap().len(),
+                records.len() as u64 * 32
+            );
+            assert_eq!(records[0]["models"], json!([]));
+            assert_eq!(records[0]["outcome"], "fill");
+            for record in &records[1..] {
+                assert_eq!(record["models"], json!(["default:Notes"]));
+                assert_eq!(record["outcome"], "hit");
+            }
+            gate.hold.store(true, Ordering::Relaxed);
+            gate.release.notify_one();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn subscription_polls_reuse_the_grants_until_the_generation_retires() {
+    timeout(WAIT, async {
+        let (engine, input, _connector) = subscription_fixture().await;
         engine.reload(&input, 2).await;
         let mut ws = upgrade(&engine).await;
         let ack = exchange(
@@ -1710,4 +1783,60 @@ async fn access_audit_tags_websocket_operations_after_initialization() {
         .collect();
     assert_eq!(records[0]["models"], json!([]));
     assert_eq!(records[1]["models"], json!(["default:Notes"]));
+}
+
+#[tokio::test]
+async fn access_audit_reports_only_redacted_transitions_across_reload() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (engine, mut input, _gate) = subscription_fixture().await;
+    let (log, _checkpoint) = configure_access_audit(&mut input);
+    fs::write(log.path(), b"{\"timestamp_ms\":").unwrap();
+    engine.reload(&input, 2).await;
+    engine
+        .wait_for("discarding uncommitted access audit tail", 1)
+        .await;
+    let mut socket = engine.connect().await;
+    let query = || {
+        let mut request = post_json("/graphql", &json!({"query":"{ __typename }"}));
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", entitlement_fixture::token(1))
+                .parse()
+                .unwrap(),
+        );
+        request
+    };
+    fs::set_permissions(log.path(), fs::Permissions::from_mode(0o640)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(socket.request(query()).await.status(), 403);
+    }
+    engine.wait_for("WARN access audit: unhealthy", 1).await;
+    assert_eq!(
+        engine
+            .metric("mokeql_access_audit_state{state=\"unhealthy\"}")
+            .await,
+        1
+    );
+    fs::set_permissions(log.path(), fs::Permissions::from_mode(0o600)).unwrap();
+    engine.reload(&input, 3).await;
+    assert_eq!(socket.request(query()).await.status(), 200);
+    engine.wait_for("WARN access audit: healthy", 1).await;
+    assert_eq!(
+        engine
+            .metric("mokeql_access_audit_state{state=\"healthy\"}")
+            .await,
+        1
+    );
+    let diagnostics = engine.log();
+    assert_eq!(
+        diagnostics
+            .lines()
+            .filter(|line| line.starts_with("WARN access audit:"))
+            .collect::<Vec<_>>(),
+        [
+            "WARN access audit: discarding uncommitted access audit tail",
+            "WARN access audit: unhealthy, denying requests",
+            "WARN access audit: healthy, verified append recovered",
+        ]
+    );
 }
