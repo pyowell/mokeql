@@ -272,4 +272,4 @@ Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B 
 
 ## Notes as built
 
-None yet.
+- [As built: entitlement stage after authentication](0031/as-built/259-entitlement-stage.md)
