@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: hands the connector's raw rows to process_response (ADR 0014 step 2)
+// MokeQL modified this upstream file: hands the connector's raw rows to process_response (ADR 0014 step 2) and rechecks entitlements before operations and subscription fetches
 use super::types::{ConnectionInitState, OperationId, ServerMessage};
 use crate::metrics::WebSocketMetrics;
 use crate::poller;
@@ -54,11 +54,19 @@ pub async fn handle_subscribe<M: WebSocketMetrics>(
                     operation_id.0.clone(),
                 );
                 Box::pin(async {
-                    match *connection.protocol_init_state.read().await {
+                    let state = connection.protocol_init_state.read().await;
+                    if connection.context.auth_config.has_entitlements()
+                        && !super::init::still_authorized(&connection.context, &state).await
+                    {
+                        connection.send(ws::Message::forbidden()).await;
+                        return Ok(());
+                    }
+                    match *state {
                         ConnectionInitState::NotInitialized => Err(Error::NotInitialized),
                         ConnectionInitState::Initialized {
                             ref session,
                             ref headers,
+                            ..
                         } => {
                             if connection.poller_exists(&operation_id).await {
                                 Err(Error::PollerAlreadyExists {
@@ -427,6 +435,16 @@ async fn execute<M: WebSocketMetrics>(
 
                     // A loop to periodically wait for the polling interval, then fetch data from NDC.
                     loop {
+                        if connection.context.auth_config.has_entitlements()
+                            && !super::init::still_authorized(
+                                &connection.context,
+                                &*connection.protocol_init_state.read().await,
+                            )
+                            .await
+                        {
+                            connection.send(ws::Message::forbidden()).await;
+                            break;
+                        }
                         let result: Result<_, execute::FieldError> = tracer
                             .new_trace_async_with_link(
                                 "websocket_poll_subscription",

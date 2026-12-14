@@ -97,6 +97,9 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/engine/src/types.rs" = 1
 # One internal auth-core import for the verified Principal and Role (ADR 0030).
 "crates/engine/src/write_journal.rs" = 1
+# Internal authentication interfaces for the #259 fixtures, shared with the instruction bench, and OAuth test.
+"crates/engine/tests/entitlements/fixture.rs" = 3
+"crates/engine/tests/mcp_oauth.rs" = 1
 # The output test (#23) imports the auth config type to generate its JSON Schema.
 "crates/engine/tests/no_upstream_brand.rs" = 1
 # The JWT verification benches (#153): a crate's benches see it only under its
@@ -119,7 +122,7 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/graphql/graphql-ws/Cargo.toml" = 4
 "crates/graphql/graphql-ws/src/protocol/init.rs" = 2
 "crates/graphql/graphql-ws/src/protocol/subscribe.rs" = 1
-"crates/graphql/graphql-ws/src/protocol/types.rs" = 3
+"crates/graphql/graphql-ws/src/protocol/types.rs" = 1
 "crates/graphql/graphql-ws/src/websocket/types.rs" = 1
 "crates/graphql/ir/Cargo.toml" = 2
 "crates/graphql/ir/src/commands.rs" = 1
@@ -224,7 +227,7 @@ reason = "Phase B (spec 08, Test fixtures): session variables and URLs in unit t
 reason = "Phase B (spec 08, Test fixtures): session variables, claims, dev hosts and snapshots in test fixtures, renamed in phase B unless a phase A rename breaks them"
 
 [allow.files]
-"crates/engine/tests/common.rs" = 8
+"crates/engine/tests/common.rs" = 7
 "crates/engine/tests/execute/apollo_federation_fields/entities/session_variables.json" = 1
 "crates/engine/tests/execute/apollo_federation_fields/service_sdl/session_variables.json" = 1
 "crates/engine/tests/execute/commands/custom_scalar_inputs/session_variables.json" = 1

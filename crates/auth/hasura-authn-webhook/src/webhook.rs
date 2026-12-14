@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql, and verified subjects use the configured principal issuer
+// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql, and verified subjects use the configured principal issuer with trusted variables under role emulation
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -573,7 +573,7 @@ async fn make_auth_hook_request(
             allowed_roles.insert(role.clone(), role_authorization);
 
             let identity = if allow_role_emulation_for == Some(&role) {
-                Identity::RoleEmulationEnabled(role, principal)
+                Identity::RoleEmulationEnabled(role, principal, HashMap::new())
             } else {
                 Identity::Specific {
                     principal,
