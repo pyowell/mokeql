@@ -70,7 +70,7 @@ source belongs to [#262](https://github.com/pyowell/mokeql/issues/262).
 
 ## Paired miss baseline for #261
 
-On boat at `832853c67`, the release [request harness](../../../../crates/engine/tests/entitlement_sources.rs)
+On boat at `7b1a6c717`, the release [request harness](../../../../crates/engine/tests/entitlement_sources.rs)
 sent one authenticated GraphQL `{ __typename }` at a time over persistent
 loopback HTTP. Each of 2,000 measured rounds sampled all four arms in
 rotating order after 100 warm-up rounds. Timing starts before the client
@@ -82,13 +82,15 @@ database execution time in these measurements.
 
 | Arm | p50 (µs) | p99 (µs) |
 | --- | ---: | ---: |
-| No provider | 38.582 | 97.352 |
-| File | 39.103 | 98.565 |
-| Model | 68.318 | 157.345 |
-| No provider, same-binary repeat | 39.514 | 100.869 |
+| No provider | 37.941 | 87.152 |
+| File | 38.662 | 89.287 |
+| Model | 63.668 | 138.588 |
+| No provider, same-binary repeat | 38.642 | 87.824 |
 
-The file measurements fall between the two controls. The model round
-trip adds about 29 µs at the median. These numbers are a small-fixture
+The file median is 0.721 µs above the first control and 0.020 µs above
+the second. The model round trip adds about 25 µs at the median.
+One independent Callgrind process was running during the paired sample.
+These numbers are a small-fixture
 baseline for the cache ticket. Measure again with the same arms when
 adding hits and use a real connector workload before projecting savings.
 
