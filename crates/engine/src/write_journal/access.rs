@@ -52,7 +52,8 @@ pub(crate) struct Record {
 
 enum Request {
     Append(Vec<u8>, oneshot::Sender<()>),
-    Validate(mpsc::SyncSender<()>),
+    Validate(mpsc::SyncSender<bool>),
+    Verify(mpsc::SyncSender<()>),
 }
 
 const RECOVERY: Duration = Duration::from_secs(30);
@@ -84,10 +85,25 @@ impl Journal {
             .filter_map(Weak::upgrade)
             .find(|j| j.paths == paths)
         {
+            let (verified, validation) = mpsc::sync_channel(1);
             journal
-                .send(Request::Validate(ready))
+                .send(Request::Validate(verified))
                 .map_err(|_| unavailable())?;
-            startup.recv_timeout(RECOVERY).map_err(|_| unavailable())?;
+            if !validation
+                .recv_timeout(RECOVERY)
+                .map_err(|_| unavailable())?
+            {
+                journal.failed.store(true, Ordering::Release);
+                return Err(unavailable());
+            }
+            // Recheck the live pair and timeout latch before publication.
+            journal
+                .send(Request::Verify(ready))
+                .map_err(|_| unavailable())?;
+            startup.recv_timeout(DEADLINE).map_err(|_| unavailable())?;
+            if journal.failed.load(Ordering::Acquire) {
+                return Err(unavailable());
+            }
             return Ok(journal);
         }
         anyhow::ensure!(live.len() < 32, "too many live access journals");
@@ -108,7 +124,15 @@ impl Journal {
                         let _ = ack.send(());
                     }
                     Request::Validate(ack) => {
-                        if files.validate_access().is_err() {
+                        let Ok(check) = files.access_validation() else {
+                            break;
+                        };
+                        let _ = std::thread::Builder::new().spawn(move || {
+                            let _ = ack.send(check().is_ok());
+                        });
+                    }
+                    Request::Verify(ack) => {
+                        if files.verify().is_err() {
                             break;
                         }
                         let _ = ack.send(());

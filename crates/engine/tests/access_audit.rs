@@ -283,6 +283,57 @@ async fn both_frontends_include_selected_and_permission_relationships() {
 }
 
 #[tokio::test]
+async fn compact_mcp_follows_a_relationship_filter_inside_a_nested_object() {
+    let audit = Audit::new();
+    let connector = in_process::start_connector().await;
+    let mut graph: Value = serde_json::from_str(&in_process::compose_metadata(
+        std::path::Path::new("tests"),
+        &[
+            "execute/models/select_many/where/nested_relationships/metadata.json",
+            "execute/common_metadata/custom_connector_v02_schema.json",
+        ],
+        &format!("http://{connector}"),
+        &[],
+    ))
+    .unwrap();
+    graph["flags"] = json!({"json_session_variables":true});
+    graph["supergraph"] = sources::file_input()["supergraph"].clone();
+    audit.configure(&mut graph);
+    for object in graph["subgraphs"][0]["objects"].as_array_mut().unwrap() {
+        if let Some(permissions) = object["definition"]
+            .get_mut("permissions")
+            .and_then(Value::as_array_mut)
+        {
+            permissions[0]["role"] = json!("editor");
+        }
+    }
+    let mut state = sources::state(&graph).unwrap();
+    let settings = mcp::McpSettings {
+        tool_mode: mcp::ToolMode::Compact,
+        ..Default::default()
+    };
+    state.mcp_catalog =
+        std::sync::Arc::new(mcp::Catalog::new(&state.resolved_metadata, &settings).0);
+    let query = json!({"version":"v1","queries":{"q":{"model":{
+        "subgraph":"default","modelName":"institutions",
+        "selection":{"name":{"field":{"fieldName":"name"}}},
+        "filter":{"relationship":{
+            "operand":{"field":{"fieldName":"location"}},
+            "relationship_name":"country_object",
+            "predicate":{"comparison":{"operand":{"field":{"fieldName":"area_km2"}},
+                "operator":"_eq","argument":{"literal":244376}}}
+        }}
+    }}}});
+    let mut rpc = call();
+    rpc["params"] = json!({"name":"query","arguments":{"request":query}});
+    request(&engine::get_mcp_route(state, &[], 8192), "/mcp", rpc).await;
+    assert_eq!(
+        audit.records()[0]["models"],
+        json!(["default:country", "default:institutions"])
+    );
+}
+
+#[tokio::test]
 async fn a_persisted_query_miss_has_no_models_then_registration_and_id_reuse_do() {
     use tower::ServiceExt as _;
     let audit = Audit::new();

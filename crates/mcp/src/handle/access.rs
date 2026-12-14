@@ -9,10 +9,13 @@ use open_dds::{
         QueryRequest, RelationshipTarget as Target,
     },
     relationships::RelationshipName,
+    types::{CustomTypeName, FieldName},
 };
-use std::collections::BTreeSet;
-type Model = Qualified<ModelName>;
 use plan_types::UsagesCounts;
+use std::collections::BTreeSet;
+
+type Model = Qualified<ModelName>;
+type Object = Qualified<CustomTypeName>;
 
 impl Catalog {
     pub fn access_models(
@@ -49,10 +52,9 @@ impl Catalog {
         metadata: &Metadata,
         QueryRequest::V1(request): &QueryRequest,
     ) -> UsagesCounts {
-        let mut usage = UsagesCounts::new();
         let mut models = Models {
             metadata,
-            names: BTreeSet::new(),
+            usage: UsagesCounts::new(),
         };
         for query in request.queries.values() {
             let target = match query {
@@ -60,30 +62,41 @@ impl Catalog {
                 Query::ModelAggregate(m) => &m.target,
                 Query::ModelGroups(m) => &m.target,
                 Query::Command(c) => {
-                    plan::count_command(
-                        &Qualified::new(c.target.subgraph.clone(), c.target.command_name.clone()),
-                        &mut usage,
-                    );
+                    let name =
+                        Qualified::new(c.target.subgraph.clone(), c.target.command_name.clone());
+                    plan::count_command(&name, &mut models.usage);
+                    if let Some(command) = metadata.commands.get(&name)
+                        && let Some(object) =
+                            metadata_resolve::unwrap_custom_type_name(&command.command.output_type)
+                        && let Some(selection) = &c.selection
+                    {
+                        models.selection(object, selection.values());
+                    }
                     continue;
                 }
             };
             let model = Qualified::new(target.subgraph.clone(), target.model_name.clone());
-            if !metadata.models.contains_key(&model) {
+            let Some(entry) = metadata.models.get(&model) else {
                 continue;
-            }
-            models.names.insert(model.clone());
-            models.inputs(&model, target.filter.as_ref(), &target.order_by);
+            };
+            plan::count_model(&model, &mut models.usage);
+            let object = &entry.model.data_type;
+            models.inputs(object, target.filter.as_ref(), &target.order_by);
             match query {
-                Query::Model(m) => models.selection(&model, m.selection.values()),
-                Query::ModelAggregate(m) => models.aggregates(&model, m.selection.values()),
-                Query::ModelGroups(m) => models.aggregates(&model, m.selection.values()),
+                Query::Model(m) => models.selection(object, m.selection.values()),
+                Query::ModelAggregate(m) => models.aggregates(object, m.selection.values()),
+                Query::ModelGroups(m) => {
+                    models.aggregates(object, m.selection.values());
+                    for open_dds::query::Dimension::Field { column, .. } in
+                        m.dimensions.dimensions.values()
+                    {
+                        models.operand(object, column);
+                    }
+                }
                 Query::Command(_) => {}
             }
         }
-        for name in models.names {
-            plan::count_model(&name, &mut usage);
-        }
-        usage
+        models.usage
     }
 
     /// Apply the planner's effective filters to either frontend's model set.
@@ -152,100 +165,141 @@ fn permission(tags: &mut BTreeSet<String>, predicate: &ModelPredicate) {
 // planning erases them into connector collections shared by distinct models.
 struct Models<'a> {
     metadata: &'a Metadata,
-    names: BTreeSet<Model>,
+    usage: UsagesCounts,
 }
 
 impl<'a> Models<'a> {
-    fn related(&mut self, model: &Model, name: &RelationshipName) -> Option<&'a Model> {
-        let source = self.metadata.models.get(model)?;
-        let object = self.metadata.object_types.get(&source.model.data_type)?;
-        let RelationshipTarget::Model(target) = &object.relationship_fields.get(name)?.target
-        else {
-            return None;
-        };
-        self.names.insert(target.model_name.clone());
-        Some(&target.model_name)
+    fn field(&self, object: &Object, name: &FieldName) -> Option<&'a Object> {
+        let field = self
+            .metadata
+            .object_types
+            .get(object)?
+            .object_type
+            .fields
+            .get(name)?;
+        metadata_resolve::unwrap_custom_type_name(&field.field_type)
     }
 
-    fn target(&mut self, model: &Model, target: &Target) -> Option<&'a Model> {
-        let next = self.related(model, &target.relationship_name)?;
+    fn related(&mut self, object: &Object, name: &RelationshipName) -> Option<&'a Object> {
+        let object = self.metadata.object_types.get(object)?;
+        match &object.relationship_fields.get(name)?.target {
+            RelationshipTarget::Model(target) => {
+                plan::count_model(&target.model_name, &mut self.usage);
+                Some(&target.target_typename)
+            }
+            RelationshipTarget::Command(target) => {
+                plan::count_command(&target.command_name, &mut self.usage);
+                metadata_resolve::unwrap_custom_type_name(&target.target_type)
+            }
+        }
+    }
+
+    fn target(&mut self, object: &Object, target: &Target) -> Option<&'a Object> {
+        let next = self.related(object, &target.relationship_name)?;
         self.inputs(next, target.filter.as_ref(), &target.order_by);
         Some(next)
     }
 
     fn selection<'b>(
         &mut self,
-        model: &Model,
+        object: &'a Object,
         fields: impl Iterator<Item = &'b ObjectSubSelection>,
     ) {
         for field in fields {
             match field {
                 ObjectSubSelection::Relationship(rel) => {
-                    if let Some(next) = self.target(model, &rel.target)
+                    if let Some(next) = self.target(object, &rel.target)
                         && let Some(fields) = &rel.selection
                     {
                         self.selection(next, fields.values());
                     }
                 }
                 ObjectSubSelection::RelationshipAggregate(rel) => {
-                    if let Some(next) = self.target(model, &rel.target) {
+                    if let Some(next) = self.target(object, &rel.target) {
                         self.aggregates(next, rel.selection.values());
                     }
                 }
-                ObjectSubSelection::Field(_) => {}
+                ObjectSubSelection::Field(f) => {
+                    if let Some(fields) = &f.selection
+                        && let Some(next) = self.field(object, &f.target.field_name)
+                    {
+                        self.selection(next, fields.values());
+                    }
+                }
             }
         }
     }
 
-    fn aggregates<'b>(&mut self, model: &Model, values: impl Iterator<Item = &'b Aggregate>) {
+    fn aggregates<'b>(&mut self, object: &'a Object, values: impl Iterator<Item = &'b Aggregate>) {
         for operand in values.filter_map(|a| a.operand.as_ref()) {
-            self.operand(model, operand);
+            self.operand(object, operand);
         }
     }
 
-    fn inputs(&mut self, model: &Model, filter: Option<&Expr>, order: &[OrderByElement]) {
+    fn inputs(&mut self, object: &'a Object, filter: Option<&Expr>, order: &[OrderByElement]) {
         for item in order {
-            self.operand(model, &item.operand);
+            self.operand(object, &item.operand);
         }
         if let Some(expr) = filter {
-            self.filter(model, expr);
+            self.filter(object, expr);
         }
     }
 
-    fn operand(&mut self, model: &Model, operand: &Operand) {
-        let (target, nested) = match operand {
-            Operand::Field(_) => return,
-            Operand::Relationship(r) => (&r.target, r.nested.as_deref()),
-            Operand::RelationshipAggregate(r) => (&r.target, r.aggregate.operand.as_ref()),
+    fn operand(&mut self, object: &'a Object, operand: &Operand) -> Option<&'a Object> {
+        let (next, nested) = match operand {
+            Operand::Field(f) => (
+                self.field(object, &f.target.field_name)?,
+                f.nested.as_deref(),
+            ),
+            Operand::Relationship(r) => (self.target(object, &r.target)?, r.nested.as_deref()),
+            Operand::RelationshipAggregate(r) => (
+                self.target(object, &r.target)?,
+                r.aggregate.operand.as_ref(),
+            ),
         };
-        if let Some(next) = self.target(model, target)
-            && let Some(nested) = nested
-        {
-            self.operand(next, nested);
+        match nested {
+            Some(op) => self.operand(next, op),
+            None => Some(next),
         }
     }
 
-    fn filter(&mut self, model: &Model, expr: &Expr) {
+    fn filter(&mut self, object: &'a Object, expr: &Expr) {
         match expr {
             Expr::And(items) | Expr::Or(items) => {
                 for e in items {
-                    self.filter(model, e);
+                    self.filter(object, e);
                 }
             }
-            Expr::Not(e) => self.filter(model, e),
-            Expr::IsNull(op) | Expr::Comparison { operand: op, .. } => self.operand(model, op),
+            Expr::Not(e) => self.filter(object, e),
+            Expr::IsNull(op) | Expr::Comparison { operand: op, .. } => {
+                self.operand(object, op);
+            }
             Expr::Relationship {
+                operand,
                 relationship_name,
                 predicate,
-                ..
             } => {
-                if let Some(next) = self.related(model, relationship_name) {
+                let source = match operand {
+                    Some(op) => self.operand(object, op),
+                    None => Some(object),
+                };
+                if let Some(next) =
+                    source.and_then(|source| self.related(source, relationship_name))
+                {
                     self.filter(next, predicate);
                 }
             }
-            Expr::Exists { operand, .. } => {
-                if let Some(op) = operand {
-                    self.operand(model, op);
+            Expr::Exists {
+                operand,
+                field_name,
+                predicate,
+            } => {
+                let source = match operand {
+                    Some(op) => self.operand(object, op),
+                    None => Some(object),
+                };
+                if let Some(next) = source.and_then(|source| self.field(source, field_name)) {
+                    self.filter(next, predicate);
                 }
             }
         }

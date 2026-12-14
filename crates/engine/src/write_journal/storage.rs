@@ -2,7 +2,7 @@
 //! irrevocably disables its sender, even if a stalled fsync later succeeds.
 use super::{Error, Outcome, Record};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
@@ -141,7 +141,8 @@ impl Files {
     ) -> io::Result<(Self, Option<Record>)> {
         let log = locked(log_path)?;
         let checkpoint = locked(checkpoint_path)?;
-        let (bytes, checkpoints, torn, pending) = Self::scan(&log, &checkpoint, kind)?;
+        let (bytes, checkpoints, torn, pending) =
+            Self::scan(&log, &checkpoint, checkpoint.metadata()?.len(), kind)?;
         Ok((
             Self {
                 log_path: log_path.to_owned(),
@@ -156,17 +157,29 @@ impl Files {
         ))
     }
 
-    pub(super) fn validate_access(&mut self) -> io::Result<()> {
+    /// Freeze the committed prefix, not the writer. Independent read handles
+    /// let a reload scan it without queuing appends behind the scan.
+    pub(super) fn access_validation(
+        &self,
+    ) -> io::Result<impl FnOnce() -> io::Result<()> + Send + 'static> {
         self.verify()?;
-        self.log.rewind()?;
-        self.checkpoint.rewind()?;
-        Self::scan(&self.log, &self.checkpoint, Kind::Access)?;
-        self.verify()
+        let log = File::open(&self.log_path)?;
+        let checkpoint = File::open(&self.checkpoint_path)?;
+        self.verify()?;
+        let (bytes, checks) = (self.bytes, self.checkpoints);
+        Ok(move || {
+            let (seen, ..) = Self::scan(log.take(bytes), &checkpoint, checks, Kind::Access)?;
+            if seen != bytes {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        })
     }
 
     fn scan(
-        log: &File,
+        log: impl Read,
         checkpoint: &File,
+        available: u64,
         kind: Kind,
     ) -> io::Result<(u64, u64, bool, Option<Record>)> {
         let mut checks = BufReader::new(checkpoint);
@@ -176,7 +189,6 @@ impl Files {
         let mut bytes = 0;
         let mut checkpoints = 0;
         let mut torn = false;
-        let available = checkpoint.metadata()?.len();
         loop {
             line.clear();
             let count = reader
@@ -240,4 +252,17 @@ impl Files {
         self.checkpoints += 32;
         self.verify()
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn access_reload_scans_only_the_committed_prefix() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let checkpoint = tempfile::NamedTempFile::new().unwrap();
+    let (mut files, _) = Files::open(log.path(), checkpoint.path(), Kind::Access).unwrap();
+    let validate = files.access_validation().unwrap();
+    // A later invalid record is outside the snapshot but fails a new scan.
+    files.append(b"{}\n").unwrap();
+    validate().unwrap();
+    assert!(files.access_validation().unwrap()().is_err());
 }
