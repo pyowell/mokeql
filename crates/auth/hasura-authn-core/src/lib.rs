@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing, and keeps the verified principal separate from session variables and applies entitlements under role emulation
+// MokeQL modified this upstream file: tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing, and keeps the verified principal separate from session variables and applies entitlements under role emulation and binds a private result-cache scope
 mod principal;
 use axum::Extension;
 use axum::middleware::Next;
@@ -105,9 +105,28 @@ impl From<JsonSessionVariableValue> for SessionVariableValue {
 pub struct JsonSessionVariableValue(pub serde_json::Value);
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SessionVariables(BTreeMap<SessionVariableName, SessionVariableValue>);
+#[serde(transparent)]
+pub struct SessionVariables(
+    BTreeMap<SessionVariableName, SessionVariableValue>,
+    #[serde(skip)] Option<Principal>,
+);
 
 impl SessionVariables {
+    /// Only the result key can see the authenticated scope. Keep the ordinary
+    /// Session wire format, permission variables and trace mappings unchanged.
+    pub fn result_key(&self) -> impl serde::Serialize + '_ {
+        #[derive(serde::Serialize)]
+        #[serde(untagged)]
+        enum Key<'a> {
+            Ordinary(&'a SessionVariables),
+            Scoped(&'a str, &'a str, &'a SessionVariables),
+        }
+        match &self.1 {
+            Some(p) => Key::Scoped(p.issuer(), p.subject(), self),
+            None => Key::Ordinary(self),
+        }
+    }
+
     pub fn get(&self, session_variable: &SessionVariableName) -> Option<&SessionVariableValue> {
         self.0.get(session_variable)
     }
@@ -174,7 +193,7 @@ impl RoleAuthorization {
 
         Session {
             role: self.role.clone(),
-            variables: SessionVariables(session_variables),
+            variables: SessionVariables(session_variables, None),
         }
     }
 }
@@ -357,6 +376,25 @@ pub async fn resolve_session(
     Ok(response)
 }
 
+/// Mounted only for a configured provider with result caching enabled.
+pub async fn scope_results(mut request: Request<Body>, next: Next) -> axum::response::Response {
+    let Some(principal) = request
+        .extensions()
+        .get::<Identity>()
+        .and_then(Identity::principal)
+        .cloned()
+    else {
+        return axum::response::IntoResponse::into_response(StatusCode::FORBIDDEN);
+    };
+    request
+        .extensions_mut()
+        .get_mut::<Session>()
+        .expect("session resolved")
+        .variables
+        .1 = Some(principal);
+    next.run(request).await
+}
+
 /// Authorize the authenticated identity based on the provided headers.
 pub fn authorize_identity(
     identity: &Identity,
@@ -448,7 +486,7 @@ mod tests {
         pa::assert_eq!(
             Session {
                 role: Role::new("test-role"),
-                variables: SessionVariables(expected_session_variables),
+                variables: SessionVariables(expected_session_variables, None),
             },
             session
         );
@@ -505,7 +543,7 @@ mod tests {
         pa::assert_eq!(
             Session {
                 role: Role::new("test-role"),
-                variables: SessionVariables(expected_session_variables),
+                variables: SessionVariables(expected_session_variables, None),
             },
             session
         );
@@ -554,7 +592,7 @@ mod tests {
         pa::assert_eq!(
             Session {
                 role: Role::new("test-role"),
-                variables: SessionVariables(expected_session_variables),
+                variables: SessionVariables(expected_session_variables, None),
             },
             session
         );

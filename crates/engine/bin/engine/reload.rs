@@ -47,6 +47,11 @@ pub(super) fn install(
     }
 }
 
+#[cfg(all(unix, test))]
+#[allow(dead_code)]
+#[path = "../../tests/entitlements/fixture.rs"]
+mod entitlement_fixture;
+
 #[cfg(unix)]
 mod unix {
     use std::collections::HashSet;
@@ -83,6 +88,18 @@ mod unix {
         routes: Router,
     }
 
+    fn publish(current: &ArcSwapOption<Generation>, next: Generation) -> (Arc<Generation>, bool) {
+        // Each generation owns its cache. Publish before retirement so
+        // dispatch cannot route new requests to a closed cache.
+        let has_provider = next.state.auth_config.has_entitlements();
+        let retired = current
+            .swap(Some(Arc::new(next)))
+            .expect("single publisher");
+        let immediate = has_provider || retired.state.auth_config.has_entitlements();
+        retired.state.auth_config.retire_entitlements();
+        (retired, immediate)
+    }
+
     const WEBSOCKET_DRAIN: Duration = Duration::from_secs(60);
 
     // An operator can stop reading stderr indefinitely. Keep at most eight
@@ -109,13 +126,15 @@ mod unix {
     fn watch_sockets(
         drains: &mut JoinSet<()>,
         connections: &graphql_ws::Connections<graphql_ws::NoOpWebSocketMetrics>,
-        mut shutdown: watch::Receiver<()>,
+        mut drain: watch::Receiver<()>,
     ) -> tokio::task::AbortHandle {
         let sockets = Arc::downgrade(&connections.0);
         let deadline = tokio::time::Instant::now() + WEBSOCKET_DRAIN;
         drains.spawn(async move {
             let mut stopping = tokio::select! {
-                _ = shutdown.changed() => true,
+                // A notification ends the grace period for all prior
+                // generations. Dropping the sender means server shutdown.
+                result = drain.changed() => result.is_err(),
                 () = tokio::time::sleep_until(deadline) => false,
             };
             // Only sockets currently closing have a task, keyed by WebSocketId
@@ -177,7 +196,7 @@ mod unix {
                     });
                 }
                 tokio::select! {
-                    _ = shutdown.changed(), if !stopping => stopping = true,
+                    result = drain.changed(), if !stopping => stopping = result.is_err(),
                     () = sleep(Duration::from_millis(50)) => (),
                 }
             }
@@ -389,7 +408,7 @@ mod unix {
         })?;
         let graphql_state = Arc::new(schema);
         let tier1 = tier1_cache::Tier1Caches::for_schema(&graphql_state).map(Arc::new);
-        let policy = old.auth_config.auth_config_flags;
+        let policy = old.auth_config.auth_config_flags();
         let changed = allow_switch != policy.allow_switching_role
             || check_aud
                 != (policy.require_audience_validation == AudienceValidationMode::Required);
@@ -470,9 +489,6 @@ mod unix {
         let log = diagnostics().map_err(|e| StartupError::ReadSchema(e.into()))?;
         let warnings = log.clone();
         let cache_enabled = server.cache;
-        let allow_provider = server
-            .unstable_features
-            .contains(&engine::internal_flags::UnstableFeature::EntitlementSources);
         let build = Arc::new(move |old: Arc<Generation>| -> Result<_, &'static str> {
             let number = old.number.checked_add(1).ok_or("generation overflow")?;
             let (mut state, provider) = candidate(
@@ -491,7 +507,7 @@ mod unix {
                 if let Some(existing) = live.iter().find_map(|policy| {
                     policy
                         .upgrade()
-                        .filter(|p| p.auth_config_flags == state.auth_config.auth_config_flags)
+                        .filter(|p| p.auth_config_flags() == state.auth_config.auth_config_flags())
                 }) {
                     state.auth_config = Arc::new(existing);
                 } else {
@@ -501,12 +517,9 @@ mod unix {
             // Reuse only verification. Bind the candidate's stage *after*
             // choosing the policy, including when its flags are unchanged.
             if let Some(provider) = provider {
-                if !allow_provider {
-                    return Err("experimental entitlement provider");
-                }
                 let (auth, notices) = EngineState::bind_entitlements(
                     state.auth_config.verification_policy(),
-                    provider,
+                    &provider,
                     &state.resolved_metadata,
                     path.parent().unwrap_or_else(|| Path::new(".")),
                     number,
@@ -547,13 +560,16 @@ mod unix {
                     {
                         Ok(next) => {
                             let number = next.number;
-                            let retired = current
-                                .swap(Some(Arc::new(next)))
-                                .expect("single publisher");
+                            let (retired, immediate) = publish(&current, next);
                             while drains.try_join_next().is_some() {}
                             let sockets =
                                 retired.state.graphql_websocket_server.connections.clone();
                             let drain = watch_sockets(&mut drains, &sockets, stop.subscribe());
+                            if immediate {
+                                // Include older provider-free generations whose
+                                // sockets are still in the normal grace period.
+                                stop.send_replace(());
+                            }
                             let _ = log.try_send(format!(
                                 "published metadata generation {number} in {} us",
                                 start.elapsed().as_micros()
@@ -613,6 +629,51 @@ mod unix {
             "../../static/auth/noauth_config_v3.json",
         ])
         .unwrap()
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn dispatch_sees_the_successor_before_retiring_the_old_cache() {
+        use super::entitlement_fixture as fixture;
+        use fixture::entitlements::{EntitlementResolver, EntitlementStage, Lookup, Resolution};
+
+        struct ObserveRetirement {
+            current: std::sync::Weak<ArcSwapOption<Generation>>,
+            observed: Arc<AtomicU64>,
+        }
+
+        impl EntitlementResolver for ObserveRetirement {
+            fn resolve<'a>(&'a self, _: Lookup<'a>) -> Resolution<'a> {
+                unreachable!("publication does not resolve grants")
+            }
+
+            fn retire(&self) {
+                let active = self.current.upgrade().unwrap().load_full().unwrap();
+                self.observed.store(active.number, Ordering::Relaxed);
+            }
+        }
+
+        let current = Arc::new(ArcSwapOption::empty());
+        let observed = Arc::new(AtomicU64::new(0));
+        let stage = EntitlementStage::new(
+            1,
+            ["x-mokeql-projects"],
+            ObserveRetirement {
+                current: Arc::downgrade(&current),
+                observed: Arc::clone(&observed),
+            },
+        )
+        .unwrap();
+        let generation = |number, provider| Generation {
+            number,
+            state: fixture::state(&fixture::jwt_config(true), provider),
+            routes: Router::new(),
+        };
+        current.store(Some(Arc::new(generation(1, Some(stage)))));
+        let (retired, immediate) = publish(&current, generation(2, None));
+        assert!(immediate);
+        assert_eq!(retired.number, 1);
+        assert_eq!(observed.load(Ordering::Relaxed), 2);
     }
 
     // Fill the sender deterministically without relying on socket buffer sizes.

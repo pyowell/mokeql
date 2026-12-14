@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: gates experimental entitlement providers pending the per-user cache
+// MokeQL modified this upstream file: accepts the former entitlement sources flag for existing deployments
 //! internal feature flags exposed with `UNSTABLE_FEATURES` environment variable
 
 /// Set of features in development that we want to switch on in development
@@ -30,7 +30,7 @@ pub fn resolve_unstable_features(
 
     for unstable_feature in unstable_features {
         match unstable_feature {
-            // The engine checks this when publishing its auth configuration.
+            // The provider declaration now enables the stage.
             UnstableFeature::EntitlementSources => (),
             UnstableFeature::EnableAggregationPredicates => {
                 features.enable_aggregation_predicates = true;

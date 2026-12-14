@@ -1,6 +1,7 @@
 //! Mandatory authorization after authentication (ADR 0031). One stage per
 //! provider and metadata generation, shared across every authentication mode.
-use super::{Identity, Principal, ResolvedAuthConfig, SessionVariableName, SessionVariableValue};
+pub type Principal = super::Principal;
+use super::{Identity, ResolvedAuthConfig, SessionVariableName, SessionVariableValue};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -50,6 +51,9 @@ pub type Resolution<'a> = Pin<Box<dyn Future<Output = Result<Variables, Denied>>
 /// enforce source types and limits before returning. Empty lists are valid.
 pub trait EntitlementResolver: Send + Sync {
     fn resolve<'a>(&'a self, lookup: Lookup<'a>) -> Resolution<'a>;
+
+    fn retire(&self) {}
+    fn write_metrics(&self, _out: &mut String) {}
 }
 
 const USER_ID: &str = "x-mokeql-user-id";
@@ -213,6 +217,18 @@ impl ResolvedAuthConfig {
             auth_config: Arc::clone(&self.auth_config),
             auth_config_flags: self.auth_config_flags,
             entitlements: None,
+        }
+    }
+
+    pub fn retire_entitlements(&self) {
+        if let Some(stage) = &self.entitlements {
+            stage.resolver.retire();
+        }
+    }
+
+    pub fn write_entitlement_metrics(&self, out: &mut String) {
+        if let Some(stage) = &self.entitlements {
+            stage.resolver.write_metrics(out);
         }
     }
 

@@ -110,6 +110,8 @@ impl ResolvedAuthConfig {
         &self,
         client: &reqwest::Client,
         token: &str,
+        headers: &HeaderMap,
+        check_scope: impl FnOnce(&Role, Option<&str>) -> Result<(), jwt_auth::ResourceError>,
     ) -> Result<(AuthenticateResponse, Option<std::sync::Arc<str>>), jwt_auth::ResourceError> {
         let (policy, jwt) = self
             .mcp_oauth()
@@ -123,6 +125,21 @@ impl ResolvedAuthConfig {
         )
         .await?;
         if let Some(stage) = &self.entitlements {
+            // The stage cannot change role selection. Reject ambiguous input
+            // before either the scope check or session construction.
+            let mut roles = headers.get_all(mokeql_brand::ROLE_SESSION_VARIABLE).iter();
+            let role = roles
+                .next()
+                .map(|value| value.to_str().map(Role::new))
+                .transpose()
+                .map_err(|_| jwt_auth::ResourceError::RoleDenied)?;
+            if roles.next().is_some() {
+                return Err(jwt_auth::ResourceError::RoleDenied);
+            }
+            let selected = identity
+                .get_role_authorization(role.as_ref())
+                .map_err(|_| jwt_auth::ResourceError::RoleDenied)?;
+            check_scope(&selected.role, scope.as_deref())?;
             stage
                 .apply(
                     &mut identity,
@@ -147,6 +164,10 @@ impl ResolvedAuthConfig {
             auth: std::sync::Arc::downgrade(&self.auth_config),
             flags: self.auth_config_flags,
         }
+    }
+
+    pub fn auth_config_flags(&self) -> AuthConfigFlags {
+        self.auth_config_flags
     }
 
     pub fn auth_config(&self) -> &AuthConfig {
@@ -435,7 +456,7 @@ impl<T: Display> Display for SeparatedBy<T> {
 pub struct ResolvedAuthConfig {
     entitlements: Option<std::sync::Arc<entitlements::EntitlementStage>>,
     auth_config: std::sync::Arc<AuthConfig>,
-    pub auth_config_flags: AuthConfigFlags,
+    auth_config_flags: AuthConfigFlags,
 }
 
 /// Reload can share fixed keys across live generations. This handle cannot

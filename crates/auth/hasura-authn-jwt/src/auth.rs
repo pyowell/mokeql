@@ -147,6 +147,8 @@ pub enum ResourceError {
     EntitlementsTooLarge,
     #[error("Role denied")]
     RoleDenied,
+    #[error("Insufficient scope")]
+    InsufficientScope(String),
     #[error("Verification keys unavailable")]
     Unavailable,
 }

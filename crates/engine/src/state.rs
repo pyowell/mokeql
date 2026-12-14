@@ -1,8 +1,9 @@
 // MokeQL modified this upstream file: builds the MCP catalog and optional result cache beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext; binds entitlement sources before publication
 mod entitlements;
 use crate::{EngineState, StartupError};
+pub(crate) use authn::ResolvedAuthConfig;
 use engine_types::{ExposeInternalErrors, HttpContext};
-use hasura_authn::{self as authn, ResolvedAuthConfig};
+use hasura_authn as authn;
 use std::fmt::Display;
 use std::path::Path;
 use std::sync::Arc;
@@ -165,7 +166,7 @@ fn resolve(
     let auth = if let Some(provider) = extensions.provider.take() {
         let (configured, warnings) = EngineState::bind_entitlements(
             resolved_auth_config,
-            provider,
+            &provider,
             &resolved_metadata,
             directory,
             1,

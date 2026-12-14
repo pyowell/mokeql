@@ -6,12 +6,13 @@ use sources::{auth, graph, headers, model_input, state};
 
 #[cfg(unix)]
 #[test]
-fn startup_refuses_a_provider_without_the_experimental_flag() {
+fn startup_refuses_an_invalid_cache_even_without_the_experimental_flag() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("auth.json"), auth().to_string()).unwrap();
-    let input = graph(&json!({"file":{"path":"access.json"}}));
+    let mut input = graph(&json!({"file":{"path":"access.json"}}));
+    input["supergraph"]["objects"][0]["definition"]["ttlSeconds"] = json!(29);
     std::fs::write(dir.path().join("metadata.json"), input.to_string()).unwrap();
     std::fs::write(dir.path().join("access.json"), "{}").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_mokeql"))
@@ -48,10 +49,7 @@ fn startup_refuses_a_provider_without_the_experimental_flag() {
         1
     );
     let message = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        message.contains("EntitlementProvider is experimental"),
-        "{message}"
-    );
+    assert!(message.contains("ttlSeconds"), "{message}");
 }
 
 #[test]
@@ -97,6 +95,42 @@ async fn file_replaces_claims_with_only_the_verified_users_rows() {
             .unwrap(),
         json!(["7"])
     );
+}
+
+#[test]
+fn provider_cache_limits_are_checked_at_load() {
+    let mut input = sources::file_input();
+    for (field, value, valid) in [
+        ("ttlSeconds", 29, false),
+        ("ttlSeconds", 30, true),
+        ("ttlSeconds", 60, true),
+        ("ttlSeconds", 61, false),
+        ("cacheBytes", 0, true),
+        ("cacheBytes", 33_554_433, false),
+    ] {
+        input["supergraph"]["objects"][0]["definition"][field] = json!(value);
+        assert_eq!(
+            mokeql_metadata::parse(&input.to_string()).is_ok(),
+            valid,
+            "{field}={value}"
+        );
+        input["supergraph"]["objects"][0]["definition"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+    }
+}
+
+#[test]
+fn extensions_cannot_discard_an_unbound_provider() {
+    let (metadata, extensions) =
+        mokeql_metadata::parse(&sources::file_input().to_string()).unwrap();
+    let (resolved, _) = metadata_resolve::resolve(
+        metadata,
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .unwrap();
+    assert!(extensions.resolve(&resolved).is_err());
 }
 
 #[test]
@@ -447,6 +481,8 @@ async fn repeated_token_reads_again_and_never_falls_back_on_incomplete_or_unavai
     ))
     .await;
     let mut input = model_input(address);
+    // The emergency switch bypasses reuse without bypassing authorization.
+    input["supergraph"]["objects"][0]["definition"]["cacheBytes"] = json!(0);
     input["supergraph"]["objects"][0]["definition"]["maxEntriesPerUser"] = json!(1);
     let engine = state(&input).unwrap();
     for list in [json!(["7"]), json!([])] {
@@ -564,11 +600,27 @@ async fn paired_source_latency() {
     let address = sources::connector().await;
     let mut control = model_input(address);
     control.as_object_mut().unwrap().remove("supergraph");
+    let large = in_process::serve(axum::Router::new().route(
+        "/query",
+        axum::routing::post(|| async {
+            axum::Json(json!([{"rows":vec![json!({"id":"7","userId":"user-7"});1000]}]))
+        }),
+    ))
+    .await;
+    let uncached = |mut input: Value| {
+        input["supergraph"]["objects"][0]["definition"]["cacheBytes"] = json!(0);
+        input
+    };
     let mut arms = Vec::new();
     for (name, input) in [
         ("control", control.clone()),
-        ("file", sources::file_input()),
-        ("model", model_input(address)),
+        ("file off", uncached(sources::file_input())),
+        ("file miss", sources::file_input()),
+        ("file hit", sources::file_input()),
+        ("model off", uncached(model_input(address))),
+        ("model miss", model_input(address)),
+        ("model hit", model_input(address)),
+        ("large hit", model_input(large)),
         ("control twin", control),
     ] {
         let app = engine::get_base_routes(state(&input).unwrap(), 4096);
@@ -585,18 +637,30 @@ async fn paired_source_latency() {
             .unwrap();
         });
         let client = reqwest::Client::new();
-        let request = client
-            .post(format!("http://{addr}/graphql"))
-            .headers(headers())
-            .json(&json!({"query":"{ __typename }"}))
-            .build()
-            .unwrap();
-        arms.push((name, client, request, Vec::new()));
+        // Three rotating markers, all warm in the JWT verifier, exceed the two
+        // live markers on the grant. Misses include lookup and publication.
+        let requests = (0..if name.ends_with("miss") { 3 } else { 1 })
+            .map(|nonce| {
+                let mut headers = headers();
+                headers.insert(
+                    "authorization",
+                    format!("Bearer {}", fixture::token(nonce)).parse().unwrap(),
+                );
+                client
+                    .post(format!("http://{addr}/graphql"))
+                    .headers(headers)
+                    .json(&json!({"query":"{ __typename }"}))
+                    .build()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        arms.push((name, client, requests, Vec::new()));
     }
     for round in 0..2_100 {
-        for offset in 0..4 {
-            let (_, client, request, times) = &mut arms[(round + offset) % 4];
-            let request = request.try_clone().unwrap();
+        let count = arms.len();
+        for offset in 0..count {
+            let (_, client, request, times) = &mut arms[(round + offset) % count];
+            let request = request[round % request.len()].try_clone().unwrap();
             let start = Instant::now();
             let bytes = client
                 .execute(request)
@@ -665,4 +729,433 @@ fn one_issuer_per_index_and_no_auth_replacement_after_validation() {
     ambiguous["definition"]["alternativeModes"] =
         json!([{"identifier":"other","config":alternative}]);
     assert!(resolve(&ambiguous).is_err());
+}
+
+#[tokio::test]
+async fn concurrent_misses_and_a_warm_hit_read_the_model_once() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let address = in_process::serve(axum::Router::new().route(
+        "/query",
+        axum::routing::post(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            async { axum::Json(json!([{"rows":[{"id":"7","userId":"user-7"}]}])) }
+        }),
+    ))
+    .await;
+    let engine = state(&model_input(address)).unwrap();
+    let request = headers();
+    let read = || fixture::authorize(&engine, &request);
+    let (a, b, c) = tokio::join!(read(), read(), read());
+    let first = a.unwrap();
+    assert_eq!(first, b.unwrap());
+    assert_eq!(first, c.unwrap());
+    assert_eq!(first, read().await.unwrap());
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    // A zero storage budget must still protect the source from a stampede.
+    let mut graph = model_input(address);
+    graph["supergraph"]["objects"][0]["definition"]["cacheBytes"] = json!(0);
+    let uncached = state(&graph).unwrap();
+    let read = || fixture::authorize(&uncached, &request);
+    let (a, b) = tokio::join!(read(), read());
+    assert_eq!(a.unwrap(), b.unwrap());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    read().await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert!(
+        metrics(&uncached)
+            .await
+            .contains("mokeql_entitlement_entries 0\n")
+    );
+}
+
+/// Spec 02, H5. Superposing equal-rate independent Poisson processes gives
+/// exponential gaps at the aggregate rate and uniform independent subjects.
+/// Compare the TTL ceiling with 32 MiB at the measured one-row weight.
+#[tokio::test]
+#[ignore = "on-demand routing simulation, no network or fleet"]
+#[allow(clippy::print_stderr)]
+async fn entitlement_hit_ratio() {
+    use std::collections::VecDeque;
+    const USERS: usize = 500_000;
+    let engine = state(&sources::file_input()).unwrap();
+    fixture::authorize(&engine, &headers()).await.unwrap();
+    let weight: usize = metrics(&engine)
+        .await
+        .lines()
+        .find_map(|line| line.strip_prefix("mokeql_entitlement_bytes "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let slots = 32 * 1024 * 1024 / weight;
+    eprintln!("one-row bytes={weight} slots={slots}");
+    for nodes in [1, 10] {
+        for ttl in [30., 60.] {
+            let mut seed = 261_u64;
+            let mut random = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
+            };
+            let mut expiry = vec![0.; nodes * USERS];
+            let mut resident = vec![0.; nodes * USERS];
+            let mut queues = vec![VecDeque::new(); nodes];
+            let (mut total, mut hits, mut bounded) = (0_u64, 0_u64, 0_u64);
+            let mut time = 0.;
+            let mut node = 0;
+            loop {
+                time -= ((f64::from(u32::try_from(random() >> 32).unwrap()) + 1.)
+                    / (f64::from(u32::MAX) + 1.))
+                    .ln()
+                    / 50_000.;
+                if time >= 360. {
+                    break;
+                }
+                let user = node * USERS + usize::try_from(random() % USERS as u64).unwrap();
+                let hit = time < expiry[user];
+                if !hit {
+                    expiry[user] = time + ttl;
+                }
+                let cached = time < resident[user];
+                if !cached {
+                    let queue = &mut queues[node];
+                    // Equal, non-sliding TTLs keep expiry in insertion order.
+                    while let Some(&oldest) = queue.front() {
+                        if queue.len() < slots && resident[oldest] > time {
+                            break;
+                        }
+                        resident[oldest] = 0.;
+                        queue.pop_front();
+                    }
+                    resident[user] = time + ttl;
+                    queue.push_back(user);
+                }
+                if time >= 60. {
+                    total += 1;
+                    hits += u64::from(hit);
+                    bounded += u64::from(cached);
+                }
+                node = (node + 1) % nodes;
+            }
+            assert!(hits >= bounded && bounded > 0);
+            eprintln!(
+                "nodes={nodes} ttl={ttl} requests={total} ttl_hits={hits} bounded_hits={bounded}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_fill_denies_all_waiters_and_retries_next_time() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let address = in_process::serve(axum::Router::new().route(
+        "/query",
+        axum::routing::post(move || {
+            let first = count.fetch_add(1, Ordering::Relaxed) == 0;
+            async move {
+                axum::Json(if first {
+                    json!([{}])
+                } else {
+                    json!([{"rows":[]}])
+                })
+            }
+        }),
+    ))
+    .await;
+    let engine = state(&model_input(address)).unwrap();
+    let request = headers();
+    let read = || fixture::authorize(&engine, &request);
+    let (a, b) = tokio::join!(read(), read());
+    assert_eq!(a.unwrap_err(), fixture::entitlements::Denied::Missing);
+    assert_eq!(b.unwrap_err(), fixture::entitlements::Denied::Missing);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    read().await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let report = metrics(&engine).await;
+    for outcome in ["denied", "success"] {
+        assert!(report.contains(&format!(
+            "mokeql_entitlement_fill_seconds_count{{source=\"model\",outcome=\"{outcome}\"}} 1\n"
+        )));
+    }
+}
+
+async fn cached_read(app: &axum::Router, path: &str, subject: &str, nonce: u8) -> String {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt as _;
+    let mut req = Request::post(path)
+        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            1,
+        ))))
+        .header(
+            "authorization",
+            format!("Bearer {}", fixture::token_for(subject, nonce)),
+        )
+        .header("content-type", "application/json");
+    let body = if path == "/graphql" {
+        json!({"query":"{ notes { id } }"})
+    } else {
+        req = req
+            .header("host", "localhost")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "query_notes");
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_notes",
+            "arguments":{"fields":["id"],"limit":5},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}}}})
+    };
+    let response = app
+        .clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 8192).await.unwrap();
+    let json: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parts.status, 200, "{json}");
+    assert!(
+        json["errors"].is_null() && json["error"].is_null(),
+        "{json}"
+    );
+    parts
+        .headers
+        .get(mokeql_brand::CACHE_HEADER)
+        .unwrap_or_else(|| panic!("no cache header on {path}: {json}"))
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn equal_grants_do_not_share_results_and_rotation_cannot_revive_an_old_list() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    for path in ["/graphql", "/mcp"] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let address = in_process::serve(axum::Router::new().route(
+            "/query",
+            axum::routing::post(move |axum::Json(query): axum::Json<Value>| {
+                let count = count.clone();
+                async move {
+                    if let Some(subject) = query["query"]["predicate"]["value"]["value"].as_str() {
+                        let n = count.fetch_add(1, Ordering::Relaxed);
+                        let id = match n {
+                            0 | 1 => "shared",
+                            2 => "narrow",
+                            _ => "changed",
+                        };
+                        return axum::Json(json!([{"rows":[{"id":id,"userId":subject}]}]));
+                    }
+                    axum::Json(json!([{"rows":[{"id":"row"}]}]))
+                }
+            }),
+        ))
+        .await;
+        let mut input = model_input(address);
+        let objects = input["subgraphs"][0]["objects"].as_array_mut().unwrap();
+        objects.retain(|o| {
+            o["definition"]["name"] != "Articles" && o["definition"]["modelName"] != "Articles"
+        });
+        objects.push(json!({"kind":"CachePolicy","version":"v1","definition":{
+            "target":{"model":"Notes"},"ttl":"120s","mode":"always"
+        }}));
+        let state = state(&input).unwrap();
+        let app = engine::get_base_routes(state.clone(), 8192).merge(engine::get_mcp_route(
+            state,
+            &[],
+            8192,
+        ));
+        let read = |subject, nonce| cached_read(&app, path, subject, nonce);
+        // Both tokens have exactly the same role, user-id claim and grants.
+        assert_eq!(read("a", 1).await, "miss");
+        assert_eq!(read("a", 1).await, "hit");
+        assert_eq!(read("b", 1).await, "miss");
+        assert_eq!(read("b", 1).await, "hit");
+        assert_eq!(read("a", 2).await, "miss");
+        for nonce in [1, 2, 1, 2] {
+            assert_eq!(read("a", nonce).await, "hit");
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        tokio::time::resume();
+        assert_eq!(read("a", 2).await, "miss");
+        assert_eq!(read("a", 1).await, "hit");
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
+    }
+}
+
+async fn metrics(state: &engine::EngineState) -> String {
+    use tower::ServiceExt as _;
+    let response = engine::get_base_routes(state.clone(), 4096)
+        .oneshot(
+            axum::http::Request::get("/metrics")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    String::from_utf8(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn eviction_is_a_miss_and_metrics_do_not_disclose_the_binding() {
+    let mut input = sources::file_input();
+    input["supergraph"]["objects"][0]["definition"]["cacheBytes"] = json!(2048);
+    let engine = state(&input).unwrap();
+    for who in ["user-7", "user-7", "other", "user-7"] {
+        let mut request = headers();
+        request.insert(
+            "authorization",
+            format!("Bearer {}", fixture::token_for(who, 1))
+                .parse()
+                .unwrap(),
+        );
+        fixture::authorize(&engine, &request).await.unwrap();
+    }
+    let body = metrics(&engine).await;
+    let lines = body
+        .lines()
+        .filter(|line| line.starts_with("mokeql_entitlement_"))
+        .collect::<Vec<_>>();
+    for expected in [
+        "entries 1",
+        "hits_total 1",
+        "misses_total 3",
+        "evictions_total 2",
+        "fills_total 3",
+        "fill_seconds_count{source=\"file\",outcome=\"success\"} 3",
+    ] {
+        assert!(
+            lines.contains(&format!("mokeql_entitlement_{expected}").as_str()),
+            "{lines:?}"
+        );
+    }
+    let bytes: usize = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("mokeql_entitlement_bytes "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=2048).contains(&bytes));
+    assert!(lines.iter().any(|l| {
+        l.starts_with("mokeql_entitlement_fill_seconds_sum{source=\"file\",outcome=\"success\"} ")
+    }));
+    for private in [
+        "user",
+        "editor",
+        "directory",
+        "other",
+        "memberships",
+        "projects",
+        "subject",
+        "marker",
+    ] {
+        assert!(!lines.iter().any(|l| l.contains(private)), "{lines:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_late_model_fill_cannot_repopulate_retired_metadata() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let (start, release) = (entered.clone(), resume.clone());
+    let address = in_process::serve(axum::Router::new().route(
+        "/query",
+        axum::routing::post(move || {
+            let (start, release) = (start.clone(), release.clone());
+            async move {
+                start.notify_one();
+                release.notified().await;
+                axum::Json(json!([{"rows":[{"id":"old","userId":"user-7"}]}]))
+            }
+        }),
+    ))
+    .await;
+    let old = state(&model_input(address)).unwrap();
+    let request = headers();
+    let read = fixture::authorize(&old, &request);
+    let retire = async {
+        entered.notified().await;
+        old.auth_config.retire_entitlements();
+        resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(read, retire);
+    assert!(result.is_ok());
+    assert!(
+        metrics(&old)
+            .await
+            .contains("mokeql_entitlement_entries 0\n")
+    );
+    assert!(fixture::authorize(&old, &request).await.is_err());
+}
+
+#[tokio::test]
+async fn webhook_reauthenticates_and_distinguishes_absence_from_a_marker() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let hook = in_process::serve(axum::Router::new().route(
+        "/",
+        axum::routing::get(move || {
+            let i = count.fetch_add(1, Ordering::Relaxed);
+            async move {
+                let mut reply =
+                    json!({"x-mokeql-role":"user","x-mokeql-principal":{"subject":"user-7"}});
+                if i == 2 || i == 4 {
+                    reply["x-mokeql-token-marker"] = json!("trusted");
+                }
+                axum::Json(reply)
+            }
+        }),
+    ))
+    .await;
+    let config = json!({"version":"v3","definition":{"mode":{"webhook":{
+        "method":"GET","principalIssuer":"directory","url":{"value":format!("http://{hook}/")}
+    }}}});
+    let state = engine::EngineState::from_metadata_at(
+        &sources::file_input().to_string(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        &config.to_string(),
+        &metadata_resolve::configuration::Configuration::default(),
+        engine_types::ExposeInternalErrors::Expose,
+        mokeql_brand::AUTH_MODE_HEADER.into(),
+        1_000_000,
+        true,
+    )
+    .unwrap();
+    for _ in 0..5 {
+        fixture::authorize(&state, &headers()).await.unwrap();
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 5);
+    let output = metrics(&state).await;
+    assert!(output.contains("mokeql_entitlement_hits_total 3\n"));
+    assert!(output.contains("mokeql_entitlement_fills_total 2\n"));
 }

@@ -177,7 +177,7 @@ fn key(
         &operation,
         &args,
         &session.role.0,
-        &session.variables,
+        &session.variables.result_key(),
         runtime.header_names().filter(|n| headers.contains_key(*n)),
         headers,
     )

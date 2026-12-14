@@ -163,12 +163,17 @@ pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>)
     if !connection.context.auth_config.has_entitlements() {
         return true;
     }
-    let state = connection.protocol_init_state.read().await;
-    if matches!(*state, ConnectionInitState::NotInitialized) {
+    // Initialization is single-assignment. Snapshot only headers for I/O,
+    // then compare against the original binding under a fresh read guard.
+    let headers = match &*connection.protocol_init_state.read().await {
+        ConnectionInitState::Initialized { headers, .. } => Some(headers.clone()),
+        ConnectionInitState::NotInitialized => None,
+    };
+    let Some(headers) = headers else {
         connection.send(ws::Message::unauthorized()).await;
         return false;
-    }
-    if still_authorized(&connection.context, &state).await {
+    };
+    if still_authorized(connection, &headers).await {
         return true;
     }
     connection.send(ws::Message::forbidden()).await;
@@ -176,17 +181,10 @@ pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>)
 }
 
 async fn still_authorized<M: WebSocketMetrics>(
-    context: &ws::Context<M>,
-    state: &ConnectionInitState,
+    connection: &ws::Connection<M>,
+    headers: &http::HeaderMap,
 ) -> bool {
-    let ConnectionInitState::Initialized {
-        session,
-        headers,
-        principal: Some(principal),
-    } = state
-    else {
-        return false;
-    };
+    let context = &connection.context;
     let Ok(auth) = authenticate(
         headers,
         &context.http_context.client,
@@ -194,6 +192,15 @@ async fn still_authorized<M: WebSocketMetrics>(
         &context.auth_mode_header,
     )
     .await
+    else {
+        return false;
+    };
+    let state = connection.protocol_init_state.read().await;
+    let ConnectionInitState::Initialized {
+        session,
+        principal: Some(principal),
+        ..
+    } = &*state
     else {
         return false;
     };

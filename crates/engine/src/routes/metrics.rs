@@ -18,6 +18,7 @@ use axum::response::IntoResponse;
 
 #[derive(Clone)]
 pub(super) struct Metrics {
+    pub auth: Arc<crate::state::ResolvedAuthConfig>,
     pub flights: Option<Arc<coalesce::ndc::NdcFlights>>,
     pub cache: Option<Arc<mcp::ResultCache>>,
     pub role_labels: bool,
@@ -26,6 +27,7 @@ pub(super) struct Metrics {
 pub(super) async fn handle_metrics(State(metrics): State<Metrics>) -> impl IntoResponse {
     let mut body = String::new();
     authn_jwt::metrics::write_prometheus(&mut body);
+    metrics.auth.write_entitlement_metrics(&mut body);
     crate::admission_control::write_prometheus(&mut body);
     crate::serve::write_prometheus(&mut body);
     crate::serve::audit::write_prometheus(&mut body);

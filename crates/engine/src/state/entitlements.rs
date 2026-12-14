@@ -1,4 +1,5 @@
 //! Per-generation source binding. Only the authenticated principal selects rows.
+mod cache;
 mod model;
 use super::{EngineState, Path, ResolvedAuthConfig, authn};
 use anyhow::{Result, ensure};
@@ -13,7 +14,7 @@ use std::{collections::BTreeMap, io::Read as _};
 impl EngineState {
     pub fn bind_entitlements(
         auth: ResolvedAuthConfig,
-        provider: Provider,
+        provider: &Provider,
         metadata: &metadata_resolve::Metadata,
         directory: &Path,
         generation: u64,
@@ -30,17 +31,27 @@ impl EngineState {
         let targets = || names.iter().map(String::as_str);
         EntitlementStage::validate_targets(targets()).map_err(anyhow::Error::msg)?;
         let issuer = auth.entitlement_issuer().map_err(anyhow::Error::msg)?;
-        let stage = match provider.source {
-            Source::File { path } => {
-                let file = FileSource::load(directory, &path, issuer, &provider.mapping, limits)?;
-                EntitlementStage::new(generation, targets(), file)
-            }
-            Source::Model(ref model) => {
-                let db = model::Database::new(metadata, model, issuer, &provider, limits)?;
-                EntitlementStage::new(generation, targets(), db)
-            }
-        }
-        .map_err(anyhow::Error::msg)?;
+        let (source, kind): (Box<dyn EntitlementResolver>, _) = match &provider.source {
+            Source::File { path } => (
+                Box::new(FileSource::load(
+                    directory,
+                    path,
+                    issuer,
+                    &provider.mapping,
+                    limits,
+                )?),
+                "file",
+            ),
+            Source::Model(model) => (
+                Box::new(model::Database::new(
+                    metadata, model, issuer, provider, limits,
+                )?),
+                "model",
+            ),
+        };
+        let cache = cache::Cache::new(source, kind, provider);
+        let stage =
+            EntitlementStage::new(generation, targets(), cache).map_err(anyhow::Error::msg)?;
         auth.with_entitlements(stage).map_err(anyhow::Error::msg)
     }
 }

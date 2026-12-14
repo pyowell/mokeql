@@ -49,8 +49,8 @@ pub(super) fn routes(
         metadata,
         role_scopes,
     });
-    let protected = post(handle_mcp)
-        .route_layer(from_fn_with_state(context.clone(), check_scope))
+    let protected = crate::routes::scope_results(state, post(handle_mcp))
+        .route_layer(from_fn_with_state(context.clone(), check_session_scope))
         .route_layer(from_fn_with_state(
             WithMiddlewareErrorConverter::new((), |_| denied()),
             resolve_session,
@@ -71,17 +71,6 @@ struct Protection {
     state: EngineState,
     metadata: reqwest::Url,
     role_scopes: Option<HashMap<Role, String>>,
-}
-
-#[derive(Clone)]
-struct Grant(Option<Arc<str>>);
-
-impl Grant {
-    fn includes(&self, scope: &str) -> bool {
-        self.0
-            .as_deref()
-            .is_some_and(|granted| granted.split(' ').any(|item| item == scope))
-    }
 }
 
 async fn authenticate(
@@ -114,20 +103,22 @@ async fn authenticate(
     if !scheme.eq_ignore_ascii_case("Bearer") {
         return reject(metadata, Rejection::InvalidToken);
     }
-    let verified =
-        tracing_util::global_tracer()
-            .in_span_async(
-                "authentication_middleware",
-                "Authentication middleware",
-                SpanVisibility::Internal,
-                || {
-                    Box::pin(state.auth_config.authenticate_mcp(
-                        &state.http_context.client,
-                        token.trim_start_matches(' '),
-                    ))
-                },
-            )
-            .await;
+    let headers = request.headers();
+    let verified = tracing_util::global_tracer()
+        .in_span_async(
+            "authentication_middleware",
+            "Authentication middleware",
+            SpanVisibility::Internal,
+            || {
+                Box::pin(state.auth_config.authenticate_mcp(
+                    &state.http_context.client,
+                    token.trim_start_matches(' '),
+                    headers,
+                    |role, scope| check_scope(&context, role, scope),
+                ))
+            },
+        )
+        .await;
     let (auth, scope) = match verified {
         Ok(verified) => verified,
         Err(error @ (ResourceError::EntitlementDenied | ResourceError::EntitlementsTooLarge)) => {
@@ -136,6 +127,9 @@ async fn authenticate(
                 message: error.to_string(),
                 is_internal: false,
             });
+        }
+        Err(ResourceError::InsufficientScope(required)) => {
+            return reject(metadata, Rejection::Insufficient(&required));
         }
         Err(ResourceError::RoleDenied) => return denied(),
         Err(ResourceError::Unavailable) => {
@@ -213,7 +207,35 @@ fn reject(metadata: &reqwest::Url, reason: Rejection<'_>) -> Response {
     response
 }
 
-async fn check_scope(
+fn check_scope(
+    context: &Protection,
+    role: &Role,
+    scope: Option<&str>,
+) -> Result<(), ResourceError> {
+    let includes = |required: &str| {
+        scope.is_some_and(|granted| granted.split(' ').any(|item| item == required))
+    };
+    let extra = if let Some(mappings) = &context.role_scopes {
+        let Some(mapping) = mappings.get(role) else {
+            return Err(ResourceError::RoleDenied);
+        };
+        Some(mapping.as_str()).filter(|s| *s != READ)
+    } else {
+        None
+    };
+    if !includes(READ) || extra.is_some_and(|s| !includes(s)) {
+        let required = extra.map_or_else(|| READ.to_owned(), |scope| format!("{READ} {scope}"));
+        return Err(ResourceError::InsufficientScope(required));
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct Grant(Option<Arc<str>>);
+
+// Keep the existing final check on the actual Session, including on routes
+// without a provider. The earlier check avoids I/O on rejected credentials.
+async fn check_session_scope(
     State(context): State<Arc<Protection>>,
     request: Request,
     next: Next,
@@ -223,18 +245,11 @@ async fn check_scope(
         .get::<Session>()
         .expect("session resolved");
     let grant = request.extensions().get::<Grant>().expect("authenticated");
-
-    let extra = if let Some(mappings) = &context.role_scopes {
-        let Some(mapping) = mappings.get(&session.role) else {
-            return denied();
-        };
-        Some(mapping.as_str()).filter(|s| *s != READ)
-    } else {
-        None
-    };
-    if !grant.includes(READ) || extra.is_some_and(|s| !grant.includes(s)) {
-        let required = extra.map_or_else(|| READ.to_owned(), |scope| format!("{READ} {scope}"));
-        return reject(&context.metadata, Rejection::Insufficient(&required));
+    match check_scope(&context, &session.role, grant.0.as_deref()) {
+        Ok(()) => next.run(request).await,
+        Err(ResourceError::InsufficientScope(required)) => {
+            reject(&context.metadata, Rejection::Insufficient(&required))
+        }
+        Err(_) => denied(),
     }
-    next.run(request).await
 }
