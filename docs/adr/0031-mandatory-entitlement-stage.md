@@ -18,10 +18,11 @@ list on the server and uses the existing v3 permission rules.
   `x-mokeql-user-id`) and the claims needed to select an allowed role.
   Signature, issuer, audience, time and OAuth scope checks still apply.
 - Run a **mandatory entitlement stage** immediately after every successful
-  token validation, including verified-token cache hits. Every auth path
-  enters it, including webhook, noAuth and stdio.
-- Read the entitlement cache. Only a miss, an expired TTL or a new token
-  triggers a source lookup. Store or refresh the result from a separate
+  token validation, including [verified-token cache](0020/as-built/156-verified-token-cache.md)
+  hits. Every auth path enters it, including webhook, noAuth and stdio.
+- Read the per-user **entitlement cache** (the node-local cache of each
+  principal's resolved entitlements). Only a miss, an expired TTL or a
+  new token triggers a source lookup. Store or refresh the result from a separate
   user-ID-parameterized query against a model on a configured connector,
   an API endpoint or a file loaded with metadata.
 - Map entitlements only to `x-mokeql-*` session variables. Stage values
@@ -235,20 +236,22 @@ mandatory regardless of this option.
 
 ## For Paul to confirm
 
-These defaults are proposals.
+These defaults and questions are open.
 
 1. **Failure.** Fail closed on missing identity or failed resolution without a fresh exact hit. Paul can change this default.
 2. **Freshness.** Start at 30 seconds in the proposed 30–60 second range, plus explicit invalidation where supported. Start with a 500 ms source deadline.
 3. **Sources.** Ship database model and file first, API second.
 4. **Size.** Cap the complete mapped output per user at 64 KiB of compact UTF-8 JSON or 1,000 scalar entries across all variables, whichever comes first. Deny with `ENTITLEMENTS_TOO_LARGE` on overflow. Never truncate. For larger lists or expensive `_in` plans, use a relationship predicate against membership rows or a maintained snapshot table keyed by user ID.
-5. **ADR 0020 exception.** Give the entitlement cache a short TTL, no affinity and a 32 MiB cap per node covering keys, values and bookkeeping across metadata versions. At [spec 02's 500,000-session target](../spec/02-north-star-and-latency-budget.md), that fits about 512 users per node at the 64 KiB maximum before overhead. Eviction causes a miss. For a database or API source, a miss costs one source round trip.
+5. **ADR 0020 exception.** Give the entitlement cache a short TTL, no affinity and a 32 MiB cap per node covering keys, values and bookkeeping across metadata versions.
+
+   Is 32 MiB enough for [spec 02's 500,000-session target](../spec/02-north-star-and-latency-budget.md)? With [round-robin routing](0020-session-and-cache-model-for-high-concurrency.md), every node sees every session. For 500,000 distinct users, that leaves about 67 bytes per user, less than a typical full key. At 1 KiB per entry, a node holds about 32,000 users. At the 64 KiB maximum, it holds about 512 before overhead. With requests spread evenly across users, most would miss. A database or API miss costs one source round trip.
 
    Under this proposal, only absence of a provider switches off the entitlement cache. That departs from [#255](https://github.com/pyowell/mokeql/issues/255) (“with an off switch”) and the `enabled: false` precedent of the [verified-token cache](0020/as-built/156-verified-token-cache.md). Should operators be able to disable the entitlement cache independently and read the source on every request? Either way, a configured stage cannot be bypassed.
 
 6. **Stdio identity.** Use a dedicated configured local principal bound by a trusted launcher. A fixed role alone is insufficient. Settle this together with [working sets](https://github.com/pyowell/mokeql/issues/239), ADR 0029's “For Paul to confirm” item 1.
 7. **New token.** Key by issuer-scoped user ID, provider, metadata version and token marker or explicit absence. Sessions today retain neither `jti` nor `iat`. For JWTs verified by the engine, carry a digest of the full verified token on verification hits and misses, outside Session. This distinguishes tokens even without [unique JWT IDs](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.7) or with equal issue times. For all webhook authentication, including opaque tokens and JWTs verified by the webhook, use a trusted marker returned by the webhook or rely on TTL alone. Tokenless paths use no marker.
 8. **UI.** Defer. There is no console today. A later editor needs a choice between a protected management API and reviewed metadata file writes with reload, plus authorized, audited test-as-user.
-9. **Revocation.** Under the [revocation rule](#cache-and-permission-changes), a source that cannot signal changes before they take effect cannot back working sets or writes that depend on its entitlements. This includes the proposed first database-model source, which relies on TTL alone. Is that restriction acceptable?
+9. **Revocation.** Under the [revocation rule](#cache-and-permission-changes), a source that cannot signal changes before they take effect cannot back working sets or writes that depend on its entitlements. This includes the proposed first database-model source because no invalidation signal is designed for it. Is that restriction acceptable?
 10. **Two live tokens and single-user invalidation.** If one user alternates between two live tokens with distinct markers, the proposed single slot per principal forces a source read on every switch. How should the entitlement cache handle both tokens without reviving stale entitlements? How should a change for one user invalidate that user's entries without advancing the deployment-wide metadata version and retiring all working sets? Both questions remain open in [#261](https://github.com/pyowell/mokeql/issues/261).
 
 ## Proposed build tickets
@@ -265,7 +268,7 @@ Letters refer to this table.
 | F. Document a webhook pilot (optional) | Show how to trial the filters with a trusted webhook and migrate to the mandatory stage. | A and B | The guide demonstrates narrow and empty lists, spoof resistance and provider precedence. |
 | G. Edit permissions (deferred) | Choose the management path and design authorized test-as-user. | E and Paul's UI approval | Reviewed edits validate before publication and every impersonation is attributable. |
 
-Build tickets filed: #259–#264 (G deferred).
+Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B #260](https://github.com/pyowell/mokeql/issues/260), [C #261](https://github.com/pyowell/mokeql/issues/261), [D #262](https://github.com/pyowell/mokeql/issues/262), [E #263](https://github.com/pyowell/mokeql/issues/263), [F #264](https://github.com/pyowell/mokeql/issues/264). G is deferred.
 
 ## Notes as built
 

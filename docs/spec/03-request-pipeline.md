@@ -14,7 +14,7 @@ The upstream v3 GraphQL path as it runs today (`graphql/frontend/src/query.rs`, 
 | Likely cost | Hypothesis: webhook auth and any plugin add a full HTTP round trip per request and dominate small queries. JWT is CPU only. |
 | Optimize | Prefer JWT. Keep plugins off the hot path. Cache JWKS (whether upstream already does is unverified). Webhook result caching only with a short TTL keyed by token hash. |
 
-**Phase 6** ([ADR 0031](../adr/0031-mandatory-entitlement-stage.md#where-the-stage-runs)). Validate credentials → identity → mandatory entitlement stage → Session → plan. Run immediately after validation, including verified-token cache hits, before any result lookup. Webhook and OAuth enter the same stage. For tokenless noAuth and stdio, [open choice 6](../adr/0031-mandatory-entitlement-stage.md#for-paul-to-confirm) proposes using a configured identity on each request. Without a provider the only cost is a branch.
+**Phase 6** ([ADR 0031](../adr/0031-mandatory-entitlement-stage.md#where-the-stage-runs)). Validate credentials → identity → mandatory entitlement stage → Session → plan. Run immediately after validation, including verified-token cache hits, before any result lookup. Webhook and OAuth enter the same stage. Tokenless noAuth and stdio enter the same stage on each request. The identity they enter with is proposed: a dedicated configured identity for noAuth (the [path table](../adr/0031-mandatory-entitlement-stage.md#where-the-stage-runs)) and a launcher-bound local principal for stdio ([open choice 6](../adr/0031-mandatory-entitlement-stage.md#for-paul-to-confirm)). Without a provider the only cost is a branch.
 
 ### 2. Parse
 
