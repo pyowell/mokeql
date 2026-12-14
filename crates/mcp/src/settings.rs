@@ -120,6 +120,26 @@ pub enum ToolMode {
     PerModel,
 }
 
+/// A resolved procedure and all its declared effects. Never a read tool.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WriteGrant {
+    pub command: Qualified<CommandName>,
+    pub touches: BTreeSet<Qualified<ModelName>>,
+    pub destructive: bool,
+}
+
+impl WriteGrant {
+    /// Preserve OpenDD spelling. V1 function tools collapse consecutive
+    /// underscores and no model or compact tool has the `write_` prefix.
+    pub fn tool_name(&self) -> Result<String, &'static str> {
+        let name = format!("write_{}__{}", self.command.subgraph, self.command.name);
+        if name.len() > crate::names::MAX_TOOL_NAME {
+            return Err("write tool name exceeds the MCP limit of 128 characters");
+        }
+        Ok(name)
+    }
+}
+
 /// What `Catalog::new` builds with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpSettings {
@@ -143,6 +163,8 @@ pub struct McpSettings {
     /// Exposure can only remove models and commands from a role's view.
     pub excluded_models: BTreeSet<Qualified<ModelName>>,
     pub excluded_commands: BTreeSet<Qualified<CommandName>>,
+    /// Only set on role overrides. Keyed by the reserved tool name.
+    pub write_procedures: BTreeMap<String, Arc<WriteGrant>>,
 }
 
 impl McpSettings {
@@ -161,6 +183,7 @@ impl Default for McpSettings {
             context: Arc::default(),
             excluded_models: BTreeSet::new(),
             excluded_commands: BTreeSet::new(),
+            write_procedures: BTreeMap::new(),
             tool_mode: Self::DEFAULT_TOOL_MODE,
             compact_threshold: Self::DEFAULT_COMPACT_THRESHOLD,
             default_limit: Self::DEFAULT_LIMIT,

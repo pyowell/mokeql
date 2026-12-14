@@ -363,7 +363,7 @@ mod unix {
             .map_err(|_| "metadata validation")?;
         let settings = extensions
             .resolve(&resolved)
-            .map_err(|_| "MokeQL kind validation")?;
+            .map_err(|err| mokeql_metadata::validation_stage(&err))?;
         let resolved_metadata = Arc::new(resolved);
         // Both catalog builders and GraphQL read the resolved metadata.
         // Overlap those independent walks within this one candidate. Scope

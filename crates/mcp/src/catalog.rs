@@ -428,7 +428,7 @@ impl RoleCatalog {
                 name.filter(|_| prompts.is_some()),
             ),
             prompts,
-            tools_list: Prebuilt::result(&[("tools", tools_array)], settings),
+            tools_list: Prebuilt::tools_list(tools_array, settings, name),
             resources_list: Prebuilt::scoped_result(
                 &[("resources", resources.list)],
                 settings,
@@ -484,7 +484,7 @@ const RESULT_TYPE: &[u8] = br#"{"resultType":"complete""#;
 pub(crate) struct Prebuilt {
     /// The bytes after `"result":`.
     pub body: Bytes,
-    /// SHA-256 of the visible bytes, scoped to the role for prompts and skills.
+    /// SHA-256 of the visible bytes and any role or policy scope.
     pub etag: HeaderValue,
     /// Where in `body` the method's own members are: between `resultType`
     /// and `ttlMs`, without the commas around them.
@@ -492,6 +492,23 @@ pub(crate) struct Prebuilt {
 }
 
 impl Prebuilt {
+    fn tools_list(tools: Vec<u8>, settings: &McpSettings, role: Option<&Role>) -> Self {
+        let members = [("tools", tools)];
+        if settings.write_procedures.is_empty() || role.is_none() {
+            return Self::result(&members, settings);
+        }
+        // Explicit overrides already isolate the model/card build keys. The
+        // validator must also distinguish policies across catalog generations.
+        // Only the read-only variant exists until write discovery is enabled.
+        let mut hasher = Sha256::new();
+        hasher.update(b"tools/list:read-only\0");
+        hasher.update(
+            serde_json::to_vec(&(role, &settings.write_procedures))
+                .expect("qualified write grants serialize"),
+        );
+        Self::hashed_result(&members, settings, hasher)
+    }
+
     /// `members` (each a key and its value's JSON) with what every 2026-07-28
     /// result of a cacheable method carries around them: `resultType` first,
     /// then `ttlMs`, `cacheScope` and the server's identity. `cacheScope` is
@@ -509,6 +526,15 @@ impl Prebuilt {
         settings: &McpSettings,
         role: Option<&Role>,
     ) -> Self {
+        let mut hasher = Sha256::new();
+        if let Some(role) = role {
+            hasher.update(role.0.as_bytes());
+            hasher.update([0]);
+        }
+        Self::hashed_result(members, settings, hasher)
+    }
+
+    fn hashed_result(members: &[(&str, Vec<u8>)], settings: &McpSettings, hasher: Sha256) -> Self {
         let size: usize = members.iter().map(|(_, value)| value.len() + 32).sum();
         let mut body = Vec::with_capacity(size + 192);
         body.extend_from_slice(RESULT_TYPE);
@@ -531,11 +557,6 @@ impl Prebuilt {
         )
         .expect("writing to a Vec");
         body.push(b'}');
-        let mut hasher = Sha256::new();
-        if let Some(role) = role {
-            hasher.update(role.0.as_bytes());
-            hasher.update([0]);
-        }
         let digest = hasher.chain_update(&body).finalize();
         let mut etag = String::with_capacity(2 + 2 * digest.len());
         etag.push('"');

@@ -1334,3 +1334,32 @@ async fn mcp_config_alone_changes_discovery_on_the_same_socket() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn rejected_write_grant_keeps_the_last_valid_catalog() {
+    let mut graph = graph();
+    let engine = Engine::start(&graph, "editor").await;
+    let mut socket = engine.connect().await;
+    configure(
+        &mut graph,
+        &json!({"compactThreshold":0, "roles":{"editor":{"writeProcedures":[]}}}),
+    );
+    engine.reload(&graph, 2).await;
+    let before = tools(&mut socket).await;
+    assert_eq!(before.1[0]["name"], "list_models");
+
+    configure(
+        &mut graph,
+        &json!({"roles":{"editor":{"writeProcedures":[{
+            "command":"default:PrivateMarker", "touches":["default:Notes"]
+        }]}}}),
+    );
+    engine.replace(graph.to_string());
+    engine.signal(Signal::HUP);
+    engine.wait_for("metadata reload failed", 1).await;
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 2);
+    assert_eq!(tools(&mut socket).await, before);
+    let log = engine.log();
+    assert!(!log.contains("PrivateMarker"));
+    assert!(log.contains("writeProcedures") && log.contains("unknown command"));
+}
