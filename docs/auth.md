@@ -26,6 +26,7 @@ and MCP catalogs keep their current behavior.
 
 ## Webhook and local identity
 
+See [Trial entitlement filters with a trusted webhook](guides/entitlements-webhook-pilot.md) for a GraphQL example and migration to a provider.
 For either webhook format, set `principalIssuer` in the webhook configuration.
 It must differ from every JWT issuer. Return `x-mokeql-principal` with a
 `subject` only. An optional response `issuer` must match the configured value.
