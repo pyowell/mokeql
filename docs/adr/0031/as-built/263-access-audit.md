@@ -36,15 +36,17 @@ tags before result reuse or connector dispatch. This duplicates some
 frontend work on the audited path. It covers result hits without storing
 per-user tags or requiring a fresh connector plan. GraphQL uses normalized
 IR usage, MCP uses role-visible decoded calls and JSON:API uses its
-typed query. Effective permission predicates contribute their relationship
-targets. WebSocket initialization has no operation. Operations and
+typed query. Model filters and effective model and Command argument
+presets contribute their relationship targets. Compact MCP queries follow
+nested object fields to resolve each relationship. WebSocket initialization has no operation. Operations and
 subscription polls scope their request to the authorization recheck.
 A stage outcome is independent of later session, operation or connector errors.
 
 The [access writer](../../../../crates/engine/src/write_journal/access.rs)
 uses a bounded queue and acknowledges each request after both syncs.
 A weak registry allows overlapping generations to revalidate the same
-locked file pair through its worker. It permits at most 32 live pairs.
+locked file pair. Reload scans the committed prefix on separate read
+handles, then checks the live locks, lengths and failure latch again. It permits at most 32 live pairs.
 A random key per live writer makes guessing low-cardinality entitlement
 sets from archived digests harder. Digests can still correlate equal grants
 within that lifetime. Restrict access to both files.
@@ -52,13 +54,40 @@ within that lifetime. Restrict access to both files.
 ## Paired request latency on boat
 
 Run `cargo test --release --locked -p engine --test access_audit paired_access_latency -- --ignored --nocapture`.
-Three loopback listeners in one release binary serve the same GraphQL
-`{ __typename }` request with a verified JWT and a one-row file source.
-Each uses a persistent client connection. Rotate the first arm every
-round, warm 100 requests and time 2,000 per arm from client send through
-the entire response body. Verify every result and all 2,100 access lines.
-This measures a warm entitlement hit with no data connector. The audited
-arm includes operation resolution and both file syncs.
+The table reports client-observed **p50 / p99 in microseconds** for
+implementation `c6c166b72` against `dea3bd825` as the gate base. No other
+build or benchmark was running in the sandbox during the latency test.
 
-The initial run overlapped compilation. Off measured 195/518 µs at
-p50/p99, on 6,757/15,003 µs and the second off control 236/531 µs.
+| Workload | Off | On | Second off control |
+| --- | ---: | ---: | ---: |
+| GraphQL `__typename` | 158 / 376 | 1,594 / 5,074 | 166 / 379 |
+| GraphQL `notes { id }` | 300 / 513 | 1,724 / 4,085 | 306 / 547 |
+| MCP `query_notes` | 283 / 568 | 1,938 / 8,771 | 291 / 630 |
+
+Three loopback listeners in one release binary use a verified JWT, a
+one-row file source and persistent HTTP connections. Each round rotates
+the starting listener. After 100 warmups, each arm times 2,000 requests
+from client send through the entire response body. The test checks each
+reply and all 2,100 access lines per workload. The two model reads go
+through a synthetic local NDC connector. The first row isolates a warm
+entitlement hit without a connector. The on arm includes operation
+resolution and both syncs.
+
+These figures describe warm, serial requests on this storage. They do
+not measure production disks, concurrent load or the Chinook workload.
+The second off arm checks same-binary variation. The two syncs make
+latency particularly sensitive to load. An earlier GraphQL `__typename`
+run during compilation measured 195 / 518 µs off, 6,757 / 15,003 µs on
+and 236 / 531 µs for its off control.
+
+## Instruction gate
+
+The unmodified `cargo xtask bench-gate` passed on boat with all 135
+baseline cases and 137 head cases nonzero. The largest increase was
+1.789% in `iai_coalesce` against the 3% limit. The worst Tier 1 change
+was 25,995 to 26,020 instructions (+0.096%). MCP tools/list held at
+8,093 and 4,811 (legacy), and uncovered MCP went from 238,508 to
+238,717 (+0.088%). With audit off, the entitlement file source went
+from 90,176 to 90,254 (+0.086%). The two added audit-on cases measured
+99,327 instructions for a hit and 105,653 for a fill. Both freeze the
+maintenance clock and drain the JWT cache before measurement.
