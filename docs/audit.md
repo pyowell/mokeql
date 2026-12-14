@@ -7,6 +7,43 @@ disabled and cause one startup warning without echoing the value.
 Collect JSON lines from stdout separately from the server's ordinary
 startup messages. Keep stdout trace export off when collecting audit records.
 
+## Durable MCP write journal
+
+MCP v1 remains read-only. [Selective writes](adr/0030-selective-mcp-writes.md)
+require a separate journal even with `MOKEQL_AUDIT_LOG=off`. The
+[journal interface](adr/0030/as-built/258-principal-and-journal.md) is
+available for integration. No connector is eligible yet. Setting file paths
+does not enable writes or start a writer on a read-only node.
+
+Before installing a write grant, provision two empty, durable, private
+regular files. Set `MOKEQL_WRITE_JOURNAL` to the JSON Lines file and
+`MOKEQL_WRITE_CHECKPOINT` to the binary checkpoint file. On Unix use mode
+0600, no links and private parent directories. Protect the checkpoint on
+separate storage with independent access controls. Restrict both retention
+and read access separately from HTTP logs. Never rotate a live pair.
+Each checkpoint is the 32-byte BLAKE3 digest of the corresponding complete
+line including its newline. A party able to replace both files can rewrite
+history.
+
+The journal records the issuer and opaque subject, resolved role, qualified
+Command, destructive flag, model tags, metadata revision, transport, phase,
+confirmation, outcome, operation and attempt UUIDs, UTC Unix milliseconds
+and elapsed microseconds. Null marks unresolved identity, role or Command
+and prevents work. Arguments, credentials, rows and free-form errors are
+excluded. Each line is limited to 16 KiB. Names are bounded to 512 bytes
+per part, with at most 128 model tags. No control characters are accepted.
+
+The writer fsyncs each line and its checkpoint before acknowledging it.
+Allow up to 30 seconds to open and verify a pair and two seconds for each
+append. A fault refuses the call and emits a fixed alert. Check
+`mokeql_write_audit_failures_total` on `/metrics` after the first failure.
+Preserve both files for investigation. On restart, an open intent blocks
+further work. A torn outcome can leave only the verified intent available
+for inspection. Restore a verified pair before reconciling. Match the
+operation ID to the connector's transactional receipt and exclude a late
+commit before recording a negative result. Never replay the operation or
+assume rollback from a missing reply.
+
 ## What a record means
 
 An **audit event** describes one HTTP request to `/graphql` or `/mcp`. A joined

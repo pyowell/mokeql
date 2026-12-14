@@ -2295,6 +2295,7 @@ dependencies = [
  "axum-core",
  "axum-ext",
  "base64 0.22.1",
+ "blake3",
  "build-data",
  "bytes",
  "clap",
@@ -2360,6 +2361,7 @@ dependencies = [
  "tower",
  "tower-http",
  "tracing-util",
+ "uuid",
 ]
 
 [[package]]

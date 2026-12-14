@@ -264,3 +264,4 @@ Proposals only, awaiting Paul's approval. Letters refer to rows in this table.
 ## Notes as built
 
 - [As built: Per-role MCP write grants](0030/as-built/257-write-grants.md)
+- [As built: MCP write principal and journal](0030/as-built/258-principal-and-journal.md)

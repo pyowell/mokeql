@@ -29,6 +29,11 @@ pub(super) async fn handle_metrics(State(metrics): State<Metrics>) -> impl IntoR
     crate::admission_control::write_prometheus(&mut body);
     crate::serve::write_prometheus(&mut body);
     crate::serve::audit::write_prometheus(&mut body);
+    let failures = crate::write_journal::failures();
+    if failures != 0 {
+        writeln!(body, "# TYPE mokeql_write_audit_failures_total counter").unwrap();
+        writeln!(body, "mokeql_write_audit_failures_total {failures}").unwrap();
+    }
     if let Some(cache) = metrics.cache {
         cache.write_prometheus(&mut body, metrics.role_labels);
     }

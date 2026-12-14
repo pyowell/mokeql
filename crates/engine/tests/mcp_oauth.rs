@@ -703,3 +703,49 @@ async fn unavailable_keys_do_not_prompt_clients_to_renew_credentials() {
         assert!(!body.to_string().contains(&token));
     }
 }
+
+#[tokio::test]
+async fn protected_discovery_keeps_the_principal_private_on_hits_and_misses() {
+    let auth = config(&issuer().await, true);
+    let (_, mut resolved) = engine::resolve_metadata(
+        include_str!("mokeql_names/metadata.json"),
+        &config("https://issuer.example.org/keys", true).to_string(),
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .unwrap();
+    resolved.auth_config = serde_json::from_value(auth.clone()).unwrap();
+    let client = Client::new();
+    let base = protected(&auth).await;
+    let mut payload = claims();
+    let mut original = None;
+    for subject in [None, Some("opaque-reader"), Some("another-reader")] {
+        if let Some(value) = subject {
+            payload["sub"] = json!(value);
+        }
+        let token = sign(&payload, FIRST, "first");
+        for _ in 0..2 {
+            let (auth, _) = resolved.authenticate_mcp(&client, &token).await.unwrap();
+            assert_eq!(
+                auth.identity.principal().map(|p| (p.issuer(), p.subject())),
+                subject.map(|s| (ISSUER, s))
+            );
+        }
+        let response = post(&client, &base, "tools/list", true)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let etag = response.headers()["etag"].clone();
+        let list = (etag, response.bytes().await.unwrap());
+        assert_eq!(original.get_or_insert_with(|| list.clone()), &list);
+        let spoof = post(&client, &base, "tools/list", true)
+            .bearer_auth(&token)
+            .header("x-mokeql-principal", "forged")
+            .send()
+            .await
+            .unwrap();
+        // Protected session resolution converts every rejection to forbidden.
+        assert_eq!(spoof.status(), StatusCode::FORBIDDEN);
+    }
+}

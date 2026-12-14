@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the example noAuth config sets an x-mokeql-* session variable
+// MokeQL modified this upstream file: the example noAuth config sets an x-mokeql-* session variable and fixed roles carry no principal
 use hasura_authn_core::{JsonSessionVariableValue, Role, SessionVariableName};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,17 @@ pub fn identity_from_config(no_auth_config: &NoAuthConfig) -> hasura_authn_core:
     );
 
     hasura_authn_core::Identity::Specific {
+        principal: None,
         default_role: no_auth_config.role.clone(),
         allowed_roles,
     }
+}
+
+#[test]
+fn a_fixed_role_and_user_variable_supply_no_principal() {
+    assert!(
+        identity_from_config(&NoAuthConfig::example())
+            .principal()
+            .is_none()
+    );
 }

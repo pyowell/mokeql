@@ -1,9 +1,9 @@
-// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3); `nbf` is validated with the `exp` leeway (#159)
+// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3); `nbf` is validated with the `exp` leeway (#159), and verification retains the issuer-scoped subject
 use std::collections::HashMap;
 
 use axum::http::{HeaderMap, HeaderValue};
 use cookie::{self, Cookie};
-use hasura_authn_core::{JsonSessionVariableValue, Role};
+use hasura_authn_core::{JsonSessionVariableValue, Principal, Role};
 use jsonptr::PointerBuf;
 use jsonwebtoken::{self as jwt, DecodingKey, Validation, decode};
 use jwt::decode_header;
@@ -504,6 +504,7 @@ pub struct HasuraClaims {
 /// What a verification produces, and the verified-token cache keeps.
 #[derive(Clone)]
 pub(crate) struct Verified {
+    pub principal: Option<Principal>,
     pub claims: HasuraClaims,
     pub scope: Option<std::sync::Arc<str>>,
 }
@@ -643,6 +644,7 @@ fn categorize_jwt_error(jwt_error: jwt::errors::Error) -> Error {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn decode_and_parse_hasura_claims(
     http_client: &reqwest::Client,
     jwt_config: &JWTConfig,
@@ -833,6 +835,14 @@ pub(crate) async fn verify(
         Policy::Standard(_) => None,
         Policy::ProtectedResource(_) => claims["scope"].as_str().map(Into::into),
     };
+    // A signer for a different auth mode must not be able to assert another
+    // issuer's namespace. Legacy reads without a pinned issuer still work.
+    let principal = jwt_config.issuer.as_deref().and_then(|issuer| {
+        if claims["iss"].as_str()? != issuer {
+            return None;
+        }
+        Principal::from_verified(issuer, claims["sub"].as_str()?)
+    });
     Ok(state.tokens.remember(
         token_key,
         key_generation,
@@ -840,6 +850,7 @@ pub(crate) async fn verify(
         now,
         jwt.len(),
         Verified {
+            principal,
             claims: hasura_claims,
             scope,
         },
