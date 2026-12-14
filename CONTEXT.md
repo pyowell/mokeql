@@ -43,6 +43,9 @@ Tool discovery with one set of tools per model.
 Progressive tool discovery through a few fixed tools (`list_models`, `describe_model`, `query`, `call_command`); the default above the compact threshold.
 _Avoid_: lazy mode
 
+**Metadata version**:
+One publication of validated metadata in a single process, also called a [generation](docs/metadata-reload.md#when-a-change-takes-effect). The version number is local to that process.
+
 **Per-role catalog**:
 The tools, resources and prompts one role may see, built once per metadata version and served as prebuilt bytes.
 
@@ -66,12 +69,12 @@ _Avoid_: compatibility mode
 A `mokeql://` resource (schema, model card, glossary, AgentContext) an agent browses instead of loading it up front.
 
 **Working set**:
-Stored intermediate results of an agent's queries, kept in memory or as temp tables and readable as resources.
+A temporary, ordered snapshot of one authorized query result, managed by its owner node and readable in private pages over HTTP MCP ([ADR 0029](docs/adr/0029-mcp-working-sets.md)).
 
 ## Permissions
 
 **Principal**:
-The stable identity of an authenticated caller, independent of the selected role and session variables. A verified issuer and subject or a dedicated local identity bound by a trusted launcher identifies the principal ([ADR 0030](docs/adr/0030-selective-mcp-writes.md)).
+The stable identity of an authenticated caller, independent of the selected role and session variables. The verified issuer and subject together identify the principal ([ADR 0030](docs/adr/0030-selective-mcp-writes.md)). Stdio has no verified principal. [Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898) deferred a future stdio identity to its own ticket.
 
 **Entitlement**:
 A fact about a principal that a permission rule uses to decide access, such as the projects that user belongs to.

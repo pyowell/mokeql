@@ -4,6 +4,8 @@ Part of [MokeQL spec v0.8](README.md).
 
 ## Caching strategy
 
+[Working sets](../adr/0029-mcp-working-sets.md) bypass result caching on create (including the source query), read and drop. Cache TTLs, tag invalidation and the cache kill switch do not govern these explicit snapshots.
+
 Upstream v3 has no query, plan or response cache (searched all crates). The only caches are a per-request `ConditionCache` for permission checks (`auth/authorization-rules/src/cache.rs`, held in `PlanState`, `plan/src/types.rs` line 304) and a build-time `ScalarTypeInfoCache` (`metadata-resolve/src/stages/object_types/mod.rs` lines 38–48). Webhook auth does not cache; the `Cache-Control` in `hasura-authn-webhook/src/webhook.rs` line 601 is only a list of headers to ignore. moka is not in the workspace.
 
 > **Paul's decision (Dec 5, 2026, [#35](https://github.com/pyowell/mokeql/issues/35)):** mirror what the GraphQL side of the v3 engine does for caching; where there is nothing to copy, make it configurable per model. What v3 GraphQL does today (checked in this repository on Dec 5, 2026):

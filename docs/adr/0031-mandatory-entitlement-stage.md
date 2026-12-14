@@ -36,7 +36,8 @@ Never fall back to expired data, a token claim or a webhook value.
 ## Where the stage runs
 
 Validate credentials → identity → entitlement stage → Session → plan.
-For tokenless paths start with the configured identity. One module takes
+For tokenless paths use a configured identity if available. With a provider,
+deny requests without a verified principal. One module takes
 the [ADR 0030 ticket B principal](0030-selective-mcp-writes.md#proposed-build-tickets),
 a **token marker** (a value that distinguishes one verified token from
 another for the same principal) if available, and the current metadata
@@ -51,7 +52,7 @@ A role or a user ID read back from a Session cannot establish identity.
 | [OAuth-protected MCP](../mcp-oauth.md) | [The protected POST](../../crates/engine/src/mcp_route/oauth.rs) uses the primary JWT verifier, then session resolution, then scope checks. | Enter after resource-bound verification on every POST, including discovery. Keep Origin, allowed role, `mokeql:read`, additional scopes and credential stripping. No alternate verifier. |
 | Webhook | A successful response supplies a role and JSON variables. | Require a trusted, issuer-scoped ID from the authenticated response. Apply the stage before building the Session. A webhook returning lists can pilot filters before rollout only. It cannot replace the stage. |
 | HTTP noAuth | `identity_from_config` supplies one fixed role and static variables. | Enter on each request with a dedicated identity from trusted configuration. With a provider, deny if it is missing. All callers share that identity, so restrict this mode to trusted use. |
-| [MCP stdio](../mcp-stdio.md) | [The launcher](../../crates/engine/bin/engine/mcp_stdio.rs) checks the fixed noAuth role and builds one Session for the child's lifetime. | Bind a local principal at launch. Resolve for every message before constructing its effective Session, even though no token is validated. |
+| [MCP stdio](../mcp-stdio.md) | [The launcher](../../crates/engine/bin/engine/mcp_stdio.rs) checks the fixed noAuth role and builds one Session for the child's lifetime. | Resolve on every message when configured and deny without a verified principal. [Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898) excluded working sets on stdio and deferred verified stdio identity to a separate ticket. |
 
 [Ordinary MCP](../../crates/engine/src/mcp_route.rs), GraphQL, explain
 and JSON:API must all take the same path through authorization. Cover
@@ -99,8 +100,10 @@ model returning one row per project could supply this filter.
 }
 ```
 
-- Bind the verified user ID within its issuer or local identity namespace.
-  Reject an ambiguous namespace. Use a separate read-only connector query
+- Bind the verified user ID within its issuer namespace. Reject an
+  ambiguous namespace. [Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898)
+  left any verified stdio identity to a separate ticket.
+  Use a separate read-only connector query
   with fixed projection and least-privilege credentials. Never re-enter
   request auth, forward caller headers or use the application result cache.
 - Alternatives to `source.model` are `source.file` (a metadata-relative
@@ -167,15 +170,17 @@ valid entry. Only opted-in models may cache results. Keep private responses,
 leak tests, no errors or partial results, per-model removal and the global
 `MOKEQL_CACHE=off` kill switch. Neither result-cache switch bypasses auth.
 
-[ADR 0029, proposed in the working-sets PR](https://github.com/pyowell/mokeql/pull/254)
-binds each set to its creator, role and every session variable. Resolve
-before create, read or drop. Changed entitlements break the binding.
-Publish reloads and permission changes through its shared metadata version
-and retire **all** sets. A source that cannot signal a permission change
-before it takes effect cannot safely support those snapshots on TTL alone.
+[ADR 0029](0029-mcp-working-sets.md#authorization-on-every-operation)
+requires this stage before create, every page and drop. Changed
+entitlements break the binding and retire all sets. Stored rows are never
+re-filtered. See the [source eligibility question](0029-mcp-working-sets.md#for-paul-to-confirm).
+
 [Write previews](0030-selective-mcp-writes.md#from-dry-run-to-one-execution)
-also bind all variables and forwarded headers. Serialize authorization at
-dispatch with permission changes. Refuse a changed binding even after
+bind all session variables and effective forwarded headers. Working sets
+bind the principal, role and all typed session variables. Forwarded headers
+are outside the working-set binding.
+
+For writes, serialize authorization at dispatch with permission changes. Refuse a changed binding even after
 confirmation. If a source cannot coordinate revocation with dispatch,
 deny writes that depend on it. A fresh cache hit alone cannot prove that
 no revocation has intervened.
@@ -236,7 +241,7 @@ mandatory regardless of this option.
 
 ## For Paul to confirm
 
-These defaults and questions are open.
+The defaults below are proposals unless marked decided or linked to an As-built note.
 
 1. **Failure.** Fail closed on missing identity or failed resolution without a fresh exact hit. Paul can change this default.
 2. **Freshness.** Start at 30 seconds in the proposed 30–60 second range, plus explicit invalidation where supported. Start with a 500 ms source deadline.
@@ -248,11 +253,11 @@ These defaults and questions are open.
 
    Under this proposal, only absence of a provider switches off the entitlement cache. That departs from [#255](https://github.com/pyowell/mokeql/issues/255) (“with an off switch”) and the `enabled: false` precedent of the [verified-token cache](0020/as-built/156-verified-token-cache.md). Should operators be able to disable the entitlement cache independently and read the source on every request? Either way, a configured stage cannot be bypassed.
 
-6. **Stdio identity.** Use a dedicated configured local principal bound by a trusted launcher. A fixed role alone is insufficient. Settle this together with [working sets](https://github.com/pyowell/mokeql/issues/239), ADR 0029's “For Paul to confirm” item 1.
+6. **Stdio identity for working sets (decided).** [Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898) excluded stdio from [working sets](0029-mcp-working-sets.md). A future stdio identity needs its own ticket.
 7. **New token.** Key by issuer-scoped user ID, provider, metadata version and token marker or explicit absence. Sessions today retain neither `jti` nor `iat`. For JWTs verified by the engine, carry a digest of the full verified token on verification hits and misses, outside Session. This distinguishes tokens even without [unique JWT IDs](https://www.rfc-editor.org/rfc/rfc7519.html#section-4.1.7) or with equal issue times. For all webhook authentication, including opaque tokens and JWTs verified by the webhook, use a trusted marker returned by the webhook or rely on TTL alone. Tokenless paths use no marker.
 8. **UI.** Defer. There is no console today. A later editor needs a choice between a protected management API and reviewed metadata file writes with reload, plus authorized, audited test-as-user.
-9. **Revocation.** Under the [revocation rule](#cache-and-permission-changes), a source that cannot signal changes before they take effect cannot back working sets or writes that depend on its entitlements. This includes the proposed first database-model source because no invalidation signal is designed for it. Is that restriction acceptable?
-10. **Two live tokens and single-user invalidation.** If one user alternates between two live tokens with distinct markers, the proposed single slot per principal forces a source read on every switch. How should the entitlement cache handle both tokens without reviving stale entitlements? How should a change for one user invalidate that user's entries without advancing the deployment-wide metadata version and retiring all working sets? Both questions remain open in [#261](https://github.com/pyowell/mokeql/issues/261).
+9. **Revocation.** Should database-model and API sources without a pre-change signal be excluded from [working sets](0029-mcp-working-sets.md#for-paul-to-confirm) and [writes](#cache-and-permission-changes)?
+10. **Two live tokens and single-user invalidation.** [As built: entitlement cache](0031/as-built/261-entitlement-cache.md) describes two markers sharing one current grant list. There is no per-user purge endpoint. Single-user refresh does not provide [working-set invalidation](0029-mcp-working-sets.md#owner-lifetime-and-immediate-drop).
 
 ## Proposed build tickets
 

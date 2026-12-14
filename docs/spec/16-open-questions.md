@@ -6,7 +6,7 @@ Part of [MokeQL spec v0.8](README.md).
 
 Paul answered these on Dec 5 and Dec 12, 2026. Each question is kept as v0.7 asked it, with the answer and its ticket below it. Only the NOTICE copyright holder remains open from that round.
 
-For Phase 6, [ADR 0031 lists the entitlement defaults for Paul to confirm](../adr/0031-mandatory-entitlement-stage.md#for-paul-to-confirm), including failure behavior, freshness, sources, limits, the cache exception, stdio identity, token changes and UI scope.
+For Phase 6, [ADR 0031 lists the entitlement defaults for Paul to confirm](../adr/0031-mandatory-entitlement-stage.md#for-paul-to-confirm), including failure behavior, freshness, sources, limits, the cache exception, token changes and UI scope.
 
 1. Which domain does MokeQL own for the JWT claims namespace and JSON Schema `$id` URLs? Both are user-visible and costly to change later.
    **Resolved (Dec 12, 2026)**. Paul chose `mokeql.com` for `claims.jwt.mokeql.com` and `https://mokeql.com/jsonschemas/metadata/` ([#33](https://github.com/pyowell/mokeql/issues/33)).
@@ -31,5 +31,5 @@ For Phase 6, [ADR 0031 lists the entitlement defaults for Paul to confirm](../ad
 ## Answered on the map, beyond the spec's list
 
 - **Persisted queries** ([#27](https://github.com/pyowell/mokeql/issues/27), Dec 5, 2026): optional, used for speed; not a required allowlist ([03](03-request-pipeline.md), stage 2).
-- **Working sets** ([#42](https://github.com/pyowell/mokeql/issues/42), Dec 5, 2026): supported both in memory and as temp tables; the details are still to be designed ([10](10-mcp-frontend.md), "Resources and prompts").
+- **Working sets** ([storage](https://github.com/pyowell/mokeql/issues/42), Dec 5, 2026). Paul [settled lifetime, quotas, readers, paging and store choice](https://github.com/pyowell/mokeql/issues/239#issuecomment-7687162271) on Dec 13 and [transport, owner lifetime and routing](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898) on Dec 14, 2026. See [spec 10](10-mcp-frontend.md#working-sets-phase-6) and [ADR 0029](../adr/0029-mcp-working-sets.md). Limit values await measurement.
 - **NOTICE copyright holder** ([#43](https://github.com/pyowell/mokeql/issues/43)): **still open**, waiting on Paul. Upstream names no copyright holder for the v3 engine; the ticket has what each upstream licence file says and a recommendation. NOTICE is unchanged until Paul decides.

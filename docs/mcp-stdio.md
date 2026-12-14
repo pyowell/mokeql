@@ -40,8 +40,9 @@ authenticated HTTP endpoint for untrusted clients.
 
 The child has no verified principal. A fixed role and `x-mokeql-user-id`
 cannot establish one. The config loader rejects `x-mokeql-principal` in
-`sessionVariables`. A launcher-bound identity awaits Paul's decision in
-[ADR 0031](adr/0031-mandatory-entitlement-stage.md#for-paul-to-confirm).
+`sessionVariables`. [Working sets](adr/0029-mcp-working-sets.md) are HTTP
+`/mcp` only. [Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898)
+left any future verified stdio identity to a separate ticket.
 
 For a client that uses `mcpServers`, put `mokeql` on its PATH and replace
 the example paths with absolute paths visible to the child.
