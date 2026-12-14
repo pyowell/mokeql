@@ -5,12 +5,20 @@ Under [ADR 0017](../../0017-revised-latency-budgets.md) for the
 [Previous check](238-phase-5-check.md) · [Raw rounds](238-followup-batch.json) ·
 [Budget and pairing rules](../../../spec/02-north-star-and-latency-budget.md)
 
-**The c8 replay tail remains unresolved.** The longer replay flagged
-p99 twice, but the effect did not follow the build when both executables
-were duplicated. Hits beat cold fills on the median. Three of four
-twins passed at c1 and none at c8. The reference connector missed
-both budgets and showed no consistent reduction. Large joins now have
-linked database spans, and the first split occurs at 513 keys.
+**The c8 replay regression is not confirmed, not explained.** The longer
+replay flagged p99 twice, but the effect did not follow the build when
+both executables were duplicated. Hits beat cold fills on the median.
+Three of four twins passed at c1 and none at c8. **The absolute connector
+budget comparison is inconclusive.** No reduction is established. Phase 3
+stays open. Large joins now have linked database spans. The first split
+occurs at 513 keys, with an unexplained c1 tail excess even below it.
+
+Absolute times across the batch were often **2–9× slower** than in
+[#251](238-phase-5-check.md). Main's c8 replay p50 doubled, its mixed
+twins c8 p99 rose 6.4× and Phase 4's reference overhead p50 rose 8.8×.
+The slowdown was uneven. GraphQL c1 hit p50 barely moved, while the
+Phase 4 reference p99 rose nearly 13×. Use the paired rounds and
+controls to assess differences within this batch.
 
 ## What was compared
 
@@ -35,6 +43,12 @@ code. The [paired-latency issue](https://github.com/pyowell/mokeql/issues/222)
 documents drift on this platform. The batch recorded 3,112,064
 untraced and 83,744 traced measured requests with zero errors, excluding
 preflights. No slow round was dropped.
+
+**Five-round position bias.** With four arms and one left rotation
+between rounds, round five repeats the opening order. Phase 4 ran first twice for twins and
+boundary at both concurrencies and for reference and large joins at c1.
+It ran last twice for reference and large joins at c8. Every five-round
+Main / Phase 4 comparison below can therefore include a position effect.
 
 ## Session replay
 
@@ -68,7 +82,11 @@ after waiting.
 Change only `sessions` to 960 for 10,038 requests per run. Start with
 base, main, A, B for 16 rounds, then A, main, B, base for another 16
 on a fresh replay stack. Apply the same reversal and rotation in both
-blocks. Across all 32 rounds main lost 24 tails. With main in positions
+blocks. In block 1 all three main copies trailed Phase 4 at p99
+(main 109.1%, A 111.2%, B 103.4%). In block 2 only the `main` label
+trailed (121.9%, A 98.1%, B 97.7%).
+
+Across all 32 rounds main lost 24 tails. With main in positions
 1–4 its p99 ratios were 118.5%, 100.7%, 105.6% and 123.7%.
 However, main also measured 108.2% of A and 113.1% of B at p99.
 A and B themselves measured 101.5% and 102.5% of Phase 4. Using
@@ -83,9 +101,11 @@ new / old was 107.8 / 95.1%. Even base / old, both Phase 4, was
 122.2 / 126.7%. Divide the mean of the two main copies by the mean
 of the two Phase 4 copies within each round and take the median.
 The result is **99.5 / 100.1%**, eight wins in sixteen at each
-percentile. A single position cannot explain every loss, but neither
-can the code difference. No confirmed regression, causal attribution
-or runtime fix proposal. Retain this signal with the
+percentile. The duplicated-build block itself was roughly three times
+slower at p50 (main 1,108 µs versus 361.7 µs across the two earlier
+blocks). Its p99 was 9,378.6 µs versus 2,131.3 µs. The changed conditions
+limit what this comparison can rule out. The regression is **not
+confirmed, not explained**. No runtime fix is proposed. Track this in the
 [paired latency investigation](https://github.com/pyowell/mokeql/issues/222).
 
 ### Where the replay time went
@@ -94,12 +114,13 @@ or runtime fix proposal. Retain this signal with the
 
 Three separate traced rounds per concurrency used the 160-session
 fixture. JWT is the nested `jwt_authenticate_request` span within
-authentication middleware. The /mcp root covers all methods. Round trip
-covers physical sends only. The last column requires a linked database
-span. The traces include warm-up. Do not add these percentiles or subtract
+authentication middleware. The /mcp root covers all methods. `with_db`
+measures send plus body read for physical sends before checking database
+linkage. The last column requires a linked database span. The traces
+include warm-up. Do not add these percentiles or subtract
 a server percentile from a client percentile.
 
-| c | Arm | JWT µs | Auth µs | /mcp root µs | Sends / joins linked | Round trip µs | Less DB µs |
+| c | Arm | JWT µs | Auth µs | /mcp root µs | Sends / joins linked | `with_db` µs | Less DB µs |
 |---:|---|---:|---:|---:|---:|---:|---:|
 | 1 | Phase 4 | 3 / 51 | 5 / 53 | 64 / 990 | 2,368 / 0 | 333 / 1,095 | 215 / 706 |
 | 1 | Main | 4 / 72 | 6 / 76 | 93 / 1,207 | 2,289 / 0 | 441 / 1,205 | 285 / 797 |
@@ -137,9 +158,10 @@ by the first ratio in the same round, in percent.
 The [previous check](238-phase-5-check.md#hit-path-on-invoice) measured
 14.8 / 14.7% and 52.2 / 38.2% on MCP, 11.2 / 13.7% and 29.8 / 31.3%
 on GraphQL (c1 then c8). Divide each previous ratio by the new ratio.
-All eight quotients fall within the respective control ranges. This
-reproduces the direction on the median with considerable noise. The
-ranges describe individual pairs, not confidence intervals on medians.
+All eight quotients fall within the respective control ranges. Hits had
+lower median times in both batches, but the MCP c8 controls alone span
+14.1–377.9% across percentiles. These individual pairs give little
+evidence about whether the median speedups agree.
 MCP c8 hit p99 lost to fill in rounds 7 and 12, so the earlier perfect
 win count did not repeat.
 
@@ -180,8 +202,8 @@ See the [earlier twin-tail investigation](https://github.com/pyowell/mokeql/issu
 (closed as not planned). The whole mixed profile also crossed the
 5% screen on main versus Phase 4, at 124.8 / 196.3% c1 and
 106.6 / 113.3% c8. Controls were 109.0 / 125.4% and 105.5 / 126.6%.
-Those noisy cross-build signals warrant isolation before attributing a
-cause. They are separate from the within-run twin verdict.
+Phase 4 ran first twice at both concurrencies. Position can affect these
+cross-build ratios. The twin verdict compares requests within each run.
 
 ## Connector overhead on the reference query
 
@@ -192,13 +214,24 @@ cause. They are separate from the within-run twin verdict.
 | 1 | 2,061 / 8,152 | 1,275 / 4,483 | 103.6 / 102.2 | 986 / 3,957 | 1,454 / 5,260 | 113.2 / 132.9 | 2 / 2 |
 | 8 | 783 / 4,560 | 786 / 6,186 | 86.8 / 99.2 | 1,291 / 8,002 | 2,047 / 11,331 | 142.5 / 90.7 | 3 / 3 |
 
-**Both c1 limits were missed. No reduction is established. Phase 3
-stays open.** The HTTP minus-DB row has no published stage baseline
-for rescaling. Compare the median of five runs directly with 300 / 1,000 µs
-on the isolated `albums_artist_50` query. Every main c1 run exceeded
-both limits. Main's lower absolute medians versus Phase 4 conceal two
-large wins and three losses. Even B/A crossed 105%. At c8, where the
-budget does not apply, main made 650 sends and joined 4,450 flights.
+**The absolute c1 budget comparison is inconclusive.** Every main c1
+run exceeded 300 / 1,000 µs on the isolated `albums_artist_50` query,
+but the environment drifted substantially. [#251's four pairs](238-phase-5-check.md#phase-3-connector-overhead-minus-the-database)
+measured 233.5 / 631.5 µs on Phase 4 and 233 / 639.5 µs on main.
+The Phase 4 commit is identical across batches, though the recorded
+[earlier](238-phase-5-check.json) and [current](238-followup-batch.json)
+binary hashes differ. Even the fastest round here, round 1, took
+477 / 1,446 µs on Phase 4 and 494 / 1,478 µs on main, roughly twice
+the earlier times. Phase 4 database span p50 jumped from 258 µs to
+1,287, 1,361, 1,310 and 1,351 µs over the five rounds. Subtracting
+the span leaves HTTP and scheduling costs exposed to the same drift.
+There is no published stage baseline for rescaling this residual.
+
+**No reduction is established. Phase 3 stays open.** Phase 4 ran first
+twice at c1 and last twice at c8, so position can bias Main / Phase 4.
+Main's lower absolute c1 medians conceal two large wins and three losses.
+Even B/A crossed 105%. At c8, where the budget does not apply, main
+made 650 sends and joined 4,450 flights.
 A repeated query at c8 exercises considerable coalescing.
 
 Use the Chinook workload filtered to the reference, with 20 warm-up
@@ -206,9 +239,10 @@ and 1,000 measured requests per arm. Start Jaeger in the same Compose
 project **before** starting the connector. Export both services to it,
 with a distinct engine service name per arm and round, always-on sampling
 and a 25 ms engine export delay. A preflight read after 1.5 s found
-zero linked sends in 14 reference traces. Reading the same service later
-found 14 database spans. Allow 6.2 s after each run for reference and
-large-join exports. The replay diagnostic used 1.5 s and can miss late
+zero linked sends in 14 Phase 4 reference traces. Reading the same service
+later found 14 complete roots with linked database spans. Main's preflight
+returned 9 traces with 8 complete roots. Allow 6.2 s after each run
+for reference and large-join exports. The replay diagnostic used 1.5 s and can miss late
 spans. Retrieval counts include warm-ups and can include other endpoints.
 The reference uses all complete roots, including up to 20 warm-ups
 per 1,020 requests, so the five-run check approximates the warm tier 1
@@ -252,6 +286,8 @@ roots had complete chains, covering 8,517 sends.
 |---:|---|---:|---:|---:|---:|---:|
 | 1 | Phase 4 | 1,200 / 0 | 4,638 / 68,914 | 1,855 / 7,832 | 2,571 / 65,902 | 23 / 67 |
 | 1 | Main | 1,800 / 0 | 4,164 / 38,308 | 1,795 / 6,994 | 2,059 / 34,259 | 23 / 58 |
+| 1 | A | 1,800 / 0 | 4,505 / 43,476 | 1,873 / 8,280 | 2,035 / 36,906 | 22 / 82 |
+| 1 | B | 1,800 / 0 | 3,549 / 26,210 | 1,513 / 5,293 | 1,789 / 21,474 | 20 / 50 |
 | 8 | Phase 4 | 815 / 385 | 45,816 / 397,290 | 28,776 / 357,081 | 4,905 / 72,112 | 23 / 70 |
 | 8 | Main | 384 / 1,416 | 6,759 / 133,641 | 4,155 / 118,548 | 1,897 / 30,748 | 23 / 222 |
 | 8 | A | 352 / 1,448 | 5,299 / 103,091 | 2,615 / 92,942 | 1,635 / 18,037 | 21 / 43 |
@@ -268,8 +304,10 @@ and includes the measured `Acquire connection` span. The transport
 residual dominates the c8 tail. Pure wire time is unmeasured.
 
 Paired less-DB ratios were 108.2 / 55.6% at c1 and 15.1 / 35.4% at c8,
-with controls 82.3 / 88.3% and 121.1 / 95.9%. Main shifts the mixture
-toward smaller sends and more joined requests. This improvement in the
+with controls 82.3 / 88.3% and 121.1 / 95.9%. Phase 4 ran first twice
+at c1 and last twice at c8. Position can bias both Main / Phase 4
+ratios. Main shifts the mixture toward smaller sends and more joined
+requests. This improvement in the
 c8 mix does not establish a general connector reduction.
 
 ## The first split at 513 keys
@@ -292,6 +330,16 @@ as the twins. The seed has one distinct album per leading track.
 | 512 | 8 | 18,005.9 / 35,465.6 | 17,301.2 / 40,014.7 | 89.6 / 96.6 | 92.1 / 96.8 |
 | 513 | 8 | 17,912.1 / 36,312.6 | 16,825.9 / 33,169.0 | 79.8 / 97.4 | 95.0 / 85.6 |
 | 576 | 8 | 18,336.4 / 42,641.9 | 17,085.6 / 37,431.1 | 74.8 / 87.8 | 90.6 / 103.1 |
+
+**The c1 tail crosses the 105% screen at every size.** At 511, 512
+and 576 keys, Main / Phase 4 p99 was 122.4%, 125.6% and 119.4% against
+B/A controls of 106.9%, 100.6% and 99.0%. A and B also crossed 105%
+against Phase 4 at all four sizes. Main lost all five 511-key tails.
+At 512 keys p50 also crossed the screen (110.0%, control 109.8%).
+Neither 511 nor 512 triggers a split, so chunking cannot explain those
+losses. Phase 4 ran first twice at both concurrencies, leaving position
+unbalanced. The excess is **not attributed, needs a balanced rerun**.
+See [#222](https://github.com/pyowell/mokeql/issues/222).
 
 At each size 14 serial roots per build linked to two sends on Phase 4.
 Main linked to two sends at 511 and 512, three at 513 and 576, counting
