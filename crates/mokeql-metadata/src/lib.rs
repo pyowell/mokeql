@@ -384,6 +384,10 @@ fn split(
             "{at}.definition: expected an object"
         );
         (kind.register)(extensions, &at, graph, definition).map_err(|err| {
+            // Preserve the static diagnostic used by reload.
+            if err.is::<write_grants::InvalidGrant>() {
+                return err;
+            }
             let detail = format!("{at}.definition: {err}");
             if kind.name == "McpConfig" {
                 anyhow::Error::new(write_grants::invalid("McpConfig syntax", detail))

@@ -94,16 +94,41 @@ To query an HTTPS endpoint, replace `source` in the file example with
 {
   "api": {
     "url": "https://access.example.com/memberships",
-    "bearerToken": {"valueFromEnv": "MEMBERSHIP_READER_TOKEN"}
+    "bearerToken": {"valueFromEnv": "MOKEQL_MEMBERSHIP_READER_TOKEN"}
   }
 }
 ```
+
+The environment variable name must start with the case-sensitive prefix
+`MOKEQL_` and contain only ASCII letters, digits and underscores. If you
+used a different name, rename the variable and update `valueFromEnv` before
+upgrading. Startup and reload reject invalid references without printing
+the name or value.
 
 Set the named environment variable to the token alone. Give this credential
 read access only to the membership lookup. The engine reads it when binding
 the provider at startup or reload. A missing, empty or invalid header value
 prevents publication. Keep credentials out of metadata. Inline tokens, URL
 credentials, query strings, fragments and HTTP URLs are rejected.
+
+For a service on a private network, set `"allowPrivateAddresses": true`
+alongside `url` in `source.api`. The default is `false`. Only a JSON boolean
+is accepted. This permits RFC 1918 IPv4 and unique-local IPv6 (`fc00::/7`)
+except for the cloud service addresses below. HTTPS and certificate
+verification still apply.
+
+The following destinations remain blocked even with private access enabled.
+
+- Loopback, link-local, unspecified, multicast and IPv4 limited broadcast.
+- Shared carrier-grade NAT space (`100.64.0.0/10`).
+- Cloud metadata and credential services, including `169.254.169.254`,
+  `100.100.100.200`, the AWS service range `fd00:ec2::/32` and
+  Google Cloud metadata at `fd20:ce::254`.
+
+The same rules cover IPv4-mapped and IPv4-compatible IPv6. Startup and
+reload reject blocked IP literals. For names, each new connection uses
+only the permitted addresses from its DNS lookup. If none remain, the
+lookup fails closed. A failed reload keeps the previous generation.
 
 On a cache miss the engine sends an authenticated JSON `POST` to that URL.
 It sets `Authorization: Bearer …` from the service credential. The entire

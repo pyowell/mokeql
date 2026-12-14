@@ -5,13 +5,46 @@ use super::{
     map_rows,
 };
 use anyhow::{Result, ensure};
-use mokeql_metadata::entitlements::{Api, source_json};
+use mokeql_metadata::entitlements::{Api, DestinationPolicy, source_json};
 use reqwest::{
     Client, StatusCode, Url,
+    dns::{Addrs, Name, Resolve, Resolving},
     header::{AUTHORIZATION, HeaderValue},
 };
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
+
+struct ApiResolver<F> {
+    policy: DestinationPolicy,
+    lookup: F,
+}
+
+impl<F: Fn(Name) -> Resolving + Send + Sync> Resolve for ApiResolver<F> {
+    fn resolve(&self, name: Name) -> Resolving {
+        const UNAVAILABLE: &str = "entitlement API destination unavailable";
+        let lookup = (self.lookup)(name);
+        let policy = self.policy;
+        Box::pin(async move {
+            // Give the connector only vetted sockets from this lookup.
+            // Its retries across addresses must never see a blocked answer.
+            let mut allowed = lookup
+                .await
+                .map_err(|_| UNAVAILABLE)?
+                .filter(move |addr| policy.allows(addr.ip()))
+                .peekable();
+            allowed.peek().ok_or(UNAVAILABLE)?;
+            Ok(Box::new(allowed) as Addrs)
+        })
+    }
+}
+
+fn lookup_host(name: Name) -> Resolving {
+    Box::pin(async move {
+        // A zero port leaves the choice of port to the original URL.
+        let addresses = tokio::net::lookup_host((name.as_str().to_owned(), 0)).await?;
+        Ok(Box::new(addresses) as Addrs)
+    })
+}
 
 pub(super) struct Endpoint {
     issuer: String,
@@ -45,6 +78,10 @@ impl Endpoint {
             .map_err(|_| anyhow::anyhow!("invalid entitlement API credential"))?;
         credential.set_sensitive(true);
         let client = Client::builder()
+            .dns_resolver(Arc::new(ApiResolver {
+                policy: api.destinations,
+                lookup: lookup_host,
+            }))
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()
@@ -129,5 +166,84 @@ impl EntitlementResolver for Endpoint {
             }
             answer
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[tokio::test]
+    async fn api_dns_filters_every_answer_on_each_connection() {
+        // One name changes from mixed A/AAAA records to blocked records only.
+        let answers = std::sync::Mutex::new(
+            [
+                vec![
+                    "10.0.0.1:0",
+                    "[2001:db8::1]:0",
+                    "[::192.168.0.1]:0",
+                    "192.0.2.1:0",
+                    "127.0.0.1:0",
+                ],
+                vec![
+                    "[::ffff:127.0.0.1]:0",
+                    "[fd00:ec2::254]:0",
+                    "169.254.169.254:0",
+                ],
+            ]
+            .into_iter(),
+        );
+        let resolver = ApiResolver {
+            policy: Default::default(),
+            lookup: |name: Name| -> Resolving {
+                assert_eq!(name.as_str(), "provider.invalid");
+                let answer = answers.lock().unwrap().next().unwrap();
+                Box::pin(async move {
+                    Ok(Box::new(answer.into_iter().map(|s| s.parse().unwrap())) as Addrs)
+                })
+            },
+        };
+        let connect = || resolver.resolve("provider.invalid".parse().unwrap());
+        assert_eq!(
+            connect().await.unwrap().collect::<Vec<_>>(),
+            ["[2001:db8::1]:0", "192.0.2.1:0"].map(|s| s.parse::<SocketAddr>().unwrap())
+        );
+        let error = connect().await.err().expect("blocked DNS answer");
+        assert_eq!(error.to_string(), "entitlement API destination unavailable");
+    }
+
+    #[tokio::test]
+    async fn api_dns_private_opt_in_keeps_metadata_and_loopback_out() {
+        let api: Api = serde_json::from_value(serde_json::json!({
+            "url": "https://provider.invalid",
+            "bearerToken": {"valueFromEnv":"MOKEQL_TEST_TOKEN"},
+            "allowPrivateAddresses": true
+        }))
+        .unwrap();
+        let resolver = ApiResolver {
+            policy: api.destinations,
+            lookup: |_: Name| -> Resolving {
+                let answer = [
+                    "[::ffff:10.0.0.1]:0",
+                    "127.0.0.1:0",
+                    "[fd00:ec2::254]:0",
+                    "[fc00::1]:0",
+                    "[::169.254.169.254]:0",
+                    "100.100.100.200:0",
+                ];
+                Box::pin(async move {
+                    Ok(Box::new(answer.into_iter().map(|s| s.parse().unwrap())) as Addrs)
+                })
+            },
+        };
+        let allowed = resolver
+            .resolve("provider.invalid".parse().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            allowed.collect::<Vec<_>>(),
+            ["[::ffff:10.0.0.1]:0", "[fc00::1]:0"].map(|s| s.parse::<SocketAddr>().unwrap())
+        );
     }
 }
