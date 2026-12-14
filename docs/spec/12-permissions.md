@@ -15,4 +15,6 @@ Part of [MokeQL spec v0.8](README.md).
 
 ## Phase 6 entitlements
 
-**Paul, Dec 13, 2026** ([ADR 0031](../adr/0031-mandatory-entitlement-stage.md)). Tokens carry only a stable user ID for data permissions, never permission lists. JWT maps only the ID and claims needed to select a role. Every auth path must resolve entitlements immediately after authentication. With a provider, read the per-user cache and consult the configured model, API or metadata-loaded file only on a miss, expiry or new token. The stage's `x-mokeql-*` variables override all same-named inputs before existing permissions apply. With `json_session_variables`, arrays feed `_in` predicates. The proposed default denies access if resolution fails without a fresh matching entry.
+**Paul, Dec 13, 2026** ([ADR 0031](../adr/0031-mandatory-entitlement-stage.md)). Tokens carry only a stable user ID, never permission lists. JWT maps only the ID and claims needed to select a role. Every auth path must resolve entitlements immediately after authentication. With a provider, read the entitlement cache and consult the configured model, API or metadata-loaded file only on a miss, expiry or new token. The stage's `x-mokeql-*` variables override all same-named inputs before existing permissions apply.
+
+**Proposed in ADR 0031.** With `json_session_variables`, arrays feed `_in` predicates. The proposed default denies access if resolution fails without a fresh matching entry.
