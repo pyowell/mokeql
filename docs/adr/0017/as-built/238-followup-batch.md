@@ -210,7 +210,10 @@ zero linked sends in 14 reference traces. Reading the same service later
 found 14 database spans. Allow 6.2 s after each run for reference and
 large-join exports. The replay diagnostic used 1.5 s and can miss late
 spans. Retrieval counts include warm-ups and can include other endpoints.
-Roots exported after shutdown can be lost.
+The reference uses all complete roots, including up to 20 warm-ups
+per 1,020 requests, so the five-run check approximates the warm tier 1
+condition. A strictly warm-only trace distribution is unmeasured.
+Stopping the engine can lose late exports.
 
 Follow the [transport measurement](../../0020/as-built/232-connector-transport.md).
 Within a trace, follow parent IDs from each physical `send_request` through
@@ -317,10 +320,11 @@ Use fresh Postgres data for the v0.1 reference and twins, then the
 for the join measurements. Binary and image identifiers are in the JSON.
 
 ```sh
-"$h" bench --agent-sessions --workload "$w/replay/mcp_agent_sessions.json" \
+jq 'del(.stack.compose)' "$w/replay/mcp_agent_sessions.json" > target/replay-input.json
+"$h" bench --agent-sessions --workload target/replay-input.json \
   --probe replay --clients 8 --repeat 24 --out target/replay.json \
   --variant base="$base" --variant main="$main" --variant a="$main" --variant b="$main"
-"$h" bench --agent-sessions --workload "$w/replay/mcp_agent_sessions.json" \
+"$h" bench --agent-sessions --workload target/replay-input.json \
   --probe mcp-hit --clients 8 --out target/hits.json \
   --variant main="$main" --variant control="$main"
 ```
