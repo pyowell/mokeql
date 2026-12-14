@@ -348,7 +348,8 @@ mod unix {
         cache_enabled: bool,
     ) -> Result<EngineState, &'static str> {
         let input = std::fs::read_to_string(path).map_err(|_| "read")?;
-        let (mut metadata, extensions) = mokeql_metadata::parse(&input).map_err(|_| "parse")?;
+        let (mut metadata, extensions) = mokeql_metadata::parse(&input)
+            .map_err(|err| mokeql_metadata::validation_stage(&err, "parse"))?;
         drop(input);
         if old.http_context.ndc_flights.is_some() {
             namespace.isolate(&mut metadata, number);
@@ -363,7 +364,7 @@ mod unix {
             .map_err(|_| "metadata validation")?;
         let settings = extensions
             .resolve(&resolved)
-            .map_err(|_| "MokeQL kind validation")?;
+            .map_err(|err| mokeql_metadata::validation_stage(&err, "MokeQL kind validation"))?;
         let resolved_metadata = Arc::new(resolved);
         // Both catalog builders and GraphQL read the resolved metadata.
         // Overlap those independent walks within this one candidate. Scope

@@ -3,9 +3,12 @@
 mod agent_context;
 mod agent_prompt;
 mod cache_policy;
+mod document;
 mod glossary;
+mod write_grants;
 
 pub use cache_policy::{CacheKeySpec, CachePolicy};
+pub use write_grants::validation_stage;
 
 use anyhow::{Result, ensure};
 use mcp::McpSettings;
@@ -42,18 +45,30 @@ impl Extensions {
         agent_prompt::resolve(self.prompts, metadata, &mut resolved.defaults)?;
         if let Some(config) = self.mcp {
             config.defaults.apply(metadata, &mut resolved.defaults)?;
+            let mut grants = write_grants::Grants::default();
             for (name, options) in config.roles {
                 let role = Role::new(&name);
                 ensure!(
                     metadata.roles.contains(&role),
-                    "McpConfig: unknown role '{name}'"
+                    write_grants::invalid("McpConfig (unknown role)", name)
                 );
                 let mut settings = resolved.defaults.clone();
                 options
+                    .settings
                     .apply(metadata, &mut settings)
                     .map_err(|error| anyhow::anyhow!("role '{name}': {error}"))?;
+                for (i, grant) in options.write_procedures.into_iter().enumerate() {
+                    grants
+                        .add(grant, metadata, &role, &mut settings)
+                        .map_err(|error| {
+                            let message =
+                                format!("McpConfig.roles.{name}.writeProcedures[{i}]: {error}");
+                            error.context(message)
+                        })?;
+                }
                 resolved.roles.insert(role, settings);
             }
+            grants.check_connectors()?;
         }
         if self.contexts.is_empty() && self.glossaries.is_empty() {
             return Ok(resolved);
@@ -96,7 +111,16 @@ struct McpConfig {
     #[serde(flatten)]
     defaults: Options,
     #[serde(default)]
-    roles: BTreeMap<String, Options>,
+    roles: BTreeMap<String, RoleOptions>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RoleOptions {
+    #[serde(flatten)]
+    settings: Options,
+    #[serde(default, deserialize_with = "write_grants::procedures")]
+    write_procedures: Vec<write_grants::WriteProcedure>,
 }
 
 // A missing key inherits its value. Explicit nulls are errors, especially
@@ -334,8 +358,14 @@ fn split(
             definition.is_object(),
             "{at}.definition: expected an object"
         );
-        (kind.register)(extensions, &at, graph, definition)
-            .map_err(|err| anyhow::anyhow!("{at}.definition: {err}"))?;
+        (kind.register)(extensions, &at, graph, definition).map_err(|err| {
+            let detail = format!("{at}.definition: {err}");
+            if kind.name == "McpConfig" {
+                anyhow::Error::new(write_grants::invalid("McpConfig syntax", detail))
+            } else {
+                anyhow::Error::msg(detail)
+            }
+        })?;
     }
     *objects = keep;
     Ok(())
@@ -343,7 +373,7 @@ fn split(
 
 /// Split only registered kinds. OpenDD still diagnoses every other object.
 pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
-    let mut json: Value = serde_json::from_str(input)?;
+    let mut json = document::parse(input)?;
     let mut extensions = Extensions::default();
     if let Some(objects) = json.pointer_mut("/supergraph/objects") {
         split(

@@ -85,4 +85,4 @@ pub use handle::{
 pub use jsonrpc::OVERLOADED;
 pub use mokeql_cache::Policy as ResultPolicy;
 pub use origin::{OriginPolicy, check_origin};
-pub use settings::{McpSettings, ToolMode};
+pub use settings::{McpSettings, ToolMode, WriteGrant};

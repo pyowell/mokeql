@@ -34,8 +34,27 @@ fn state(graph: &str, role: &str, config: Value) -> anyhow::Result<engine::Engin
 }
 
 async fn request(state: &engine::EngineState, method: &str, params: Value) -> Value {
+    serde_json::from_slice(&response(state, method, params, false).await.1).unwrap()
+}
+
+async fn response(
+    state: &engine::EngineState,
+    method: &str,
+    mut params: Value,
+    modern: bool,
+) -> (Option<axum::http::HeaderValue>, axum::body::Bytes) {
+    let mut req = Request::post("/mcp");
+    if modern {
+        req = req
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", method);
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}
+        });
+    }
     let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-    let req = Request::post("/mcp")
+    let req = req
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
         .extension(ConnectInfo(std::net::SocketAddr::from((
@@ -49,7 +68,10 @@ async fn request(state: &engine::EngineState, method: &str, params: Value) -> Va
         .await
         .unwrap();
     assert_eq!(reply.status(), 200);
-    serde_json::from_slice(&reply.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    (
+        reply.headers().get("etag").cloned(),
+        reply.into_body().collect().await.unwrap().to_bytes(),
+    )
 }
 
 async fn tools(state: &engine::EngineState) -> Vec<Value> {
@@ -313,5 +335,96 @@ fn compact_predicates_and_ordering_cannot_cross_an_excluded_relationship() {
         );
         let error = result.expect("must refuse before planning").unwrap_err();
         assert!(error.message().contains("Author"), "{error:?}");
+    }
+}
+
+#[tokio::test]
+async fn absent_and_empty_write_lists_keep_v1_bytes_and_validators() {
+    for threshold in [0, 100] {
+        let v1 = state(GRAPH, "admin", json!({"compactThreshold":threshold})).unwrap();
+        for options in [json!({}), json!({"writeProcedures":[]})] {
+            let configured = state(
+                GRAPH,
+                "admin",
+                json!({
+                    "compactThreshold":threshold,"roles":{"admin":options}
+                }),
+            )
+            .unwrap();
+            for modern in [true, false] {
+                let baseline = response(&v1, "tools/list", json!({}), modern).await;
+                assert_eq!(baseline.0.is_some(), modern);
+                assert_eq!(
+                    response(&configured, "tools/list", json!({}), modern).await,
+                    baseline
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn even_compiled_grants_never_enter_discovery_or_dispatch() {
+    use open_dds::permissions::Role;
+    use std::sync::Arc;
+
+    let command = "update_article_title_by_id";
+    let tool = "write_default__update_article_title_by_id";
+    for threshold in [0, 100] {
+        let mut engine = state(GRAPH, "admin", json!({"compactThreshold":threshold})).unwrap();
+        let before = response(&engine, "tools/list", json!({}), true).await;
+        let mut previous = before.0;
+        // Exercise the catalog independently of connector eligibility.
+        for (model, destructive) in [("Articles", true), ("Authors", true), ("Authors", false)] {
+            let metadata = &engine.resolved_metadata;
+            let grant = mcp::WriteGrant {
+                command: metadata
+                    .commands
+                    .keys()
+                    .find(|k| k.name.as_str() == command)
+                    .unwrap()
+                    .clone(),
+                touches: [metadata
+                    .models
+                    .keys()
+                    .find(|k| k.name.as_str() == model)
+                    .unwrap()
+                    .clone()]
+                .into(),
+                destructive,
+            };
+            assert_eq!(grant.tool_name().unwrap(), tool);
+            let mut settings = mcp::McpSettings {
+                compact_threshold: threshold,
+                ..Default::default()
+            };
+            settings
+                .write_procedures
+                .insert(tool.into(), Arc::new(grant));
+            let roles = [(Role::new("admin"), settings)].into();
+            engine.mcp_catalog = Arc::new(
+                mcp::Catalog::with_role_settings(metadata, &mcp::McpSettings::default(), &roles).0,
+            );
+            let (etag, body) = response(&engine, "tools/list", json!({}), true).await;
+            assert_eq!(body, before.1);
+            assert_ne!(etag, previous);
+            previous = etag;
+            assert!(!std::str::from_utf8(&body).unwrap().contains(command));
+            for name in [tool, command] {
+                let denied =
+                    request(&engine, "tools/call", json!({"name":name,"arguments":{}})).await;
+                assert_eq!(denied["error"]["code"], -32602, "{denied}");
+            }
+            if threshold == 0 {
+                let denied = request(
+                    &engine,
+                    "tools/call",
+                    json!({"name":"call_command","arguments":{"command":command}}),
+                )
+                .await;
+                assert_eq!(denied["result"]["isError"], true, "{denied}");
+                assert!(denied.to_string().contains("unknown command"), "{denied}");
+            }
+        }
     }
 }
