@@ -109,11 +109,33 @@ POST /v1/cache/clear?family=4a77...0b    # or ?key= / ?model=Products / no param
 x-mokeql-admin-secret: ...               # or a JWT whose role is admin
 ```
 
+### Local write invalidation
+
+For mutations through either frontend, including [Phase 6 write procedures](../adr/0030-selective-mcp-writes.md#local-cache-invalidation),
+drop every touched model's tags locally across `/mcp` and `/graphql`
+before acknowledging success. Tag a cached result with every qualified
+model it depends on, including local and remote relationships, nested joins
+and permission predicates. Invalidate intersecting results for all roles,
+including changes through triggers or cascades. Never infer effects from
+the returned selection alone.
+
+Keep the shared write epoch as a conservative fallback. Prevent a late fill
+or an older connector flight from serving a post-write read, including
+across reloads. On unknown effects clear all local results. On uncertain
+commit also bypass reuse until reconciled and invalidate again. A dry run
+or known rollback needs no eviction. Other nodes and external writes rely
+on TTL. Never cache or coalesce previews or executions.
+
+[ADR 0008](../adr/0008-caching-is-opt-in-and-guarded.md) still applies.
+Only opted-in models qualify. Key on role, every session variable and all
+forwarded headers. Never cache errors or partial results. Preserve
+`Cache-Control: private`, `MOKEQL_CACHE=off` and per-model removal on reload.
+
 ### Why caching becomes a nightmare, and the guard for each
 
 | Failure mode | Guard |
 |---|---|
-| Data leaks across users or roles | Role always in the key; session variables default to all; explicit lists are checked against permissions at metadata build; property tests |
+| Data leaks across users or roles | Always key on role and all session variables. Explicit lists only assert dependencies at metadata build. Require cross-session leak tests. |
 | Stale data after writes | Opt-in per model with short TTLs; mutations through MokeQL drop that model's tags locally; CDC later |
 | Stale caches after a metadata change | Metadata version in every key; reload swaps in empty caches |
 | Stampede on expiry | Singleflight, stale-while-revalidate, TTL jitter |

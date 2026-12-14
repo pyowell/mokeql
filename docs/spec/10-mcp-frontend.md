@@ -14,10 +14,10 @@ Part of [MokeQL spec v0.8](README.md).
 4. One serde pass for results: `execute` returns `Vec<ndc_models::RowSet>` (`execute/src/execute.rs` line 28), so the MVP encodes those rows straight into the output buffer. Passing connector bytes through untouched needs changes inside `execute`, and waits until benchmarks justify that upstream diff.
 5. Connection reuse: the engine already shares one `reqwest::Client` in `HttpContext` (`engine/src/state.rs` line 63), with pooled keep-alive connections to connectors. MCP uses it; tune the idle pool size.
 6. Stateless Streamable HTTP: one POST and an `application/json` reply. SSE only when a tool streams progress. No session map, no locks.
-7. Hot reload: build the new metadata and catalogs on a blocking thread, then swap them in with `ArcSwap`; requests already running finish on the old state.
+7. Hot reload builds metadata and catalogs on a blocking thread and swaps them in with `ArcSwap`. In-flight reads finish on the old state. Phase 6 writes must recheck the current revision and permissions at dispatch. Revocation stops a pending write, even after confirmation.
 8. Lean output: `structuredContent` only by default. The duplicate JSON-as-text block is opt-in, since it doubles encode cost and tokens.
 9. Agent-side speed: cap description length and default to compact mode past a model-count threshold (`toolMode: auto`), because tool tokens drive an agent's latency more than server time does.
-10. Caching: tools/list is constant per role and metadata version (ETag is the metadata hash). Result caching, keyed by role, session-variable hash, tool and argument hash, is opt-in per model with a TTL.
+10. Caching: v1 tools/list is constant per role and metadata version. For roles with write grants, prebuild separate lists by era and write eligibility and distinguish them in cache validators. Result caching follows [spec 05](05-caching.md).
 
 ### Tools generated from metadata
 
@@ -27,7 +27,7 @@ Part of [MokeQL spec v0.8](README.md).
 | Model unique identifiers | `get_<model>_by_<key>` | From `unique_identifiers` on the Model |
 | Model aggregateExpression | `aggregate_<model>` | Count, sum, avg... with optional where and groupBy (ModelGroups query) |
 | Command (function) | `<command>` | `readOnlyHint: true` |
-| Command (procedure) | `<command>` | `destructiveHint` from AgentContext; confirmation per McpConfig |
+| Command (procedure, Phase 6 only) | `write_<subgraph>__<command>` | Explicit role grant, mandatory dry run and server-enforced confirmation for destructive calls |
 | Relationship | Nested `include` on the source tool | Not a separate tool, to keep tool count down |
 
 Input schemas are JSON Schema built from the resolved types; the field enum is filtered by the caller's TypePermissions. Descriptions combine the existing OpenDD `description` fields (already on Models, Commands, fields, arguments, relationships) with AgentContext text.
@@ -53,6 +53,37 @@ Input schemas are JSON Schema built from the resolved types; the field enum is f
 ```
 
 Tool discovery is progressive by default for large graphs. With `toolMode: auto` (the default), a supergraph above `compactThreshold` models gets compact mode: list models, describe one, then query, through `list_models`, `describe_model`, `query` (takes an OpenDD `QueryRequest` directly) and `call_command`. Smaller graphs get the per-model tools in the table above, and `toolMode: perModel` opts a large graph into them. `toolMode: compact` forces compact mode at any size.
+
+#### Selective write tools after v1
+
+[Paul's decision on selective writes](https://github.com/pyowell/mokeql/issues/240#issuecomment-7687163473)
+is for his own agents and IDE first. Writes default off. Without a
+[per-role allowlist](11-metadata-kinds.md#phase-6-write-allowlist), keep
+v1 behavior, catalog bytes and read costs unchanged. Both discovery modes
+list one typed tool per eligible procedure for the resolved role. Compact
+`call_command` still takes only functions. Set `readOnlyHint: false`,
+`idempotentHint: false` and the resolved `destructiveHint`. Hints are
+advisory. Enforce [permissions](12-permissions.md) on every round.
+
+1. Send `mode: dryRun` and typed `arguments`. The connector must validate
+   without effects or guarantee full rollback. Return a bounded, authorized
+   effect summary, count or uncertainty, warnings, confirmation requirement,
+   expiry and single-use `dryRunToken`. Refuse unsafe previews.
+2. Send `mode: execute`, the same arguments and token within 120 seconds
+   and before credential expiry. Bind the principal, role, all session
+   variables, forwarded headers, Command, arguments, policy, metadata and
+   preview. Replan and check for drift atomically with the write.
+3. Destructive execution also requires [form elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)
+   for this call. Return `input_required` with the proposed change and a
+   fresh challenge. On retry require the matching authenticated
+   `requestState`, keyed response, explicit acceptance and `confirm: true`.
+   Refuse unsupported clients, decline, cancellation, expiry and replay.
+   Keep destructive tools out of legacy discovery until its exchange is supported.
+
+Both transports require a trusted principal and [durable audit](13-observability.md#write-audit).
+Never cache or coalesce these calls. Apply [local invalidation](05-caching.md#local-write-invalidation)
+before reporting success. [ADR 0030](../adr/0030-selective-mcp-writes.md)
+defines the state transitions and refusal cases.
 
 #### Arguments that work as CLI options
 
