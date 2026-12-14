@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1); engine tests run with NDC request coalescing on
+// MokeQL modified this upstream file: compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1); engine tests run with NDC request coalescing on and resolve the dummy WebSocket auth configuration
 use anyhow::anyhow;
 use goldenfile::{Mint, differs::text_diff};
 use graphql_frontend::execute_query;
@@ -707,16 +707,17 @@ async fn run_query_graphql_ws(
     use graphql_ws;
 
     // Dummy auth config. We never use it in the test. It is only used to create a dummy connection.
-    let dummy_auth_config = hasura_authn::ResolvedAuthConfig {
-        auth_config: hasura_authn::AuthConfig::V1(hasura_authn::AuthConfigV1 {
+    let (dummy_auth_config, _) = hasura_authn::resolve_auth_config(
+        hasura_authn::AuthConfig::V1(hasura_authn::AuthConfigV1 {
             allow_role_emulation_by: None,
             mode: hasura_authn::AuthModeConfig::NoAuth(hasura_authn_noauth::NoAuthConfig {
                 role: Role::new("admin"),
                 session_variables: HashMap::new(),
             }),
         }),
-        auth_config_flags: hasura_authn::AuthConfigFlags::default(),
-    };
+        &open_dds::flags::OpenDdFlags::default(),
+    )
+    .unwrap();
 
     let runtime_flags = metadata.runtime_flags.clone();
 

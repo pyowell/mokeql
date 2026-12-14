@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims, and both JWT policies carry the verified principal
+// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims, and both JWT policies carry the verified principal and support full-token markers
 use axum::http::HeaderMap;
 use hasura_authn_core::{self as auth_base, Identity, Role, SESSION_VARIABLE_ROLE};
 use std::collections::{HashMap, HashSet};
@@ -46,6 +46,48 @@ pub async fn authenticate_request(
     audience_validation_mode: AudienceValidationMode,
     allow_switching_role: bool,
 ) -> Result<Identity, Error> {
+    authenticate(
+        http_client,
+        jwt_config,
+        headers,
+        allow_role_emulation_for,
+        audience_validation_mode,
+        allow_switching_role,
+        |identity, _| identity,
+    )
+    .await
+}
+
+/// Bind the marker to the exact bytes just verified, including on cache hits.
+pub async fn authenticate_request_with_marker(
+    http_client: &reqwest::Client,
+    jwt_config: &JWTConfig,
+    headers: &HeaderMap,
+    allow_role_emulation_for: Option<&Role>,
+    audience_validation_mode: AudienceValidationMode,
+    allow_switching_role: bool,
+) -> Result<(Identity, [u8; 32]), Error> {
+    authenticate(
+        http_client,
+        jwt_config,
+        headers,
+        allow_role_emulation_for,
+        audience_validation_mode,
+        allow_switching_role,
+        |identity, token| (identity, token_digest(token)),
+    )
+    .await
+}
+
+async fn authenticate<T: Send>(
+    http_client: &reqwest::Client,
+    jwt_config: &JWTConfig,
+    headers: &HeaderMap,
+    allow_role_emulation_for: Option<&Role>,
+    audience_validation_mode: AudienceValidationMode,
+    allow_switching_role: bool,
+    finish: impl FnOnce(Identity, &str) -> T + Send,
+) -> Result<T, Error> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -73,12 +115,13 @@ pub async fn authenticate_request(
                             )
                             .await?;
 
-                        identity(
+                        let identity = identity(
                             &verified.claims,
                             verified.principal,
                             allow_role_emulation_for,
                             allow_switching_role,
-                        )
+                        )?;
+                        Ok(finish(identity, &authorization_token))
                     }
                 })
             },
@@ -86,11 +129,20 @@ pub async fn authenticate_request(
         .await
 }
 
+/// Digest the complete verified token, independent of verification policy
+/// and of whether the verified-token cache is enabled.
+pub fn token_digest(token: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes()).into()
+}
+
 /// Only stable error categories cross the HTTP seam or enter traces.
 #[derive(Debug, thiserror::Error)]
 pub enum ResourceError {
     #[error("Invalid bearer token")]
     InvalidToken,
+    #[error("Entitlement resolution denied")]
+    EntitlementDenied,
     #[error("Role denied")]
     RoleDenied,
     #[error("Verification keys unavailable")]
@@ -152,7 +204,11 @@ fn identity(
             claim_name: SESSION_VARIABLE_ROLE.to_string(),
         })?);
         if Some(&role) == emulate {
-            return Ok(Identity::RoleEmulationEnabled(role, principal));
+            return Ok(Identity::RoleEmulationEnabled(
+                role,
+                principal,
+                HashMap::new(),
+            ));
         }
         if allow_switching_role {
             if !claims.allowed_roles.contains(&role) {

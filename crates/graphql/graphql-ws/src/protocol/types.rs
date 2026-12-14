@@ -1,5 +1,6 @@
+// MokeQL modified this upstream file: binds provider-backed WebSocket authorization to its verified principal
 use axum::http;
-use hasura_authn_core as hasura_auth;
+use hasura_authn_core as auth;
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -125,7 +126,8 @@ pub enum ConnectionInitState {
     /// The connection has been initialized.
     /// Contains the session and headers to be used for subsequent operations.
     Initialized {
-        session: hasura_auth::Session,
+        principal: Option<auth::Principal>,
+        session: auth::Session,
         headers: http::HeaderMap,
     },
 }

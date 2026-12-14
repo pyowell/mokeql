@@ -35,7 +35,7 @@ use std::task::{Context, Poll, Waker};
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 // The crate's benches see it only under its own (upstream) name, so its
 // imports are here, in one file (brand-allowlist.toml).
-use hasura_authn_jwt::auth::authenticate_request;
+use hasura_authn_jwt::auth::{authenticate_request, authenticate_request_with_marker};
 use hasura_authn_jwt::jwt::{AudienceValidationMode, JWTConfig};
 use serde_json::json;
 
@@ -130,6 +130,25 @@ impl Request {
     /// Empties the verified-token cache, so the next [`Self::verify`] misses.
     pub fn clear_cache(&self) {
         self.config.clear_verified_tokens();
+    }
+
+    /// Verification and the digest used by the configured stage.
+    #[allow(dead_code)] // Only the instruction bench measures this path.
+    pub fn verify_with_marker(&self) {
+        let future = pin!(authenticate_request_with_marker(
+            &self.client,
+            &self.config,
+            &self.headers,
+            None,
+            AudienceValidationMode::Optional,
+            false,
+        ));
+        match poll_once(future) {
+            Poll::Ready(verified) => {
+                black_box(verified.expect("the fixture token verifies"));
+            }
+            Poll::Pending => panic!("fixed-key JWT verification waited on something"),
+        }
     }
 
     /// One verification, as the engine runs it for this request. Panics if

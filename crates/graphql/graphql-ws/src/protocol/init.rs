@@ -1,7 +1,8 @@
+// MokeQL modified this upstream file: recheck the verified principal and effective Session before WebSocket operations and polls
 use axum::http;
 use engine_types::HttpContext;
 use hasura_authn::{AuthError, ResolvedAuthConfig, authenticate};
-use hasura_authn_core::{Session, SessionError, authorize_identity};
+use hasura_authn_core::{SessionError, authorize_identity};
 use std::collections::HashMap;
 
 use super::types::{ConnectionInitState, InitPayload, ServerMessage};
@@ -35,9 +36,9 @@ pub async fn handle_connection_init<M: WebSocketMetrics>(
                     )
                     .await
                     {
-                        Ok((session, headers)) => {
+                        Ok(initialized) => {
                             // Update state to Initialized and send a connection acknowledgment
-                            *state = ConnectionInitState::Initialized { session, headers };
+                            *state = initialized;
                             connection
                                 .send(ws::Message::Protocol(Box::new(
                                     ServerMessage::ConnectionAck,
@@ -70,7 +71,7 @@ async fn initialize(
     auth_config: &ResolvedAuthConfig,
     auth_mode_header: &str,
     payload: Option<InitPayload>,
-) -> Result<(Session, http::HeaderMap), ConnectionInitError> {
+) -> Result<ConnectionInitState, ConnectionInitError> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -102,7 +103,16 @@ async fn initialize(
                             .await?;
                             // Authorize the authenticated identity
                             let session = authorize_identity(&auth_response.identity, &headers)?;
-                            Ok((session, headers))
+                            let principal = if auth_config.has_entitlements() {
+                                auth_response.identity.principal().cloned()
+                            } else {
+                                None
+                            };
+                            Ok(ConnectionInitState::Initialized {
+                                session,
+                                headers,
+                                principal,
+                            })
                         }
                         ConnectionInitState::Initialized { .. } => {
                             Err(ConnectionInitError::AlreadyInitialized)
@@ -145,4 +155,48 @@ fn parse_headers(map: HashMap<String, String>) -> Result<http::HeaderMap, Connec
         headers.insert(header_name, header_value);
     }
     Ok(headers)
+}
+
+/// Reuse only an unchanged binding. A changed list cannot be applied to an
+/// already planned subscription. Require a new connection instead.
+pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>) -> bool {
+    if !connection.context.auth_config.has_entitlements() {
+        return true;
+    }
+    let state = connection.protocol_init_state.read().await;
+    if matches!(*state, ConnectionInitState::NotInitialized) {
+        connection.send(ws::Message::unauthorized()).await;
+        return false;
+    }
+    if still_authorized(&connection.context, &state).await {
+        return true;
+    }
+    connection.send(ws::Message::forbidden()).await;
+    false
+}
+
+async fn still_authorized<M: WebSocketMetrics>(
+    context: &ws::Context<M>,
+    state: &ConnectionInitState,
+) -> bool {
+    let ConnectionInitState::Initialized {
+        session,
+        headers,
+        principal: Some(principal),
+    } = state
+    else {
+        return false;
+    };
+    let Ok(auth) = authenticate(
+        headers,
+        &context.http_context.client,
+        &context.auth_config,
+        &context.auth_mode_header,
+    )
+    .await
+    else {
+        return false;
+    };
+    auth.identity.principal() == Some(principal)
+        && authorize_identity(&auth.identity, headers).is_ok_and(|current| &current == session)
 }

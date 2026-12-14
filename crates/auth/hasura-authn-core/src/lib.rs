@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing, and keeps the verified principal separate from session variables
+// MokeQL modified this upstream file: tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing, and keeps the verified principal separate from session variables and applies entitlements under role emulation
 mod principal;
 use axum::Extension;
 use axum::middleware::Next;
@@ -192,7 +192,11 @@ pub enum SessionVariableList {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Identity {
     // The name of the role for which role emulation is enabled
-    RoleEmulationEnabled(Role, Option<Principal>),
+    RoleEmulationEnabled(
+        Role,
+        Option<Principal>,
+        HashMap<SessionVariableName, SessionVariableValue>,
+    ),
     Specific {
         principal: Option<Principal>,
         default_role: Role,
@@ -203,14 +207,14 @@ pub enum Identity {
 impl Identity {
     pub fn principal(&self) -> Option<&Principal> {
         match self {
-            Self::RoleEmulationEnabled(_, principal) | Self::Specific { principal, .. } => {
+            Self::RoleEmulationEnabled(_, principal, _) | Self::Specific { principal, .. } => {
                 principal.as_ref()
             }
         }
     }
 
     pub fn admin(role: Role) -> Self {
-        Identity::RoleEmulationEnabled(role, None)
+        Identity::RoleEmulationEnabled(role, None, HashMap::new())
     }
     // Builds a session
     pub fn get_role_authorization(
@@ -218,11 +222,13 @@ impl Identity {
         role: Option<&Role>,
     ) -> Result<Cow<'_, RoleAuthorization>, SessionError> {
         match self {
-            Identity::RoleEmulationEnabled(admin_role, _) => Ok(Cow::Owned(RoleAuthorization {
-                role: role.cloned().unwrap_or(admin_role.clone()),
-                session_variables: HashMap::new(),
-                allowed_session_variables_from_request: SessionVariableList::All,
-            })),
+            Identity::RoleEmulationEnabled(admin_role, _, trusted) => {
+                Ok(Cow::Owned(RoleAuthorization {
+                    role: role.cloned().unwrap_or(admin_role.clone()),
+                    session_variables: trusted.clone(),
+                    allowed_session_variables_from_request: SessionVariableList::All,
+                }))
+            }
             Identity::Specific {
                 default_role,
                 allowed_roles,

@@ -1,4 +1,5 @@
-// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3), keeps the principal outside trace mappings and separates JWT and webhook issuers
+// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3), keeps the principal outside trace mappings and separates JWT and webhook issuers before the shared entitlement stage
+pub mod entitlements;
 use std::{fmt::Display, str::FromStr};
 
 use all_or_list::AllOrList;
@@ -113,7 +114,7 @@ impl ResolvedAuthConfig {
         let (policy, jwt) = self
             .mcp_oauth()
             .ok_or(jwt_auth::ResourceError::Unavailable)?;
-        let (identity, scope) = jwt_auth::authenticate_resource(
+        let (mut identity, scope) = jwt_auth::authenticate_resource(
             client,
             jwt,
             token,
@@ -121,6 +122,17 @@ impl ResolvedAuthConfig {
             self.auth_config_flags.allow_switching_role,
         )
         .await?;
+        if let Some(stage) = &self.entitlements {
+            stage
+                .apply(
+                    &mut identity,
+                    Some(entitlements::TokenMarker::Jwt(jwt_auth::token_digest(
+                        token,
+                    ))),
+                )
+                .await
+                .map_err(|_| jwt_auth::ResourceError::EntitlementDenied)?;
+        }
         Ok((
             self.with_trace_attributes(AuthenticateResponse::new(identity)),
             scope,
@@ -323,6 +335,10 @@ impl AuthConfigV1 {
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum Warning {
     #[error(
+        "With entitlements, JWT namespace claims other than role selection and x-mokeql-user-id are ignored. Move permissions to the provider."
+    )]
+    RestrictedJwtNamespace,
+    #[error(
         "AuthConfig v1 is deprecated. `allowRoleEmulationBy` has been removed. Please consider upgrading to AuthConfig v4."
     )]
     PleaseUpgradeV1ToV4,
@@ -386,8 +402,9 @@ impl<T: Display> Display for SeparatedBy<T> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ResolvedAuthConfig {
+    entitlements: Option<std::sync::Arc<entitlements::EntitlementStage>>,
     pub auth_config: AuthConfig,
     pub auth_config_flags: AuthConfigFlags,
 }
@@ -436,9 +453,12 @@ pub fn resolve_auth_config(
     let warnings = validate_auth_config(&auth_config)?;
     let warnings = auth_config_warnings_as_error_by_compatibility(flags, warnings)?;
     let auth_config_flags = resolve_auth_config_flags(flags);
-    prepare_jwt_modes(&auth_config);
+    for jwt in jwt_modes(&auth_config) {
+        jwt.prepare();
+    }
     Ok((
         ResolvedAuthConfig {
+            entitlements: None,
             auth_config,
             auth_config_flags,
         },
@@ -537,30 +557,29 @@ fn https_identifier(value: &str) -> Option<reqwest::Url> {
     Some(url)
 }
 
-/// Builds each JWT mode's decoding key and caches once, at config load, so
-/// no request builds them (ADR 0020, section 3).
-fn prepare_jwt_modes(auth_config: &AuthConfig) {
-    let v1_v2_jwt = |mode: &AuthModeConfig| {
-        if let AuthModeConfig::Jwt(jwt_config) = mode {
-            jwt_config.prepare();
+/// Preparation and provider validation must visit the same modes.
+fn jwt_modes(auth: &AuthConfig) -> impl Iterator<Item = &jwt::JWTConfig> {
+    let mut modes = Vec::new();
+    match auth {
+        AuthConfig::V1(AuthConfigV1 { mode, .. }) | AuthConfig::V2(AuthConfigV2 { mode }) => {
+            if let AuthModeConfig::Jwt(jwt) = mode {
+                modes.push(jwt.as_ref());
+            }
         }
-    };
-    let v3_jwt = |mode: &AuthModeConfigV3| {
-        if let AuthModeConfigV3::Jwt(jwt_config) = mode {
-            jwt_config.prepare();
-        }
-    };
-    match auth_config {
-        AuthConfig::V1(config) => v1_v2_jwt(&config.mode),
-        AuthConfig::V2(config) => v1_v2_jwt(&config.mode),
-        AuthConfig::V3(config) => v3_jwt(&config.mode),
-        AuthConfig::V4(config) => {
-            v3_jwt(&config.mode);
-            for alternative in config.alternative_modes.iter().flatten() {
-                v3_jwt(&alternative.config);
+        AuthConfig::V3(AuthConfigV3 { mode }) | AuthConfig::V4(AuthConfigV4 { mode, .. }) => {
+            if let AuthModeConfigV3::Jwt(jwt) = mode {
+                modes.push(jwt.as_ref());
+            }
+            if let AuthConfig::V4(config) = auth {
+                for alternative in config.alternative_modes.iter().flatten() {
+                    if let AuthModeConfigV3::Jwt(jwt) = &alternative.config {
+                        modes.push(jwt.as_ref());
+                    }
+                }
             }
         }
     }
+    modes.into_iter()
 }
 
 fn resolve_auth_config_flags(flags: &open_dds::flags::OpenDdFlags) -> AuthConfigFlags {
@@ -731,6 +750,8 @@ fn validate_header_config(header_config: &webhook::AuthHookConfigV3Headers) -> V
 /// Errors that can occur during authentication
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
+    #[error(transparent)]
+    Entitlements(#[from] entitlements::Denied),
     #[error("JWT auth error: {0}")]
     Jwt(#[from] jwt::Error),
     #[error("Webhook auth error: {0}")]
@@ -744,7 +765,9 @@ impl tracing_util::TraceableError for AuthError {
         match self {
             AuthError::Jwt(e) => e.visibility(),
             AuthError::Webhook(e) => e.visibility(),
-            AuthError::InvalidAuthModeHeader(_) => tracing_util::ErrorVisibility::User,
+            AuthError::Entitlements(_) | AuthError::InvalidAuthModeHeader(_) => {
+                tracing_util::ErrorVisibility::User
+            }
         }
     }
 }
@@ -754,6 +777,11 @@ impl AuthError {
         match self {
             AuthError::Jwt(e) => e.into_middleware_error(),
             AuthError::Webhook(e) => e.into_middleware_error(),
+            AuthError::Entitlements(_) => engine_types::MiddlewareError {
+                status: axum::http::StatusCode::FORBIDDEN,
+                message: self.to_string(),
+                is_internal: false,
+            },
             AuthError::InvalidAuthModeHeader(_) => engine_types::MiddlewareError {
                 status: axum::http::StatusCode::BAD_REQUEST,
                 message: self.to_string(),
@@ -861,50 +889,93 @@ pub async fn authenticate(
             }
         }
     };
-    let auth_response = match &auth_mode {
-        PossibleAuthModeConfig::V1V2(AuthModeConfig::NoAuth(no_auth_config))
-        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::NoAuth(no_auth_config)) => Ok(
-            AuthenticateResponse::new(noauth::identity_from_config(no_auth_config)),
-        ),
-        PossibleAuthModeConfig::V1V2(AuthModeConfig::Webhook(webhook_config)) => {
-            webhook::authenticate_request(
-                client,
-                webhook_config,
-                headers_map,
-                allow_role_emulation_by,
-            )
-            .await
-            .map_err(AuthError::from)
+    let flags = resolved_auth_config.auth_config_flags;
+    let response = if let Some(stage) = &resolved_auth_config.entitlements {
+        if headers_map.contains_key(entitlements::MARKER) {
+            return Err(entitlements::Denied.into());
         }
-        PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Webhook(webhook_config)) => {
-            webhook::authenticate_request_v2(
-                client,
-                webhook_config,
-                headers_map,
-                allow_role_emulation_by,
-            )
-            .await
-            .map_err(AuthError::from)
-        }
-        PossibleAuthModeConfig::V1V2(AuthModeConfig::Jwt(jwt_secret_config))
-        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Jwt(jwt_secret_config)) => {
-            jwt_auth::authenticate_request(
-                client,
-                jwt_secret_config,
-                headers_map,
-                allow_role_emulation_by,
-                resolved_auth_config
-                    .auth_config_flags
-                    .require_audience_validation,
-                resolved_auth_config.auth_config_flags.allow_switching_role,
-            )
-            .await
-            .map(AuthenticateResponse::new)
-            .map_err(AuthError::from)
-        }
-    }?;
+        let (mut response, marker) = authenticate_mode::<true>(
+            auth_mode,
+            headers_map,
+            client,
+            flags,
+            allow_role_emulation_by,
+        )
+        .await?;
+        stage.apply(&mut response.identity, marker).await?;
+        response
+    } else {
+        authenticate_mode::<false>(
+            auth_mode,
+            headers_map,
+            client,
+            flags,
+            allow_role_emulation_by,
+        )
+        .await?
+        .0
+    };
+    Ok(resolved_auth_config.with_trace_attributes(response))
+}
 
-    Ok(resolved_auth_config.with_trace_attributes(auth_response))
+// Specialize the unconfigured path so no verifier needs to track a marker.
+async fn authenticate_mode<const WITH_STAGE: bool>(
+    auth_mode: &PossibleAuthModeConfig<'_>,
+    headers: &HeaderMap,
+    client: &reqwest::Client,
+    flags: AuthConfigFlags,
+    emulate: Option<&Role>,
+) -> Result<(AuthenticateResponse, Option<entitlements::TokenMarker>), AuthError> {
+    let mut marker = None;
+    let capture = WITH_STAGE.then_some(&mut marker);
+    let mut response = match auth_mode {
+        PossibleAuthModeConfig::V1V2(AuthModeConfig::NoAuth(config))
+        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::NoAuth(config)) => {
+            return Ok((
+                AuthenticateResponse::new(noauth::identity_from_config(config)),
+                None,
+            ));
+        }
+        PossibleAuthModeConfig::V1V2(AuthModeConfig::Jwt(config))
+        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Jwt(config)) => {
+            let (identity, marker) = if WITH_STAGE {
+                let (identity, digest) = jwt_auth::authenticate_request_with_marker(
+                    client,
+                    config,
+                    headers,
+                    emulate,
+                    flags.require_audience_validation,
+                    flags.allow_switching_role,
+                )
+                .await?;
+                (identity, Some(entitlements::TokenMarker::Jwt(digest)))
+            } else {
+                let identity = jwt_auth::authenticate_request(
+                    client,
+                    config,
+                    headers,
+                    emulate,
+                    flags.require_audience_validation,
+                    flags.allow_switching_role,
+                )
+                .await?;
+                (identity, None)
+            };
+            return Ok((AuthenticateResponse::new(identity), marker));
+        }
+        PossibleAuthModeConfig::V1V2(AuthModeConfig::Webhook(config)) => {
+            webhook::authenticate_request(client, config, headers, emulate, capture).await?
+        }
+        PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Webhook(config)) => {
+            webhook::authenticate_request_v2(client, config, headers, emulate, capture).await?
+        }
+    };
+    if WITH_STAGE {
+        // Explicit webhook baggage may echo grants under unrelated names.
+        // Only validated trace mappings may propagate.
+        response.baggage.clear();
+    }
+    Ok((response, marker.map(entitlements::TokenMarker::Webhook)))
 }
 
 impl ResolvedAuthConfig {

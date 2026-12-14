@@ -3,6 +3,9 @@ mod in_process;
 
 use axum::{Json, Router, routing::get};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use hasura_authn::entitlements::{
+    Denied, EntitlementResolver, EntitlementStage, Lookup, Resolution, TokenMarker,
+};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use reqwest::{Client, StatusCode, header::WWW_AUTHENTICATE};
 use serde_json::{Value, json};
@@ -203,6 +206,10 @@ async fn protected(auth: &Value) -> String {
 // Resolve a real HTTPS configuration first. Substitute the loopback transport
 // only in this test's in-memory state, keeping production resolution strict.
 async fn with_connector(auth: &Value, connector: &str) -> String {
+    serve_protected(auth, connector, None).await
+}
+
+async fn serve_protected(auth: &Value, connector: &str, stage: Option<EntitlementStage>) -> String {
     let mut metadata: Value = serde_json::from_str(include_str!(
         "execute/common_metadata/custom_connector_v02_schema.json"
     ))
@@ -235,6 +242,11 @@ async fn with_connector(auth: &Value, connector: &str) -> String {
     )
     .unwrap();
     resolved.auth_config = serde_json::from_value(auth.clone()).unwrap();
+    if let Some(stage) = stage {
+        let (configured, warnings) = resolved.with_entitlements(stage).unwrap();
+        engine::print_warnings(warnings);
+        resolved = configured;
+    }
     let state = engine::build_state(
         engine_types::ExposeInternalErrors::Expose,
         resolved,
@@ -747,5 +759,62 @@ async fn protected_discovery_keeps_the_principal_private_on_hits_and_misses() {
             .unwrap();
         // Protected session resolution converts every rejection to forbidden.
         assert_eq!(spoof.status(), StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
+async fn protected_discovery_and_calls_require_entitlements_even_on_verification_hits() {
+    struct AllowOneToken([u8; 32]);
+    impl EntitlementResolver for AllowOneToken {
+        fn resolve(&self, lookup: Lookup<'_>) -> Resolution<'_> {
+            let allowed = lookup.marker == Some(TokenMarker::Jwt(self.0))
+                && lookup.principal.subject() == "member";
+            Box::pin(async move {
+                if !allowed {
+                    return Err(Denied);
+                }
+                Ok([("x-mokeql-projects".parse().unwrap(), json!([7]))].into())
+            })
+        }
+    }
+    let auth = config(&issuer().await, true);
+    let mut payload = claims();
+    let missing = sign(&payload, FIRST, "first");
+    payload["sub"] = json!("member");
+    let allowed = sign(&payload, FIRST, "first");
+    payload["nonce"] = json!("new");
+    let denied = sign(&payload, FIRST, "first");
+    let stage = EntitlementStage::new(
+        1,
+        ["x-mokeql-projects"],
+        AllowOneToken(authn_jwt::auth::token_digest(&allowed)),
+    )
+    .unwrap();
+    let base = serve_protected(&auth, "http://127.0.0.1:1", Some(stage)).await;
+    let client = Client::new();
+    for method in ["server/discover", "tools/list", "tools/call"] {
+        for token in [&missing, &denied] {
+            let response = post(&client, &base, method, true)
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let body = response.text().await.unwrap();
+            assert!(!body.contains("member") && !body.contains(token));
+        }
+    }
+    let list = |base: &str| post(&client, base, "tools/list", true).bearer_auth(&allowed);
+    let before = list(&protected(&auth).await)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let response = list(&base).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap(), before);
     }
 }

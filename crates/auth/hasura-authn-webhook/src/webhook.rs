@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql, and verified subjects use the configured principal issuer
+// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql, and verified subjects use the configured principal issuer and token markers stay separate from session variables
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -428,6 +428,22 @@ impl AuthHookConfigV3Body {
     }
 }
 
+pub const TOKEN_MARKER_FIELD: &str = "x-mokeql-token-marker";
+
+/// Decode the exact trusted field before variable normalization. Serde
+/// rejects duplicate fields. Explicit null differs from omission.
+#[derive(Deserialize)]
+struct MarkedHookResponse {
+    #[serde(
+        rename = "x-mokeql-token-marker",
+        default,
+        deserialize_with = "present"
+    )]
+    marker: Option<String>,
+    #[serde(flatten)]
+    response: HookResponse,
+}
+
 #[derive(Deserialize)]
 struct HookResponse {
     #[serde(rename = "x-mokeql-principal", default, deserialize_with = "present")]
@@ -483,6 +499,7 @@ async fn make_auth_hook_request(
     request: AuthHookRequest,
     principal_issuer: Option<&str>,
     allow_role_emulation_for: Option<&Role>,
+    token_marker: Option<&mut Option<String>>,
 ) -> Result<AuthenticateResponse, Error> {
     let tracer = tracing_util::global_tracer();
     let http_request_builder = match request {
@@ -534,10 +551,27 @@ async fn make_auth_hook_request(
             let response_headers = response.headers().clone();
             let baggage = tracing_util::extract_baggage_from_headers(&response_headers);
 
-            let response: HookResponse = response
-                .json()
-                .await
-                .map_err(|_| InternalError::InvalidResponse)?;
+            let with_marker = token_marker.is_some();
+            let response: HookResponse = if let Some(marker) = token_marker {
+                let marked: MarkedHookResponse = response
+                    .json()
+                    .await
+                    .map_err(|_| InternalError::InvalidResponse)?;
+                if marked.marker.as_deref().is_some_and(|value| {
+                    value.trim().is_empty()
+                        || value.len() > 512
+                        || value.chars().any(char::is_control)
+                }) {
+                    return Err(InternalError::InvalidResponse.into());
+                }
+                *marker = marked.marker;
+                marked.response
+            } else {
+                response
+                    .json()
+                    .await
+                    .map_err(|_| InternalError::InvalidResponse)?
+            };
             let principal = match response.principal {
                 Some(p) => p.verify(principal_issuer)?,
                 None => None,
@@ -554,6 +588,14 @@ async fn make_auth_hook_request(
                     }
                     Err(_e) => {}
                 }
+            }
+            // Only the exact response member can supply a marker. Reject
+            // aliases that normalize to the reserved name.
+            if with_marker
+                && session_variables
+                    .contains_key(&SessionVariableName::from_str(TOKEN_MARKER_FIELD).unwrap())
+            {
+                return Err(InternalError::InvalidResponse.into());
             }
             let role = auth_base::Role::new(
                 session_variables
@@ -573,7 +615,7 @@ async fn make_auth_hook_request(
             allowed_roles.insert(role.clone(), role_authorization);
 
             let identity = if allow_role_emulation_for == Some(&role) {
-                Identity::RoleEmulationEnabled(role, principal)
+                Identity::RoleEmulationEnabled(role, principal, HashMap::new())
             } else {
                 Identity::Specific {
                     principal,
@@ -599,6 +641,7 @@ pub async fn authenticate_request(
     auth_hook_config: &AuthHookConfig,
     client_headers: &HeaderMap,
     allow_role_emulation_for: Option<&Role>,
+    token_marker: Option<&mut Option<String>>,
 ) -> Result<AuthenticateResponse, Error> {
     reject_principal_header(client_headers)?;
     let tracer = tracing_util::global_tracer();
@@ -617,6 +660,7 @@ pub async fn authenticate_request(
                         headers,
                         auth_hook_config.principal_issuer.as_deref(),
                         allow_role_emulation_for,
+                        token_marker,
                     )
                 })
             },
@@ -633,6 +677,7 @@ pub async fn authenticate_request_v2(
     auth_hook_config: &AuthHookConfigV3,
     client_headers: &HeaderMap,
     allow_role_emulation_for: Option<&Role>,
+    token_marker: Option<&mut Option<String>>,
 ) -> Result<AuthenticateResponse, Error> {
     reject_principal_header(client_headers)?;
     let tracer = tracing_util::global_tracer();
@@ -653,6 +698,7 @@ pub async fn authenticate_request_v2(
                                 request,
                                 auth_hook_config.principal_issuer(),
                                 allow_role_emulation_for,
+                                token_marker,
                             )
                             .await
                         }
@@ -870,8 +916,14 @@ mod tests {
             .with_body(r#"{"x-mokeql-role":"reader","x-mokeql-principal":{"issuer":"https://jwt.example","subject":"victim"}}"#)
             .create_async().await;
         let config = serde_json::from_value(json!({"url":server.url(),"method":"Get"})).unwrap();
-        let result =
-            authenticate_request(&reqwest::Client::new(), &config, &HeaderMap::new(), None).await;
+        let result = authenticate_request(
+            &reqwest::Client::new(),
+            &config,
+            &HeaderMap::new(),
+            None,
+            None,
+        )
+        .await;
         mock.assert_async().await;
         assert!(matches!(
             result,
@@ -899,7 +951,7 @@ mod tests {
                 .create_async()
                 .await;
             for (hook, expected) in [(&unpinned, None), (&pinned, Some("directory"))] {
-                let result = authenticate_request_v2(&client, hook, &HeaderMap::new(), None)
+                let result = authenticate_request_v2(&client, hook, &HeaderMap::new(), None, None)
                     .await
                     .unwrap();
                 assert_eq!(
@@ -945,7 +997,8 @@ mod tests {
                 .with_body(json!({"x-mokeql-role":"reader",(name):value}).to_string())
                 .create_async()
                 .await;
-            let result = authenticate_request_v2(&client, &hook, &HeaderMap::new(), None).await;
+            let result =
+                authenticate_request_v2(&client, &hook, &HeaderMap::new(), None, None).await;
             mock.assert_async().await;
             mock.remove_async().await;
             assert!(matches!(
@@ -970,11 +1023,11 @@ mod tests {
         let mut spoof = HeaderMap::new();
         spoof.insert(auth_base::PRINCIPAL_FIELD, "spoof".parse().unwrap());
         assert!(
-            authenticate_request(&client, &config, &spoof, None)
+            authenticate_request(&client, &config, &spoof, None, None)
                 .await
                 .is_err()
         );
-        let response = authenticate_request(&client, &config, &HeaderMap::new(), None)
+        let response = authenticate_request(&client, &config, &HeaderMap::new(), None, None)
             .await
             .unwrap();
         mock.assert_async().await;
@@ -1022,10 +1075,16 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
-                .await
-                .unwrap();
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1096,10 +1155,16 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
-                .await
-                .unwrap();
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1171,10 +1236,16 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
-                .await
-                .unwrap();
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1224,10 +1295,16 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
-                .await
-                .unwrap();
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         mock.assert();
 
@@ -1272,10 +1349,16 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
-                .await
-                .unwrap();
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1356,6 +1439,7 @@ mod tests {
             request,
             None,
             Some(&Role::new("test-admin-role")),
+            None,
         )
         .await
         .unwrap();
@@ -1408,6 +1492,7 @@ mod tests {
             request,
             None,
             Some(&Role::new("test-admin-role")),
+            None,
         )
         .await
         .unwrap();
@@ -1476,8 +1561,15 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None).await;
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await;
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1529,8 +1621,15 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None).await;
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await;
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1570,8 +1669,15 @@ mod tests {
         client_headers.insert(CONTENT_TYPE, "application/json".parse().unwrap());
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
-        let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None).await;
+        let auth_response = make_auth_hook_request(
+            &http_client,
+            &auth_hook_config.url,
+            request,
+            None,
+            None,
+            None,
+        )
+        .await;
 
         mock.assert();
 
