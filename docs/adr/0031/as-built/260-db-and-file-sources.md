@@ -6,7 +6,7 @@
 
 [EntitlementProvider v1](../../../metadata/entitlement-provider.md) is a
 supergraph kind. The [sidecar loader](../../../../crates/mokeql-metadata/src/lib.rs)
-splits it out before OpenDD and checks the JSON flag for list mappings.
+splits it out before OpenDD and checks the JSON flag for collections and non-string scalars.
 The [engine loader](../../../../crates/engine/src/state.rs) resolves it against
 the same metadata as the schema. Startup and reload bind one verified
 issuer to the subject index. Alternative modes cannot select another
@@ -26,8 +26,9 @@ The [file adapter](../../../../crates/engine/src/state/entitlements.rs)
 indexes validated rows by exact subject at load time. This immutable index
 belongs to the metadata. No request adds entries. The [model adapter](../../../../crates/engine/src/state/entitlements/model.rs)
 runs a separate query for every request, including verified-token hits.
-Both use the same type checks and size accounting. Empty collections
-produce an empty filter operand. Missing, malformed and unavailable
+Both count escaped JSON bytes before copying values. Even after overflow,
+the loader rejects the entire file if any mapped field is invalid.
+Empty collections produce an empty filter operand. Missing, malformed and unavailable
 results deny the request. Only overflow has a distinct public message,
 `ENTITLEMENTS_TOO_LARGE`. The [request tests](../../../../crates/engine/tests/entitlement_sources.rs)
 exercise the same GraphQL row filter against both sources.

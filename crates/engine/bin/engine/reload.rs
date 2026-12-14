@@ -488,11 +488,11 @@ mod unix {
             if modes.fixed_keys && !Arc::ptr_eq(&state.auth_config, &old.state.auth_config) {
                 let mut live = policies.lock().map_err(|_| "auth policy")?;
                 live.retain(|p| p.upgrade().is_some());
-                if let Some(existing) = live
-                    .iter()
-                    .filter_map(|policy| policy.upgrade())
-                    .find(|p| p.auth_config_flags == state.auth_config.auth_config_flags)
-                {
+                if let Some(existing) = live.iter().find_map(|policy| {
+                    policy
+                        .upgrade()
+                        .filter(|p| p.auth_config_flags == state.auth_config.auth_config_flags)
+                }) {
                     state.auth_config = Arc::new(existing);
                 } else {
                     live.push(state.auth_config.downgrade_policy());

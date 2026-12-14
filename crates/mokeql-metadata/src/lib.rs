@@ -366,7 +366,7 @@ fn split(
         let version = object.remove("version").unwrap_or_default();
         if kind.name == "EntitlementProvider" {
             ensure!(
-                version == "v1" && object.len() == 1,
+                version == "v1" && object.len() == 1 && object.contains_key("definition"),
                 "{at}: expected version v1 and definition only"
             );
         }
@@ -459,11 +459,15 @@ pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
     let metadata = open_dds::Metadata::deserialize(json, jsonpath::JSONPath::new())?;
     if let Some(provider) = &extensions.provider {
         ensure!(
-            !provider.mapping.iter().any(|m| m.collect)
+            provider.mapping.iter().all(|m| !m.collect
+                && matches!(
+                    m.scalar,
+                    open_dds::types::InbuiltType::String | open_dds::types::InbuiltType::ID
+                ))
                 || metadata
                     .get_flags()
                     .contains(open_dds::flags::Flag::JsonSessionVariables),
-            "EntitlementProvider collections require json_session_variables"
+            "EntitlementProvider collections and non-string values require json_session_variables"
         );
     }
     Ok((metadata, extensions))

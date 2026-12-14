@@ -1,7 +1,7 @@
 //! The supergraph declaration. The engine binds the source to its auth policy.
 pub use super::document::source_json;
 use anyhow::{Result, ensure};
-use open_dds::types::InbuiltType;
+use open_dds::{session_variables::SessionVariableName, types::InbuiltType};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -45,7 +45,17 @@ pub struct Mapping {
     pub scalar: InbuiltType,
     #[serde(default)]
     pub collect: bool,
-    pub session_variable: String,
+    #[serde(deserialize_with = "target")]
+    pub session_variable: SessionVariableName,
+}
+
+// SessionVariableName's derived Deserialize bypasses FromStr normalization.
+fn target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SessionVariableName, D::Error> {
+    let name = String::deserialize(d)?;
+    if !name.is_ascii() {
+        return Err(serde::de::Error::custom("invalid entitlement target"));
+    }
+    Ok(name.parse().unwrap())
 }
 
 fn default_bytes() -> usize {

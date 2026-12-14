@@ -22,7 +22,12 @@ impl EngineState {
             bytes: provider.max_bytes_per_user,
             entries: provider.max_entries_per_user,
         };
-        let targets = || provider.mapping.iter().map(|m| m.session_variable.as_str());
+        let names: Vec<_> = provider
+            .mapping
+            .iter()
+            .map(|m| m.session_variable.to_string())
+            .collect();
+        let targets = || names.iter().map(String::as_str);
         EntitlementStage::validate_targets(targets()).map_err(anyhow::Error::msg)?;
         let issuer = auth.entitlement_issuer().map_err(anyhow::Error::msg)?;
         let stage = match provider.source {
@@ -123,13 +128,40 @@ struct Limits {
     entries: usize,
 }
 
-fn map_rows(mapping: &[Mapping], rows: &[Value], limits: Limits) -> Result<Variables, Denied> {
-    if rows.len().saturating_mul(mapping.len()) > limits.entries {
-        return Err(Denied::TooLarge);
+/// Count compact JSON including string escapes without allocating an encoded
+/// copy. Stop writing at the cap, but keep checking every row for file validity.
+struct Budget(usize);
+
+impl std::io::Write for Budget {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.take(buf.len()) {
+            Ok(buf.len())
+        } else {
+            Err(std::io::ErrorKind::WriteZero.into())
+        }
     }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn map_rows(mapping: &[Mapping], rows: &[Value], limits: Limits) -> Result<Variables, Denied> {
+    // Braces, colons and commas. Array brackets and separators are charged
+    // below. JSON encodes all keys and scalars directly into the budget.
+    let mut budget = Budget(limits.bytes);
+    let mut fits = rows.len().saturating_mul(mapping.len()) <= limits.entries
+        && budget.take(1 + 2 * mapping.len());
     let mut values = Variables::new();
     for item in mapping {
-        let field = |row: &Value| {
+        if !item.collect && rows.len() != 1 {
+            return Err(Denied::Malformed);
+        }
+        fits = fits
+            && serde_json::to_writer(&mut budget, &item.session_variable).is_ok()
+            && (!item.collect || budget.take(2 + rows.len().saturating_sub(1)));
+        let mut list = Vec::new();
+        for row in rows {
             let value = row.get(&item.field).ok_or(Denied::Missing)?;
             let valid = match item.scalar {
                 InbuiltType::String | InbuiltType::ID => value.is_string(),
@@ -137,24 +169,32 @@ fn map_rows(mapping: &[Mapping], rows: &[Value], limits: Limits) -> Result<Varia
                 InbuiltType::Boolean => value.is_boolean(),
                 InbuiltType::Float => value.is_number(),
             };
-            valid.then(|| value.clone()).ok_or(Denied::Malformed)
-        };
-        let value = if item.collect {
-            Value::Array(rows.iter().map(field).collect::<Result<_, _>>()?)
-        } else {
-            let [row] = rows else {
+            if !valid {
                 return Err(Denied::Malformed);
+            }
+            fits = fits && serde_json::to_writer(&mut budget, value).is_ok();
+            if fits {
+                list.push(value.clone());
+            }
+        }
+        if fits {
+            let value = if item.collect {
+                Value::Array(list)
+            } else {
+                list.pop().ok_or(Denied::Malformed)?
             };
-            field(row)?
+            values.insert(item.session_variable.clone(), value);
+        }
+    }
+    fits.then_some(values).ok_or(Denied::TooLarge)
+}
+
+impl Budget {
+    fn take(&mut self, bytes: usize) -> bool {
+        let Some(left) = self.0.checked_sub(bytes) else {
+            return false;
         };
-        values.insert(item.session_variable.parse().unwrap(), value);
+        self.0 = left;
+        true
     }
-    if serde_json::to_vec(&values)
-        .map_err(|_| Denied::Malformed)?
-        .len()
-        > limits.bytes
-    {
-        return Err(Denied::TooLarge);
-    }
-    Ok(values)
 }

@@ -9,8 +9,8 @@ object, the flag has no effect.
 
 ## File example
 
-Enable `flags.json_session_variables` for collections. Add this object to
-the supergraph alongside any other [MokeQL kinds](mokeql-kinds.md).
+Enable `flags.json_session_variables` for collections and non-string
+scalars. Add this object to the supergraph alongside any other [MokeQL kinds](mokeql-kinds.md).
 
 ```json
 {

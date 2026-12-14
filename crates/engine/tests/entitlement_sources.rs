@@ -97,6 +97,46 @@ fn provider_requires_unique_keys_json_lists_and_positive_limits() {
     assert!(state(&aliased).is_err());
 }
 
+#[test]
+fn invalid_provider_envelope_does_not_disclose_keys() {
+    let mut input = sources::file_input();
+    input["supergraph"]["objects"][0] =
+        json!({"kind":"EntitlementProvider","version":"v1","private":{}});
+    let error = mokeql_metadata::parse(&input.to_string())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("definition") && !error.contains("private"),
+        "{error}"
+    );
+}
+
+#[test]
+fn legacy_permissions_require_string_scalars() {
+    let mut input = sources::file_input();
+    input["flags"]["json_session_variables"] = json!(false);
+    input["supergraph"]["objects"][0]["definition"]["mapping"][0]["collect"] = json!(false);
+    for scalar in ["String", "ID", "Boolean", "Int", "Float"] {
+        input["supergraph"]["objects"][0]["definition"]["mapping"][0]["type"] = json!(scalar);
+        assert_eq!(
+            mokeql_metadata::parse(&input.to_string()).is_ok(),
+            matches!(scalar, "String" | "ID"),
+            "{scalar}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_rows_past_either_cap_reject_the_entire_file() {
+    for limits in [json!({"maxEntriesPerUser":1}), json!({"maxBytesPerUser":1})] {
+        for bad in [json!(null), json!({}), json!({"id":12})] {
+            let file = json!({"user-7":[{"id":"valid"},bad]});
+            assert!(file_state(&file.to_string(), &limits).is_err(), "{file}");
+        }
+    }
+}
+
 #[cfg(unix)]
 fn file_state(contents: &str, limits: &Value) -> anyhow::Result<engine::EngineState> {
     let dir = tempfile::tempdir().unwrap();
@@ -119,13 +159,17 @@ fn file_state(contents: &str, limits: &Value) -> anyhow::Result<engine::EngineSt
 }
 
 async fn response(state: engine::EngineState) -> (axum::http::StatusCode, Value) {
+    graphql(state, "{ __typename }").await
+}
+
+async fn graphql(state: engine::EngineState, query: &str) -> (axum::http::StatusCode, Value) {
     use tower::ServiceExt as _;
     let mut request = axum::http::Request::post("/graphql")
         .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
             [127, 0, 0, 1],
             1,
         ))))
-        .body(axum::body::Body::from(r#"{"query":"{ __typename }"}"#))
+        .body(axum::body::Body::from(json!({"query":query}).to_string()))
         .unwrap();
     *request.headers_mut() = headers();
     request
@@ -156,6 +200,20 @@ async fn cap_counts_complete_compact_output_including_keys_and_utf8() {
         let (status, body) = response(file_state(file, &limits).unwrap()).await;
         assert_eq!(status, 403);
         assert_eq!(body["errors"][0]["message"], "ENTITLEMENTS_TOO_LARGE");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repeated_fields_count_escaped_bytes_for_each_target() {
+    let file = r#"{"user-7":[{"id":"\"\\\n"}]}"#;
+    let size = r#"{"x-mokeql-a":"\"\\\n","x-mokeql-b":["\"\\\n"]}"#.len();
+    for (limit, status) in [(size, 200), (size - 1, 403)] {
+        let config = json!({"maxBytesPerUser":limit, "mapping":[
+            {"field":"id","type":"String","sessionVariable":"x-mokeql-a"},
+            {"field":"id","type":"String","sessionVariable":"x-mokeql-b","collect":true}
+        ]});
+        assert_eq!(response(file_state(file, &config).unwrap()).await.0, status);
     }
 }
 
@@ -205,7 +263,6 @@ mod in_process;
 #[tokio::test]
 async fn both_sources_filter_the_same_rows_through_model_permissions() {
     use axum::{Json, Router, routing::post};
-    use tower::ServiceExt as _;
     let address = in_process::serve(Router::new().route(
         "/query",
         post(
@@ -261,25 +318,8 @@ async fn both_sources_filter_the_same_rows_through_model_permissions() {
     ] {
         input["supergraph"] = graph(&source)["supergraph"].take();
         input["supergraph"]["objects"][0]["definition"]["mapping"][0] = json!({"field":"author_id","collect":true,"type":"Int","sessionVariable":"x-mokeql-projects"});
-        let router = engine::get_base_routes(state(&input).unwrap(), 4096);
-        let mut request = axum::http::Request::post("/graphql")
-            .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
-                [127, 0, 0, 1],
-                1,
-            ))))
-            .body(axum::body::Body::from(
-                r#"{"query":"{ AuthorMany { author_id } }"}"#,
-            ))
-            .unwrap();
-        *request.headers_mut() = headers();
-        request
-            .headers_mut()
-            .insert("content-type", "application/json".parse().unwrap());
-        let result = router.oneshot(request).await.unwrap();
-        let body = axum::body::to_bytes(result.into_body(), 4096)
-            .await
-            .unwrap();
-        let body: Value = serde_json::from_slice(&body).unwrap();
+        let (status, body) = graphql(state(&input).unwrap(), "{ AuthorMany { author_id } }").await;
+        assert_eq!(status, 200);
         assert_eq!(
             body,
             json!({"data":{"AuthorMany":[{"author_id":7},{"author_id":12}]}})
