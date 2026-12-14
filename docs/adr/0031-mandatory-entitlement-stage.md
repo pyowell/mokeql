@@ -277,3 +277,4 @@ Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B 
 - [As built: webhook pilot and migration to the mandatory stage](../guides/entitlements-webhook-pilot.md)
 - [As built: bounded entitlement cache and rollout](0031/as-built/261-entitlement-cache.md)
 - [As built: API entitlement source](0031/as-built/262-api-source.md)
+- [As built: opt-in access audit](0031/as-built/263-access-audit.md)
