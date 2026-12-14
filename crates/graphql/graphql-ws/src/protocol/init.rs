@@ -1,4 +1,5 @@
 // MokeQL modified this upstream file: recheck the verified principal and effective Session before WebSocket operations and polls, scoping model usage for audited rechecks
+pub mod access;
 use axum::http;
 use engine_types::HttpContext;
 use hasura_authn::{AuthError, ResolvedAuthConfig, authenticate};
@@ -161,10 +162,10 @@ fn parse_headers(map: HashMap<String, String>) -> Result<http::HeaderMap, Connec
 /// already planned subscription. Require a new connection instead.
 pub(super) async fn recheck<M: WebSocketMetrics>(
     connection: &ws::Connection<M>,
-    request: &lang_graphql::http::RawRequest,
-) -> bool {
-    if !connection.context.auth_config.has_entitlements() {
-        return true;
+) -> Option<crate::access::Permit> {
+    use crate::access::{Permit, Recheck};
+    if matches!(connection.recheck, Recheck::Disabled) {
+        return Some(Permit(None));
     }
     // Initialization is single-assignment. Snapshot only headers for I/O,
     // then compare against the original binding under a fresh read guard.
@@ -174,31 +175,17 @@ pub(super) async fn recheck<M: WebSocketMetrics>(
     };
     let Some(headers) = headers else {
         connection.send(ws::Message::unauthorized()).await;
-        return false;
+        return None;
     };
     let check = still_authorized(connection, &headers);
-    let allowed = if connection.context.auth_config.audits_access() {
-        let session = match &*connection.protocol_init_state.read().await {
-            ConnectionInitState::Initialized { session, .. } => session.clone(),
-            ConnectionInitState::NotInitialized => return false,
-        };
-        let context = &connection.context;
-        let operation = Operation {
-            metadata: context.metadata.clone(),
-            schema: context.schema.clone(),
-            headers: headers.clone(),
-            session,
-            request: request.clone(),
-        };
-        OPERATION.scope(operation, check).await
-    } else {
-        check.await
+    let permit = match connection.recheck {
+        Recheck::Audited => Permit::check(check).await,
+        _ => check.await.then_some(Permit(None)),
     };
-    if allowed {
-        return true;
+    if permit.is_none() {
+        connection.send(ws::Message::forbidden()).await;
     }
-    connection.send(ws::Message::forbidden()).await;
-    false
+    permit
 }
 
 async fn still_authorized<M: WebSocketMetrics>(
@@ -227,57 +214,4 @@ async fn still_authorized<M: WebSocketMetrics>(
     };
     auth.identity.principal() == Some(principal)
         && authorize_identity(&auth.identity, headers).is_ok_and(|current| &current == session)
-}
-
-use std::sync::Arc;
-
-struct Operation {
-    metadata: Arc<metadata_resolve::Metadata>,
-    schema: Arc<lang_graphql::schema::Schema<graphql_schema::GDS>>,
-    headers: http::HeaderMap,
-    session: Session,
-    request: lang_graphql::http::RawRequest,
-}
-
-tokio::task_local! {
-    static OPERATION: Operation;
-}
-
-/// Called only after successful resolution. Initialization has no operation.
-pub fn access_models<T>(
-    tags: impl FnOnce(&metadata_resolve::Metadata, &Session, Vec<Arc<metadata_resolve::Model>>) -> T,
-) -> Option<T> {
-    OPERATION
-        .try_with(|op| {
-            let query = graphql_frontend::parse_query(&op.request.query).ok()?;
-            let normalized = graphql_frontend::normalize_request(
-                &op.schema,
-                &op.session,
-                query,
-                &op.request,
-                &op.metadata.runtime_flags,
-            )
-            .ok()?;
-            let ir = graphql_frontend::build_ir(
-                &op.schema,
-                &op.metadata,
-                &op.session,
-                &op.headers,
-                &normalized,
-            )
-            .ok()?;
-            let models = graphql_ir::get_all_usage_counts_in_query(&ir)
-                .models_used
-                .into_iter()
-                .filter_map(|m| {
-                    op.metadata
-                        .models
-                        .get(&m.model)
-                        .map(|entry| entry.model.clone())
-                })
-                .collect();
-            Some(tags(&op.metadata, &op.session, models))
-        })
-        .ok()
-        .flatten()
 }

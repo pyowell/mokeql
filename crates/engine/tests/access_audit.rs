@@ -7,6 +7,7 @@ mod fixture;
 #[allow(dead_code)]
 mod sources;
 
+use metadata_resolve::ModelAuthorizationRule;
 use serde_json::{Value, json};
 
 struct Audit {
@@ -222,6 +223,7 @@ async fn both_frontends_include_selected_and_permission_relationships() {
         }
     }
     let state = sources::state(&graph).unwrap();
+    let mut metadata = (*state.resolved_metadata).clone();
     let app =
         engine::get_base_routes(state.clone(), 8192).merge(engine::get_mcp_route(state, &[], 8192));
     let mut rpc = call();
@@ -241,6 +243,85 @@ async fn both_frontends_include_selected_and_permission_relationships() {
             json!(["default:Actors", "default:MovieAnalytics", "default:Movies"])
         );
     }
+
+    // Isolate the same resolved relationship as a boolean argument preset
+    // instead of a row filter. The operation now names only the root model.
+    let (name, movie) = metadata
+        .models
+        .iter_mut()
+        .find(|(n, _)| n.name.to_string() == "Movies")
+        .unwrap();
+    for rule in &mut movie.permissions.authorization_rules {
+        if let ModelAuthorizationRule::Filter {
+            condition,
+            predicate,
+        } = rule
+        {
+            *rule = ModelAuthorizationRule::ArgumentAuthPredicate {
+                condition: *condition,
+                predicate: predicate.clone(),
+                argument_name: serde_json::from_value(json!("predicate")).unwrap(),
+            };
+        }
+    }
+    let mut headers = sources::headers();
+    headers.insert("x-mokeql-role", "editor".parse().unwrap());
+    let session = fixture::authorize(&sources::state(&sources::file_input()).unwrap(), &headers)
+        .await
+        .unwrap();
+    let usage = plan_types::UsagesCounts {
+        models_used: vec![plan_types::ModelCount {
+            model: name.clone(),
+            count: 1,
+        }],
+        commands_used: vec![],
+    };
+    assert_eq!(
+        mcp::Catalog::access_tags(&metadata, &session, usage),
+        ["default:MovieAnalytics", "default:Movies"]
+    );
+}
+
+#[tokio::test]
+async fn a_persisted_query_miss_has_no_models_then_registration_and_id_reuse_do() {
+    use tower::ServiceExt as _;
+    let audit = Audit::new();
+    let mut input = sources::file_input();
+    audit.configure(&mut input);
+    input["subgraphs"][0]["objects"][0]["definition"]["url"]["singleUrl"]["value"] =
+        json!(format!("http://{}", sources::connector().await));
+    let app = engine::get_base_routes(sources::state(&input).unwrap(), 8192);
+    let query = "{ notes { id } }";
+    let id = tier1_cache::persisted::Digest::of(query).to_hex();
+    let mut op = json!({"extensions":{"persistedQuery":{"version":1,"sha256Hash":id}}});
+    let miss = axum::http::Request::post("/graphql")
+        .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            1,
+        ))))
+        .header("authorization", format!("Bearer {}", fixture::token(1)))
+        .header("x-mokeql-role", "editor")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(op.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(miss).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("PersistedQueryNotFound")
+    );
+    let reference = op.clone();
+    op["query"] = json!(query);
+    request(&app, "/graphql", op).await;
+    request(&app, "/graphql", reference).await;
+    let records = audit.records();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["models"], json!([]));
+    assert_eq!(records[1]["models"], json!(["default:Notes"]));
+    assert_eq!(records[2]["models"], json!(["default:Notes"]));
 }
 
 #[tokio::test]
@@ -248,7 +329,18 @@ async fn only_explicit_private_file_pairs_enable_the_audit() {
     use std::os::unix::fs::PermissionsExt as _;
     let audit = Audit::new();
     let mut input = sources::file_input();
-    assert!(!sources::state(&input).unwrap().auth_config.audits_access());
+    let off = sources::state(&input).unwrap();
+    assert!(!off.auth_config.audits_access());
+    let mut metrics = String::new();
+    off.auth_config.write_entitlement_metrics(&mut metrics);
+    let control = Audit::new();
+    control.configure(&mut input);
+    let mut audited = String::new();
+    sources::state(&input)
+        .unwrap()
+        .auth_config
+        .write_entitlement_metrics(&mut audited);
+    assert_eq!(metrics, audited);
     let log = audit.log.path();
     let checkpoint = audit.checkpoint.path();
     for config in [
@@ -286,13 +378,29 @@ async fn failed_access_append_denies_before_dispatch_and_leaves_write_audit_inde
     use tower::ServiceExt as _;
     let write = Audit::new();
     let mut writer = Journal::open(write.log.path(), write.checkpoint.path()).unwrap();
+    let hook = in_process::serve(axum::Router::new().route(
+        "/",
+        axum::routing::post(|| async { axum::Json(json!({"data":{"replaced":true}})) }),
+    ))
+    .await;
     let audit = Audit::new();
     let mut input = sources::file_input();
     audit.configure(&mut input);
+    input["subgraphs"][0]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind":"LifecyclePluginHook","version":"v1","definition":{
+                "name":"replace","pre":"response","url":{"value":format!("http://{hook}/")},
+                "config":{"mode":{"type":"synchronous"},
+                    "request":{"rawRequest":{"query":{},"variables":{}},"rawResponse":{}}}
+            }
+        }));
     let state = sources::state(&input).unwrap();
     let app =
         engine::get_base_routes(state.clone(), 4096).merge(engine::get_mcp_route(state, &[], 4096));
-    request(&app, "/graphql", json!({"query":"{ __typename }"})).await;
+    let (_, replaced) = request(&app, "/graphql", json!({"query":"{ __typename }"})).await;
+    assert_eq!(replaced["data"]["replaced"], true);
     audit.checkpoint.as_file().set_len(0).unwrap();
     for (path, body) in [
         ("/graphql", json!({"query":"{ __typename }"})),
@@ -392,6 +500,19 @@ async fn jsonapi_tags_the_visible_model() {
 #[ignore = "paired client latency measurement on boat"]
 #[allow(clippy::print_stderr)]
 async fn paired_access_latency() {
+    for (path, body, model) in [
+        ("/graphql", json!({"query":"{ __typename }"}), false),
+        ("/graphql", json!({"query":"{ notes { id } }"}), true),
+        ("/mcp", call(), true),
+    ] {
+        eprintln!("{path} model={model}");
+        measure(path, &body, model).await;
+    }
+}
+
+#[allow(clippy::print_stderr)]
+async fn measure(path: &str, body: &Value, model: bool) {
+    let connector = sources::connector().await;
     let audit = Audit::new();
     let mut arms = Vec::new();
     for name in ["off", "on", "off twin"] {
@@ -399,7 +520,14 @@ async fn paired_access_latency() {
         if name == "on" {
             audit.configure(&mut input);
         }
-        let app = engine::get_base_routes(sources::state(&input).unwrap(), 4096);
+        input["subgraphs"][0]["objects"][0]["definition"]["url"]["singleUrl"]["value"] =
+            json!(format!("http://{connector}"));
+        let state = sources::state(&input).unwrap();
+        let app = engine::get_base_routes(state.clone(), 4096).merge(engine::get_mcp_route(
+            state,
+            &[],
+            4096,
+        ));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -412,9 +540,10 @@ async fn paired_access_latency() {
         });
         let client = reqwest::Client::new();
         let request = client
-            .post(format!("http://{address}/graphql"))
+            .post(format!("http://{address}{path}"))
             .headers(sources::headers())
-            .json(&json!({"query":"{ __typename }"}))
+            .header("x-mokeql-role", "editor")
+            .json(body)
             .build()
             .unwrap();
         arms.push((name, client, request, Vec::new()));
@@ -435,15 +564,30 @@ async fn paired_access_latency() {
                 .await
                 .unwrap();
             let elapsed = started.elapsed().as_nanos();
-            assert!(
-                serde_json::from_slice::<Value>(&bytes).unwrap()["data"]["__typename"].is_string()
-            );
+            let answer: Value = serde_json::from_slice(&bytes).unwrap();
+            if path == "/mcp" {
+                assert!(
+                    answer["result"]["content"].is_array() && answer["result"]["isError"] != true,
+                    "{answer}"
+                );
+            } else if model {
+                assert_eq!(answer["data"]["notes"][0]["id"], "7", "{answer}");
+            } else {
+                assert!(answer["data"]["__typename"].is_string(), "{answer}");
+            }
             if round >= 100 {
                 times.push(elapsed);
             }
         }
     }
-    assert_eq!(audit.records().len(), 2100);
+    let expected = if model {
+        json!(["default:Notes"])
+    } else {
+        json!([])
+    };
+    let records = audit.records();
+    assert_eq!(records.len(), 2100);
+    assert!(records.iter().all(|r| r["models"] == expected));
     for (name, _, _, mut times) in arms {
         times.sort_unstable();
         eprintln!(

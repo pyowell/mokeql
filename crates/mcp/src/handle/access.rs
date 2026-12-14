@@ -3,18 +3,16 @@
 use super::{Catalog, Decoded, HeaderMap, McpHeaders, Session, legacy, read_call};
 use metadata_resolve::{Metadata, ModelPredicate, Qualified, RelationshipTarget};
 use open_dds::{
+    models::ModelName,
     query::{
-        Aggregate, BooleanExpression as Expr, ObjectSubSelection, Operand, OrderByElement,
-        RelationshipTarget as Target,
+        Aggregate, BooleanExpression as Expr, ObjectSubSelection, Operand, OrderByElement, Query,
+        QueryRequest, RelationshipTarget as Target,
     },
     relationships::RelationshipName,
 };
 use std::collections::BTreeSet;
 type Model = Qualified<ModelName>;
-use open_dds::{
-    models::ModelName,
-    query::{Query, QueryRequest},
-};
+use plan_types::UsagesCounts;
 
 impl Catalog {
     pub fn access_models(
@@ -23,7 +21,7 @@ impl Catalog {
         session: &Session,
         headers: &HeaderMap,
         body: &[u8],
-    ) -> Vec<Qualified<ModelName>> {
+    ) -> UsagesCounts {
         let role = self.role(&session.role);
         let headers = McpHeaders::find(headers);
         let read = if headers
@@ -34,15 +32,15 @@ impl Catalog {
         } else if headers.legacy() {
             legacy::read_call(role, &role.calls, &headers, body)
         } else {
-            return Vec::new();
+            return UsagesCounts::new();
         };
         let Ok(Some((_, Some((_, Ok(call)))))) = read else {
-            return Vec::new();
+            return UsagesCounts::new();
         };
         let request = match call.as_ref() {
             Decoded::Call(c) => &c.request,
             Decoded::Queries(c) => &c.request,
-            Decoded::Prebuilt(_) => return Vec::new(),
+            Decoded::Prebuilt(_) => return UsagesCounts::new(),
         };
         Self::query_models(metadata, request)
     }
@@ -50,7 +48,8 @@ impl Catalog {
     pub fn query_models(
         metadata: &Metadata,
         QueryRequest::V1(request): &QueryRequest,
-    ) -> Vec<Model> {
+    ) -> UsagesCounts {
+        let mut usage = UsagesCounts::new();
         let mut models = Models {
             metadata,
             names: BTreeSet::new(),
@@ -60,7 +59,13 @@ impl Catalog {
                 Query::Model(m) => &m.target,
                 Query::ModelAggregate(m) => &m.target,
                 Query::ModelGroups(m) => &m.target,
-                Query::Command(_) => continue,
+                Query::Command(c) => {
+                    plan::count_command(
+                        &Qualified::new(c.target.subgraph.clone(), c.target.command_name.clone()),
+                        &mut usage,
+                    );
+                    continue;
+                }
             };
             let model = Qualified::new(target.subgraph.clone(), target.model_name.clone());
             if !metadata.models.contains_key(&model) {
@@ -75,22 +80,46 @@ impl Catalog {
                 Query::Command(_) => {}
             }
         }
-        models.names.into_iter().collect()
+        for name in models.names {
+            plan::count_model(&name, &mut usage);
+        }
+        usage
     }
 
     /// Apply the planner's effective filters to either frontend's model set.
-    pub fn access_tags(metadata: &Metadata, session: &Session, models: Vec<Model>) -> Vec<String> {
+    pub fn access_tags(metadata: &Metadata, session: &Session, usage: UsagesCounts) -> Vec<String> {
         let mut state = plan::PlanState::new();
         let mut tags = BTreeSet::new();
-        for model in models {
+        for model in usage.models_used.into_iter().map(|m| m.model) {
             tags.insert(tag(&model));
             if let Ok(view) = plan::get_model(metadata, &model, &session.variables, &mut state) {
+                presets(&mut tags, view.permission.argument_presets.into_values());
                 for predicate in view.permission.filters {
                     permission(&mut tags, predicate);
                 }
             }
         }
+        for command in usage.commands_used {
+            if let Ok(view) =
+                plan::get_command(metadata, &command.command, &session.variables, &mut state)
+            {
+                presets(&mut tags, view.argument_presets.into_values());
+            }
+        }
         tags.into_iter().collect()
+    }
+}
+
+fn presets<'a>(
+    tags: &mut BTreeSet<String>,
+    policies: impl Iterator<Item = authorization_rules::ArgumentPolicy<'a>>,
+) {
+    for policy in policies {
+        if let authorization_rules::ArgumentPolicy::BooleanExpression { predicates } = policy {
+            for predicate in predicates {
+                permission(tags, predicate);
+            }
+        }
     }
 }
 

@@ -39,7 +39,7 @@ pub(crate) enum Reason {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Record {
+pub(crate) struct Record {
     timestamp_ms: u128,
     metadata_version: u64,
     principal: Option<Subject>,
@@ -65,36 +65,6 @@ pub(crate) struct Journal {
     paths: (PathBuf, PathBuf),
     sender: mpsc::SyncSender<Request>,
     failed: AtomicBool,
-}
-
-tokio::task_local! {
-    // Only an audited HTTP route installs a slot. A stage denial is final
-    // immediately. Success waits for model resolution before dispatch.
-    static PENDING: std::cell::RefCell<Option<(Arc<Journal>,Record)>>;
-}
-
-pub(crate) async fn scope<F: Future<Output = axum::response::Response>>(
-    request: F,
-) -> axum::response::Response {
-    PENDING
-        .scope(std::cell::RefCell::default(), async move {
-            let response = request.await;
-            // Session rejection, bad body or a short-circuiting plugin.
-            if finish(Vec::new()).await.is_err() {
-                use axum::response::IntoResponse as _;
-                return axum::http::StatusCode::FORBIDDEN.into_response();
-            }
-            response
-        })
-        .await
-}
-
-pub(crate) async fn finish(models: Vec<String>) -> io::Result<()> {
-    if let Some((journal, mut record)) = PENDING.with(std::cell::RefCell::take) {
-        record.models = models;
-        journal.append(record).await?;
-    }
-    Ok(())
 }
 
 impl Journal {
@@ -164,12 +134,12 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) async fn record(
-        self: &Arc<Self>,
+    pub(crate) fn record(
+        &self,
         principal: Option<&Principal>,
         metadata_version: u64,
-        decision: Result<(Outcome, &hasura_authn::entitlements::Variables), Reason>,
-    ) -> io::Result<()> {
+        decision: Result<(Outcome, &impl Serialize), Reason>,
+    ) -> io::Result<Record> {
         let (outcome, digest, reason) = match decision {
             Ok((outcome, values)) => {
                 let mut hash = blake3::Hasher::new_keyed(&self.key);
@@ -178,7 +148,7 @@ impl Journal {
             }
             Err(reason) => (Outcome::Denied, None, Some(reason)),
         };
-        let record = Record {
+        Ok(Record {
             timestamp_ms: now(),
             metadata_version,
             principal: principal.map(|principal| Subject {
@@ -189,27 +159,11 @@ impl Journal {
             reason,
             models: Vec::new(),
             outcome,
-        };
-        if record.digest.is_some() {
-            if PENDING.try_with(|_| ()).is_ok() {
-                PENDING.with(|slot| slot.replace(Some((self.clone(), record))));
-                return Ok(());
-            }
-            let mut record = record;
-            record.models = graphql_ws::access_models(|metadata, session, models| {
-                mcp::Catalog::access_tags(
-                    metadata,
-                    session,
-                    models.iter().map(|m| m.name.clone()).collect(),
-                )
-            })
-            .unwrap_or_default();
-            return self.append(record).await;
-        }
-        self.append(record).await
+        })
     }
 
-    async fn append(&self, record: Record) -> io::Result<()> {
+    pub(crate) async fn append(&self, mut record: Record, models: Vec<String>) -> io::Result<()> {
+        record.models = models;
         let mut line = serde_json::to_vec(&record)?;
         line.push(b'\n');
         let (ack, reply) = oneshot::channel();

@@ -54,9 +54,9 @@ pub async fn handle_subscribe<M: WebSocketMetrics>(
                     operation_id.0.clone(),
                 );
                 Box::pin(async {
-                    if !super::init::recheck(&connection, &payload).await {
+                    let Some(permit) = super::init::recheck(&connection).await else {
                         return Ok(());
-                    }
+                    };
                     match *connection.protocol_init_state.read().await {
                         ConnectionInitState::NotInitialized => Err(Error::NotInitialized),
                         ConnectionInitState::Initialized {
@@ -65,6 +65,7 @@ pub async fn handle_subscribe<M: WebSocketMetrics>(
                             ..
                         } => {
                             if connection.poller_exists(&operation_id).await {
+                                permit.finish(&connection, None).await;
                                 Err(Error::PollerAlreadyExists {
                                     operation_id: operation_id.clone(),
                                 })
@@ -85,8 +86,16 @@ pub async fn handle_subscribe<M: WebSocketMetrics>(
                                         .await
                                     }
                                     None => Ok(pre_parse_plugin::PreParsePluginResponse::Continue),
-                                }?;
-                                match plugin_response {
+                                };
+                                let operation = match &plugin_response {
+                                    Ok(pre_parse_plugin::PreParsePluginResponse::Continue) => Some(&payload),
+                                    Ok(pre_parse_plugin::PreParsePluginResponse::ContinueWithRequest(request)) => Some(request),
+                                    _ => None,
+                                };
+                                if !permit.finish(&connection, operation.map(|request| (session, headers, request))).await {
+                                    return Ok(());
+                                }
+                                match plugin_response? {
                                     pre_parse_plugin::PreParsePluginResponse::Continue => {
                                         // Start a new poller for the operation and insert it into the connection.
                                         let current_span_link =
@@ -431,7 +440,13 @@ async fn execute<M: WebSocketMetrics>(
 
                     // A loop to periodically wait for the polling interval, then fetch data from NDC.
                     loop {
-                        if !super::init::recheck(connection, &raw_request).await {
+                        let Some(permit) = super::init::recheck(connection).await else {
+                            break;
+                        };
+                        if !permit
+                            .finish(connection, Some((&session, &headers, &raw_request)))
+                            .await
+                        {
                             break;
                         }
                         let result: Result<_, execute::FieldError> = tracer

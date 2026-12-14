@@ -1669,6 +1669,24 @@ async fn access_audit_tags_websocket_operations_after_initialization() {
             "accessAudit":{"journal":log.path(),"checkpoint":checkpoint.path()}
         }
     }]});
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let rewrite = Router::new().route(
+        "/",
+        post(|| async {
+            (
+                StatusCode::from_u16(299).unwrap(),
+                Json(json!({"query":"{ notes { id } }"})),
+            )
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, rewrite).await.unwrap() });
+    input["subgraphs"][0]["objects"].as_array_mut().unwrap().push(json!({
+        "kind":"LifecyclePluginHook","version":"v1","definition":{
+            "name":"rewrite","pre":"parse","url":{"value":format!("http://{address}/")},
+            "config":{"request":{"headers":{},"session":{},"rawRequest":{"query":{},"variables":{}}}}
+        }
+    }));
     engine.reload(&input, 2).await;
     let mut ws = upgrade(&engine).await;
     let ack = exchange(
@@ -1681,7 +1699,7 @@ async fn access_audit_tags_websocket_operations_after_initialization() {
     assert_eq!(ack["type"], "connection_ack");
     let answer = exchange(
         &mut ws,
-        json!({"type":"subscribe","id":"one","payload":{"query":"{ notes { id } }"}}),
+        json!({"type":"subscribe","id":"one","payload":{"query":"{ __typename }"}}),
     )
     .await;
     assert_eq!(answer["type"], "next", "{answer}");

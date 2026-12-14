@@ -1,6 +1,6 @@
 //! Selected at bind time. The ordinary resolver doesn't construct an event.
 use super::{
-    Denied, EntitlementResolver, Lookup, Resolution,
+    Denied, EntitlementResolver, Lookup, Resolution, Variables,
     cache::{Cache, Event},
 };
 use crate::write_journal::access::{Journal, Outcome, Reason};
@@ -50,10 +50,17 @@ impl EntitlementResolver for Audited {
                     },
                 }),
             };
-            self.journal
+            let record = self
+                .journal
                 .record(Some(principal), version, decision)
-                .await
                 .map_err(|_| Denied::Unavailable)?;
+            if result.is_ok() {
+                crate::routes::access::resolved(self.journal.clone(), record)
+                    .await
+                    .map_err(|_| Denied::Unavailable)?;
+            } else {
+                let _ = self.journal.append(record, Vec::new()).await;
+            }
             result.map(Arc::unwrap_or_clone)
         })
     }
@@ -68,10 +75,10 @@ impl EntitlementResolver for Audited {
     ) -> Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>> {
         Some(Box::pin(async move {
             // Already denied, including if the audit itself fails.
-            let _ = self
-                .journal
-                .record(None, version, Err(Reason::Policy))
-                .await;
+            let decision: Result<(Outcome, &Variables), _> = Err(Reason::Policy);
+            if let Ok(record) = self.journal.record(None, version, decision) {
+                let _ = self.journal.append(record, Vec::new()).await;
+            }
         }))
     }
 

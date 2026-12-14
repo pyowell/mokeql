@@ -71,6 +71,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/graphql/graphql-ws/src/protocol/init.rs` | recheck the verified principal and effective Session before WebSocket operations and polls, scoping model usage for audited rechecks |
 | `crates/graphql/graphql-ws/src/protocol/subscribe.rs` | hands the connector's raw rows to process_response (ADR 0014 step 2) and rechecks entitlements before operations and subscription fetches with audit context |
 | `crates/graphql/graphql-ws/src/protocol/types.rs` | binds provider-backed WebSocket authorization to its verified principal |
+| `crates/graphql/graphql-ws/src/websocket/types.rs` | select the entitlement recheck when opening a connection |
 | `crates/graphql/graphql-ws/tests/common.rs` | clients select the role with x-mokeql-role; sets the new HttpContext field ndc_flights |
 | `crates/graphql/graphql-ws/tests/mod.rs` | clients select the role with x-mokeql-role |
 | `crates/graphql/lang-graphql/src/http.rs` | response data holds raw JSON per root field and is written into a buffer sized from it, not through axum::Json (ADR 0014 step 1) |
