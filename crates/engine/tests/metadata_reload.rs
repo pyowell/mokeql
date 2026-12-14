@@ -1362,4 +1362,14 @@ async fn rejected_write_grant_keeps_the_last_valid_catalog() {
     let log = engine.log();
     assert!(!log.contains("PrivateMarker"));
     assert!(log.contains("writeProcedures") && log.contains("unknown command"));
+    configure(
+        &mut graph,
+        &json!({"roles":{"editor":{"writeProcedures":null}}}),
+    );
+    engine.replace(graph.to_string());
+    engine.signal(Signal::HUP);
+    engine.wait_for("metadata reload failed", 2).await;
+    assert!(engine.log().contains("McpConfig syntax"));
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 2);
+    assert_eq!(tools(&mut socket).await, before);
 }

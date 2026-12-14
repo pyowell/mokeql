@@ -1,77 +1,112 @@
-//! A JSON Value normally keeps the last occurrence of a key. Reject ambiguous
-//! supergraph policy before that information is lost, in the original parse.
-//! Leave subgraphs and bare OpenDD arrays on serde_json's normal path.
+//! Preserve serde_json's last-value semantics for OpenDD. For McpConfig,
+//! remember duplicates in the same pass that builds the JSON value. The
+//! discriminator can follow the definition, so decide at the end of the object.
 
-use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
-pub(super) struct Document<const ROOT: bool>(pub Value);
+pub(super) fn parse(input: &str) -> anyhow::Result<Value> {
+    let mut deserializer = serde_json::Deserializer::from_str(input);
+    let (value, duplicate) = Scope::Root.deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    if let Some(key) = duplicate {
+        return Err(super::write_grants::invalid("McpConfig syntax (duplicate key)", key).into());
+    }
+    Ok(value)
+}
 
-impl<'de, const ROOT: bool> Deserialize<'de> for Document<ROOT> {
-    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        input.deserialize_any(Json::<ROOT>).map(Self)
+#[derive(Clone, Copy)]
+enum Scope {
+    Root,
+    Supergraph,
+    Objects,
+    Object,
+    Nested,
+}
+
+impl<'de> DeserializeSeed<'de> for Scope {
+    type Value = (Value, Option<String>);
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<Self::Value, D::Error> {
+        input.deserialize_any(self)
     }
 }
 
-struct Json<const ROOT: bool>;
-
-impl<'de, const ROOT: bool> Visitor<'de> for Json<ROOT> {
-    type Value = Value;
+impl<'de> Visitor<'de> for Scope {
+    type Value = (Value, Option<String>);
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("a JSON value")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut fields = serde_json::Map::new();
+        let mut duplicate = None;
+        let mut is_config = false;
         while let Some(key) = map.next_key::<String>()? {
-            let value = if ROOT && key != "supergraph" {
-                map.next_value()?
-            } else {
-                if fields.contains_key(&key) {
-                    return Err(A::Error::custom(format!(
-                        "duplicate key '{key}' in supergraph"
-                    )));
+            let scope = match (self, key.as_str()) {
+                (Self::Root, "supergraph") => Self::Supergraph,
+                (Self::Supergraph, "objects") => Self::Objects,
+                (Self::Root | Self::Supergraph, _) => {
+                    fields.insert(key, map.next_value()?);
+                    continue;
                 }
-                map.next_value::<Document<false>>()?.0
+                _ => Self::Nested,
             };
+            let (value, nested) = map.next_value_seed(scope)?;
+            is_config |= key == "kind" && value == "McpConfig";
+            duplicate = duplicate.or(nested);
+            if fields.contains_key(&key) {
+                duplicate = Some(key.clone());
+            }
             fields.insert(key, value);
         }
-        Ok(Value::Object(fields))
+        if matches!(self, Self::Object) && !is_config {
+            duplicate = None;
+        }
+        Ok((Value::Object(fields), duplicate))
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        if ROOT {
-            return Value::deserialize(serde::de::value::SeqAccessDeserializer::new(seq));
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        if matches!(self, Self::Root) {
+            let array = Value::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))?;
+            return Ok((array, None));
         }
+        let scope = if matches!(self, Self::Objects) {
+            Self::Object
+        } else {
+            Self::Nested
+        };
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element::<Document<false>>()? {
-            items.push(item.0);
+        let mut duplicate = None;
+        while let Some((value, nested)) = seq.next_element_seed(scope)? {
+            duplicate = duplicate.or(nested);
+            items.push(value);
         }
-        Ok(Value::Array(items))
+        Ok((Value::Array(items), duplicate))
     }
 
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok((Value::Null, None))
     }
 
-    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
-        Ok(value.into())
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok((value.into(), None))
     }
 
-    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
-        Ok(value.into())
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok((value.into(), None))
     }
 
-    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
-        Ok(value.into())
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok((value.into(), None))
     }
 
-    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
-        Ok(value.into())
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok((value.into(), None))
     }
 
-    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
-        Ok(value.into())
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+        Ok((value.into(), None))
     }
 }

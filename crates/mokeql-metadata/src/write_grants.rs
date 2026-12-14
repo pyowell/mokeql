@@ -18,7 +18,7 @@ use std::{
 /// Reload logs only a static stage. Startup also identifies the offending
 /// reference. Keep the two separate even when adding role and index context.
 #[derive(Debug)]
-struct InvalidGrant {
+pub(super) struct InvalidGrant {
     stage: &'static str,
     detail: String,
 }
@@ -31,15 +31,15 @@ impl std::fmt::Display for InvalidGrant {
 
 impl std::error::Error for InvalidGrant {}
 
-fn invalid(stage: &'static str, detail: String) -> InvalidGrant {
+pub(super) fn invalid(stage: &'static str, detail: String) -> InvalidGrant {
     InvalidGrant { stage, detail }
 }
 
 /// Safe to log on reload even if the metadata contains sensitive values.
-pub fn validation_stage(error: &anyhow::Error) -> &'static str {
+pub fn validation_stage(error: &anyhow::Error, fallback: &'static str) -> &'static str {
     error
         .downcast_ref::<InvalidGrant>()
-        .map_or("MokeQL kind validation", |err| err.stage)
+        .map_or(fallback, |err| err.stage)
 }
 
 pub(super) fn procedures<'de, D: serde::Deserializer<'de>>(

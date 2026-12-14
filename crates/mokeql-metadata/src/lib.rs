@@ -50,7 +50,7 @@ impl Extensions {
                 let role = Role::new(&name);
                 ensure!(
                     metadata.roles.contains(&role),
-                    "McpConfig: unknown role '{name}'"
+                    write_grants::invalid("McpConfig (unknown role)", name)
                 );
                 let mut settings = resolved.defaults.clone();
                 options
@@ -358,8 +358,14 @@ fn split(
             definition.is_object(),
             "{at}.definition: expected an object"
         );
-        (kind.register)(extensions, &at, graph, definition)
-            .map_err(|err| anyhow::anyhow!("{at}.definition: {err}"))?;
+        (kind.register)(extensions, &at, graph, definition).map_err(|err| {
+            let detail = format!("{at}.definition: {err}");
+            if kind.name == "McpConfig" {
+                anyhow::Error::new(write_grants::invalid("McpConfig syntax", detail))
+            } else {
+                anyhow::Error::msg(detail)
+            }
+        })?;
     }
     *objects = keep;
     Ok(())
@@ -367,7 +373,7 @@ fn split(
 
 /// Split only registered kinds. OpenDD still diagnoses every other object.
 pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
-    let document::Document::<true>(mut json) = serde_json::from_str(input)?;
+    let mut json = document::parse(input)?;
     let mut extensions = Extensions::default();
     if let Some(objects) = json.pointer_mut("/supergraph/objects") {
         split(

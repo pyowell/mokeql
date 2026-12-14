@@ -402,8 +402,9 @@ async fn even_compiled_grants_never_enter_discovery_or_dispatch() {
                 .write_procedures
                 .insert(tool.into(), Arc::new(grant));
             let roles = [(Role::new("admin"), settings)].into();
-            engine.mcp_catalog =
-                Arc::new(mcp::Catalog::with_role_settings(metadata, &Default::default(), &roles).0);
+            engine.mcp_catalog = Arc::new(
+                mcp::Catalog::with_role_settings(metadata, &mcp::McpSettings::default(), &roles).0,
+            );
             let (etag, body) = response(&engine, "tools/list", json!({}), true).await;
             assert_eq!(body, before.1);
             assert_ne!(etag, previous);
