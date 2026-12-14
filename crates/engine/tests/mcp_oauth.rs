@@ -209,7 +209,11 @@ async fn with_connector(auth: &Value, connector: &str) -> String {
     serve_protected(auth, connector, None).await
 }
 
-async fn serve_protected(auth: &Value, connector: &str, stage: Option<EntitlementStage>) -> String {
+fn protected_state(
+    auth: &Value,
+    connector: &str,
+    stage: Option<EntitlementStage>,
+) -> engine::EngineState {
     let mut metadata: Value = serde_json::from_str(include_str!(
         "execute/common_metadata/custom_connector_v02_schema.json"
     ))
@@ -247,14 +251,18 @@ async fn serve_protected(auth: &Value, connector: &str, stage: Option<Entitlemen
         engine::print_warnings(warnings);
         resolved = configured;
     }
-    let state = engine::build_state(
+    engine::build_state(
         engine_types::ExposeInternalErrors::Expose,
         resolved,
         metadata,
         "x-mokeql-auth-mode".to_owned(),
         1024 * 1024,
     )
-    .unwrap();
+    .unwrap()
+}
+
+async fn serve_protected(auth: &Value, connector: &str, stage: Option<EntitlementStage>) -> String {
+    let state = protected_state(auth, connector, stage);
     let app = engine::get_base_routes(state.clone(), 1024 * 1024).merge(engine::get_mcp_route(
         state,
         &[],
@@ -833,4 +841,72 @@ async fn protected_discovery_and_calls_require_entitlements_even_on_verification
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.bytes().await.unwrap(), before);
     }
+}
+
+#[tokio::test]
+async fn owner_uses_only_the_resource_verified_bearer_after_scope_and_header_stripping() {
+    use axum::{
+        Extension,
+        body::Body,
+        http::{HeaderMap, Request},
+    };
+    use engine::owner::{self, Authority, Credential, Lifetime, Principal, Signal};
+    use std::{
+        sync::Arc,
+        time::{Duration, SystemTime},
+    };
+    use tower::ServiceExt as _;
+
+    struct Issuer([u8; 32], Signal);
+    impl Authority for Issuer {
+        fn lookup(&self, principal: &Principal, marker: &[u8; 32]) -> Option<Lifetime> {
+            assert_eq!(
+                (principal.issuer(), principal.subject()),
+                (ISSUER, "member")
+            );
+            assert_eq!(*marker, self.0);
+            Some(Lifetime::token(self.1.clone()))
+        }
+    }
+
+    let mut payload = claims();
+    payload["sub"] = json!("member");
+    let token = sign(&payload, FIRST, "first");
+    let (revoke, signal) = Signal::new(SystemTime::now() + Duration::from_secs(120));
+    let state = protected_state(&config(&issuer().await, true), "http://127.0.0.1:1", None);
+    let app = owner::route(
+        state,
+        &[],
+        4096,
+        Arc::new(Issuer(authn_jwt::auth::token_digest(&token), signal)),
+        |headers: HeaderMap, owner: Option<Extension<Credential>>| async move {
+            assert!(!headers.contains_key("authorization"));
+            if owner.is_some() {
+                StatusCode::OK
+            } else {
+                StatusCode::NO_CONTENT
+            }
+        },
+    );
+    let send = |token: &str| {
+        app.clone().oneshot(
+            Request::post("/mcp")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    for _ in 0..2 {
+        assert_eq!(send(&token).await.unwrap().status(), StatusCode::OK);
+    }
+    payload["scope"] = json!("");
+    assert_eq!(
+        send(&sign(&payload, FIRST, "first"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    revoke.close();
+    assert_eq!(send(&token).await.unwrap().status(), StatusCode::NO_CONTENT);
 }

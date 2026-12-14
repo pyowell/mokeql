@@ -876,7 +876,7 @@ pub(crate) async fn verify(
     ))
 }
 
-pub(crate) fn get_authorization_token(
+pub fn get_authorization_token(
     token_location: &JWTTokenLocation,
     headers: &HeaderMap,
 ) -> Result<String, Error> {

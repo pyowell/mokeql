@@ -13,18 +13,19 @@ use axum::{
     },
     middleware::{Next, from_fn_with_state},
     response::Response,
-    routing::{MethodRouter, get, post},
+    routing::{MethodRouter, get},
 };
 use engine_types::{MiddlewareError, WithMiddlewareErrorConverter};
 use tracing_util::{FutureExt, SpanVisibility};
 
-use super::{EngineState, Session, handle_mcp, resolve_session};
+use super::{EngineState, Session, owner, resolve_session};
 
 const READ: &str = "mokeql:read";
 
 /// Select the protected path once, at mount time. No extra middleware on ordinary MCP.
-pub(super) fn routes(
+pub(super) fn routes<const OWNER: bool>(
     state: &EngineState,
+    method: MethodRouter<EngineState>,
 ) -> Option<(Router<EngineState>, MethodRouter<EngineState>)> {
     let (policy, jwt) = state.auth_config.mcp_oauth()?;
     let resource = reqwest::Url::parse(&policy.resource).expect("validated resource");
@@ -49,13 +50,13 @@ pub(super) fn routes(
         metadata,
         role_scopes,
     });
-    let protected = crate::routes::scope_results(state, post(handle_mcp))
+    let protected = crate::routes::scope_results(state, method)
         .route_layer(from_fn_with_state(context.clone(), check_session_scope))
         .route_layer(from_fn_with_state(
             WithMiddlewareErrorConverter::new((), |_| denied()),
             resolve_session,
         ))
-        .route_layer(from_fn_with_state(context, authenticate));
+        .route_layer(from_fn_with_state(context, authenticate::<OWNER>));
     Some((router, protected))
 }
 
@@ -73,7 +74,7 @@ struct Protection {
     role_scopes: Option<HashMap<Role, String>>,
 }
 
-async fn authenticate(
+async fn authenticate<const OWNER: bool>(
     State(context): State<Arc<Protection>>,
     mut request: Request,
     next: Next,
@@ -103,6 +104,7 @@ async fn authenticate(
     if !scheme.eq_ignore_ascii_case("Bearer") {
         return reject(metadata, Rejection::InvalidToken);
     }
+    let token = token.trim_start_matches(' ');
     let headers = request.headers();
     let verified = tracing_util::global_tracer()
         .in_span_async(
@@ -112,7 +114,7 @@ async fn authenticate(
             || {
                 Box::pin(state.auth_config.authenticate_mcp(
                     &state.http_context.client,
-                    token.trim_start_matches(' '),
+                    token,
                     headers,
                     |role, scope| check_scope(&context, role, scope),
                 ))
@@ -141,6 +143,11 @@ async fn authenticate(
         }
         Err(ResourceError::InvalidToken) => return reject(metadata, Rejection::InvalidToken),
     };
+    if OWNER {
+        request
+            .extensions_mut()
+            .insert(owner::Token::verified(token));
+    }
     // Connector argument presets can forward request headers into the NDC body.
     request.headers_mut().remove(axum::http::header::COOKIE);
     request

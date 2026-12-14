@@ -16,10 +16,10 @@ use axum::{
     http::{HeaderMap, Request},
     middleware::{Next, from_fn, from_fn_with_state},
     response::Response,
-    routing::post,
+    routing::{MethodRouter, post},
 };
 use engine_types::WithMiddlewareErrorConverter;
-use hasura_authn_core::{Session, resolve_session};
+use hasura_authn_core::{self as auth_core, Session, resolve_session};
 use tower_http::trace::TraceLayer;
 use tracing_util::{SpanVisibility, TraceableHttpResponse, with_server_timing};
 
@@ -27,6 +27,7 @@ use crate::middleware::keep_open_until_written;
 use crate::{EngineState, authentication_middleware};
 
 mod oauth;
+pub mod owner;
 
 pub(crate) const PATH: &str = "/mcp";
 
@@ -38,14 +39,28 @@ pub fn get_mcp_route(
     cors_allow_origin: &[String],
     request_body_limit: usize,
 ) -> Router {
+    mount::<false>(
+        state,
+        cors_allow_origin,
+        request_body_limit,
+        post(handle_mcp),
+    )
+}
+
+fn mount<const OWNER: bool>(
+    state: EngineState,
+    cors_allow_origin: &[String],
+    request_body_limit: usize,
+    method: MethodRouter<EngineState>,
+) -> Router {
     let origins = Arc::new(mcp::OriginPolicy::new(cors_allow_origin));
     // Layered on the POST method router only, so GET and DELETE get axum's 405
     // before any of them (a `Router::route_layer` would wrap the 405 too). The
     // last added runs first: Origin, then authentication, then the session.
-    let (router, post_mcp) = oauth::routes(&state).unwrap_or_else(|| {
+    let (router, post_mcp) = oauth::routes::<OWNER>(&state, method.clone()).unwrap_or_else(|| {
         (
             Router::new(),
-            crate::routes::scope_results(&state, post(handle_mcp))
+            crate::routes::scope_results(&state, method)
                 .route_layer(from_fn_with_state(with_mcp_errors(()), resolve_session))
                 .route_layer(from_fn_with_state(
                     with_mcp_errors(state.clone()),

@@ -194,6 +194,15 @@ impl ResolvedAuthConfig {
             _ => None,
         }
     }
+
+    /// Recover the exact token authenticated on the ordinary HTTP path. Only
+    /// use with the identity and unchanged headers from the same request.
+    /// At load we reject issuer collisions across all modes, including hooks.
+    pub fn authenticated_jwt(&self, principal: &Principal, headers: &HeaderMap) -> Option<String> {
+        let config = jwt_modes(self.auth_config())
+            .find(|jwt| jwt.issuer.as_deref() == Some(principal.issuer()))?;
+        jwt::get_authorization_token(&config.token_location, headers).ok()
+    }
 }
 
 /// Mapping of a session variable to a trace attribute.

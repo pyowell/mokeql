@@ -439,4 +439,4 @@ Proposals only. Filing awaits Paul's approval.
 
 ## Notes as built
 
-None yet.
+- [As built: working-set owner lifetime](0029/as-built/295-owner-lifetime.md)
