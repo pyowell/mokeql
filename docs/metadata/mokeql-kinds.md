@@ -106,7 +106,7 @@ inside `definition`.
   effects can support `false`. All roles granting the same command must agree
   on this flag and the set of affected models.
 
-Duplicate keys, repeated commands within a role, and ambiguous or overlong
+Duplicate keys within `McpConfig`, repeated commands within a role, and ambiguous or overlong
 `write_<subgraph>__<command>` names are errors. The tool name limit is 128
 characters. See [ADR 0030](../adr/0030-selective-mcp-writes.md).
 

@@ -10,7 +10,7 @@ pub(super) fn parse(input: &str) -> anyhow::Result<Value> {
     let (value, duplicate) = Scope::Root.deserialize(&mut deserializer)?;
     deserializer.end()?;
     if let Some(key) = duplicate {
-        return Err(super::write_grants::invalid("McpConfig syntax (duplicate key)", key).into());
+        return Err(super::write_grants::invalid("duplicate key in McpConfig", key).into());
     }
     Ok(value)
 }
@@ -47,16 +47,16 @@ impl<'de> Visitor<'de> for Scope {
             let scope = match (self, key.as_str()) {
                 (Self::Root, "supergraph") => Self::Supergraph,
                 (Self::Supergraph, "objects") => Self::Objects,
-                (Self::Root | Self::Supergraph, _) => {
+                (Self::Object | Self::Nested, _) => Self::Nested,
+                _ => {
                     fields.insert(key, map.next_value()?);
                     continue;
                 }
-                _ => Self::Nested,
             };
             let (value, nested) = map.next_value_seed(scope)?;
             is_config |= key == "kind" && value == "McpConfig";
             duplicate = duplicate.or(nested);
-            if fields.contains_key(&key) {
+            if matches!(scope, Self::Nested) && fields.contains_key(&key) {
                 duplicate = Some(key.clone());
             }
             fields.insert(key, value);
@@ -68,7 +68,7 @@ impl<'de> Visitor<'de> for Scope {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        if matches!(self, Self::Root) {
+        if !matches!(self, Self::Objects | Self::Nested) {
             let array = Value::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))?;
             return Ok((array, None));
         }
