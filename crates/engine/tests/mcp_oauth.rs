@@ -243,7 +243,9 @@ async fn serve_protected(auth: &Value, connector: &str, stage: Option<Entitlemen
     .unwrap();
     resolved.auth_config = serde_json::from_value(auth.clone()).unwrap();
     if let Some(stage) = stage {
-        resolved = resolved.with_entitlements(stage).unwrap();
+        let (configured, warnings) = resolved.with_entitlements(stage).unwrap();
+        engine::print_warnings(warnings);
+        resolved = configured;
     }
     let state = engine::build_state(
         engine_types::ExposeInternalErrors::Expose,

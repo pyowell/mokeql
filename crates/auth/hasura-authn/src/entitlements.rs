@@ -196,8 +196,13 @@ impl ResolvedAuthConfig {
         self.entitlements.is_some()
     }
 
-    pub fn with_entitlements(mut self, stage: EntitlementStage) -> Result<Self, &'static str> {
+    pub fn with_entitlements(
+        mut self,
+        stage: EntitlementStage,
+    ) -> Result<(Self, Vec<super::Warning>), &'static str> {
+        let mut namespace = false;
         for jwt in super::jwt_modes(&self.auth_config) {
+            namespace |= matches!(jwt.claims_config, super::jwt::JWTClaimsConfig::Namespace(_));
             if let super::jwt::JWTClaimsConfig::Locations(map) = &jwt.claims_config
                 && map.custom_claims.keys().any(|key| {
                     !matches!(
@@ -222,18 +227,23 @@ impl ResolvedAuthConfig {
                         .to_string()
                         .trim()
                         .to_ascii_lowercase();
-                    key == MARKER
+                    matches!(key.as_str(), USER_ID | mokeql_brand::PRINCIPAL_FIELD | MARKER)
                         || stage
                             .targets
                             .contains(&key.parse::<SessionVariableName>().unwrap())
                 })
         {
             return Err(
-                "Entitlement targets and token markers cannot be mapped to trace attributes",
+                "Entitlement targets, identity and token markers cannot be mapped to trace attributes",
             );
         }
         self.entitlements = Some(Arc::new(stage));
-        Ok(self)
+        let warnings = if namespace {
+            vec![super::Warning::RestrictedJwtNamespace]
+        } else {
+            Vec::new()
+        };
+        Ok((self, warnings))
     }
 }
 

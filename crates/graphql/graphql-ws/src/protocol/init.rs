@@ -159,7 +159,19 @@ fn parse_headers(map: HashMap<String, String>) -> Result<http::HeaderMap, Connec
 
 /// Reuse only an unchanged binding. A changed list cannot be applied to an
 /// already planned subscription. Require a new connection instead.
-pub(super) async fn still_authorized<M: WebSocketMetrics>(
+pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>) -> bool {
+    if !connection.context.auth_config.has_entitlements() {
+        return true;
+    }
+    let state = connection.protocol_init_state.read().await;
+    if still_authorized(&connection.context, &state).await {
+        return true;
+    }
+    connection.send(ws::Message::forbidden()).await;
+    false
+}
+
+async fn still_authorized<M: WebSocketMetrics>(
     context: &ws::Context<M>,
     state: &ConnectionInitState,
 ) -> bool {

@@ -134,6 +134,17 @@ fn loading_a_provider_rejects_permission_mappings_in_any_jwt_mode() {
 }
 
 #[test]
+fn namespace_restrictions_are_reported_at_load() {
+    let engine = state(&jwt_config(true), None);
+    let (_, warnings) = (*engine.auth_config)
+        .clone()
+        .with_entitlements(stage())
+        .unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].to_string().contains("JWT namespace"));
+}
+
+#[test]
 fn targets_cannot_select_roles_or_identity_or_escape_into_baggage() {
     for key in [
         "x-other-list",
@@ -150,17 +161,25 @@ fn targets_cannot_select_roles_or_identity_or_escape_into_baggage() {
             "{key}"
         );
     }
-    let mut config = jwt_config(true);
-    config["definition"]["sessionVariableToTraceAttributeMap"] = json!([{
-        "sessionVariable":"x-mokeql-projects","traceAttribute":"projects"
-    }]);
-    let engine = state(&config, None);
-    assert!(
-        (*engine.auth_config)
-            .clone()
-            .with_entitlements(stage())
-            .is_err()
-    );
+    for variable in [
+        "x-mokeql-projects",
+        "x-mokeql-user-id",
+        "x-mokeql-principal",
+        "x-mokeql-token-marker",
+    ] {
+        let mut config = jwt_config(true);
+        config["definition"]["sessionVariableToTraceAttributeMap"] = json!([{
+            "sessionVariable":variable,"traceAttribute":"projects"
+        }]);
+        let engine = state(&config, None);
+        assert!(
+            (*engine.auth_config)
+                .clone()
+                .with_entitlements(stage())
+                .is_err(),
+            "{variable}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -204,8 +223,8 @@ async fn webhook_marker_is_trusted_and_separate_even_during_role_emulation() {
     }
 }
 
-#[tokio::test]
-async fn websocket_rejects_missing_identity_and_revoked_access_after_init() {
+mod websocket {
+    use super::*;
     use futures_util::{SinkExt as _, StreamExt as _};
     use std::sync::{
         Arc,
@@ -222,24 +241,29 @@ async fn websocket_rejects_missing_identity_and_revoked_access_after_init() {
             }
         }
     }
-    let revoked = Arc::new(AtomicBool::new(false));
-    let stage =
-        EntitlementStage::new(1, ["x-mokeql-projects"], Revocable(revoked.clone())).unwrap();
-    let mut config = jwt_config(true);
-    config["definition"]["alternativeModes"] =
-        json!([{"identifier":"guest","config":{"noAuth":{"role":"user","sessionVariables":{}}}}]);
-    let app = engine::get_base_routes(state(&config, Some(stage)), 1_000_000);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
-    for guest in [true, false] {
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn connect(revoked: &Arc<AtomicBool>, guest: bool, metadata: &str) -> Socket {
+        let stage =
+            EntitlementStage::new(1, ["x-mokeql-projects"], Revocable(revoked.clone())).unwrap();
+        let mut config = jwt_config(true);
+        config["definition"]["alternativeModes"] = json!([{"identifier":"guest","config":{"noAuth":{"role":"user","sessionVariables":{}}}}]);
+        let app = engine::get_base_routes(
+            fixture::state_with_metadata(metadata, &config, Some(stage)),
+            1_000_000,
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
         let mut request = format!("ws://{address}/graphql")
             .into_client_request()
             .unwrap();
@@ -265,15 +289,11 @@ async fn websocket_rejects_missing_identity_and_revoked_access_after_init() {
                 serde_json::from_str::<Value>(ack.to_text().unwrap()).unwrap()["type"],
                 "connection_ack"
             );
-            revoked.store(true, Ordering::SeqCst);
-            socket
-                .send(Message::text(
-                    json!({"type":"subscribe","id":"1","payload":{"query":"{ __typename }"}})
-                        .to_string(),
-                ))
-                .await
-                .unwrap();
         }
+        socket
+    }
+
+    async fn expect_denied(socket: &mut Socket) {
         let message = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
             .await
             .unwrap()
@@ -283,6 +303,79 @@ async fn websocket_rejects_missing_identity_and_revoked_access_after_init() {
             matches!(message, Message::Close(Some(frame)) if u16::from(frame.code)==4403 && frame.reason=="Forbidden")
         );
     }
+
+    async fn subscribe(socket: &mut Socket, query: &str) {
+        socket
+            .send(Message::text(
+                json!({"type":"subscribe","id":"1","payload":{"query":query}}).to_string(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_identity_and_revocation_before_an_operation() {
+        let revoked = Arc::new(AtomicBool::new(false));
+        let graph = include_str!("mokeql_names/metadata.json");
+        let mut guest = connect(&revoked, true, graph).await;
+        expect_denied(&mut guest).await;
+        let mut socket = connect(&revoked, false, graph).await;
+        revoked.store(true, Ordering::SeqCst);
+        subscribe(&mut socket, "{ __typename }").await;
+        expect_denied(&mut socket).await;
+    }
+
+    #[tokio::test]
+    async fn a_subscription_stops_before_fetching_again_after_revocation() {
+        let revoked = Arc::new(AtomicBool::new(false));
+        let flag = revoked.clone();
+        let connector = in_process::serve(axum::Router::new().route(
+            "/query",
+            axum::routing::post(move || async move {
+                // Revoke in the first fetch, before the client receives the row.
+                assert!(
+                    !flag.swap(true, Ordering::SeqCst),
+                    "fetched after revocation"
+                );
+                axum::Json(json!([{"rows":[]}]))
+            }),
+        ))
+        .await;
+        let mut graph: Value =
+            serde_json::from_str(include_str!("mokeql_names/metadata.json")).unwrap();
+        let config: Value = serde_json::from_str(include_str!(
+            "execute/subscriptions/introspection/metadata.json"
+        ))
+        .unwrap();
+        graph["supergraph"] = config["supergraph"].clone();
+        for object in graph["subgraphs"][0]["objects"].as_array_mut().unwrap() {
+            match object["kind"].as_str() {
+                Some("DataConnectorLink") => {
+                    object["definition"]["url"]["singleUrl"]["value"] =
+                        json!(format!("http://{connector}"));
+                }
+                Some("Model") if object["definition"]["name"] == "Notes" => {
+                    object["definition"]["graphql"]["selectMany"]["subscription"] =
+                        json!({"rootField":"watchNotes","pollingIntervalMs":20});
+                }
+                Some("ModelPermissions") if object["definition"]["modelName"] == "Notes" => {
+                    object["definition"]["permissions"][0]["select"]["allowSubscriptions"] =
+                        json!(true);
+                }
+                _ => (),
+            }
+        }
+        let mut socket = connect(&revoked, false, &graph.to_string()).await;
+        subscribe(&mut socket, "subscription { watchNotes { id } }").await;
+        let first = socket.next().await.unwrap().unwrap();
+        let result: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert_eq!(
+            result["payload"]["data"]["watchNotes"],
+            json!([]),
+            "{result}"
+        );
+        expect_denied(&mut socket).await;
+    }
 }
 
 #[tokio::test]
@@ -290,16 +383,27 @@ async fn incomplete_resolution_denies_every_http_frontend_before_dispatch() {
     let incomplete =
         EntitlementStage::new(42, ["x-mokeql-projects", "x-mokeql-region"], Memberships).unwrap();
     let state = state(&jwt_config(true), Some(incomplete));
-    let app =
-        engine::get_base_routes(state.clone(), 4096).merge(engine::get_mcp_route(state, &[], 4096));
-    for path in ["/graphql", "/v1/explain", "/mcp"] {
-        let request = Request::post(path)
-            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))))
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {}", token(1)))
-            .header("x-mokeql-region", "all")
-            .body(Body::from("{}"))
-            .unwrap();
+    let app = engine::get_base_routes(state.clone(), 4096)
+        .merge(engine::get_jsonapi_route(state.clone()))
+        .merge(engine::get_mcp_route(state, &[], 4096));
+    for path in [
+        "/graphql",
+        "/v1/explain",
+        "/mcp",
+        "/v1/jsonapi/__schema",
+        "/v1/rest/Notes",
+    ] {
+        let request = if path.starts_with("/v1/jsonapi") || path.starts_with("/v1/rest") {
+            Request::get(path)
+        } else {
+            Request::post(path)
+        }
+        .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", token(1)))
+        .header("x-mokeql-region", "all")
+        .body(Body::from("{}"))
+        .unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
         let bytes = axum::body::to_bytes(response.into_body(), 4096)

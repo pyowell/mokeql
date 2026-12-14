@@ -17,10 +17,12 @@ and MCP catalogs keep their current behavior.
 3. Move membership lists out of tokens. For example, remove
    `x-mokeql-projects` from `claimsConfig.locations` and supply it from the
    provider. Keep the filter's variable name. Enable `json_session_variables`
-   for arrays. Remove trace mappings for provider targets and the token marker.
+   for arrays. Remove trace mappings for provider targets,
+   `x-mokeql-user-id`, `x-mokeql-principal` and the token marker.
 4. Attaching a provider rejects other explicit mappings at load. For JSON
    and stringified namespaces the names are known only after verification.
-   The stage discards other custom claims before Session and trace mapping.
+   A load warning explains that the stage discards other custom claims
+   before Session and trace mapping.
 
 ## Webhook and local identity
 

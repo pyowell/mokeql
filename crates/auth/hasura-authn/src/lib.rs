@@ -335,6 +335,10 @@ impl AuthConfigV1 {
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum Warning {
     #[error(
+        "With entitlements, JWT namespace claims other than role selection and x-mokeql-user-id are ignored. Move permissions to the provider."
+    )]
+    RestrictedJwtNamespace,
+    #[error(
         "AuthConfig v1 is deprecated. `allowRoleEmulationBy` has been removed. Please consider upgrading to AuthConfig v4."
     )]
     PleaseUpgradeV1ToV4,
@@ -885,106 +889,94 @@ pub async fn authenticate(
             }
         }
     };
+    let flags = resolved_auth_config.auth_config_flags;
     let response = if let Some(stage) = &resolved_auth_config.entitlements {
         if headers_map.contains_key(entitlements::MARKER) {
             return Err(entitlements::Denied.into());
         }
-        // Defer webhook emulation until the trusted marker has been removed.
-        let webhook = matches!(
-            auth_mode,
-            PossibleAuthModeConfig::V1V2(AuthModeConfig::Webhook(_))
-                | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Webhook(_))
-        );
-        let mut response = authenticate_mode(
+        let (mut response, marker) = authenticate_mode::<true>(
             auth_mode,
             headers_map,
             client,
-            resolved_auth_config.auth_config_flags,
-            if webhook {
-                None
-            } else {
-                allow_role_emulation_by
-            },
+            flags,
+            allow_role_emulation_by,
         )
         .await?;
-        let marker = match auth_mode {
-            PossibleAuthModeConfig::V1V2(AuthModeConfig::Jwt(config))
-            | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Jwt(config)) => {
-                Some(entitlements::TokenMarker::Jwt(
-                    jwt_auth::verified_request_digest(config, headers_map)?,
-                ))
-            }
-            PossibleAuthModeConfig::V1V2(AuthModeConfig::Webhook(_))
-            | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Webhook(_)) => {
-                entitlements::EntitlementStage::webhook_marker(
-                    &mut response,
-                    allow_role_emulation_by,
-                )?
-            }
-            _ => None,
-        };
         stage.apply(&mut response.identity, marker).await?;
         response
     } else {
-        authenticate_mode(
+        authenticate_mode::<false>(
             auth_mode,
             headers_map,
             client,
-            resolved_auth_config.auth_config_flags,
+            flags,
             allow_role_emulation_by,
         )
         .await?
+        .0
     };
     Ok(resolved_auth_config.with_trace_attributes(response))
 }
 
-async fn authenticate_mode(
+// Specialize the unconfigured path so no verifier needs to track a marker.
+async fn authenticate_mode<const WITH_STAGE: bool>(
     auth_mode: &PossibleAuthModeConfig<'_>,
-    headers_map: &HeaderMap,
+    headers: &HeaderMap,
     client: &reqwest::Client,
     flags: AuthConfigFlags,
-    allow_role_emulation_by: Option<&Role>,
-) -> Result<AuthenticateResponse, AuthError> {
-    match auth_mode {
-        PossibleAuthModeConfig::V1V2(AuthModeConfig::NoAuth(no_auth_config))
-        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::NoAuth(no_auth_config)) => Ok(
-            AuthenticateResponse::new(noauth::identity_from_config(no_auth_config)),
-        ),
-        PossibleAuthModeConfig::V1V2(AuthModeConfig::Webhook(webhook_config)) => {
-            webhook::authenticate_request(
-                client,
-                webhook_config,
-                headers_map,
-                allow_role_emulation_by,
-            )
-            .await
-            .map_err(AuthError::from)
+    emulate: Option<&Role>,
+) -> Result<(AuthenticateResponse, Option<entitlements::TokenMarker>), AuthError> {
+    // The webhook normally discards variables on emulation. With a provider
+    // extract its trusted marker first, then enable emulation.
+    let hook_emulation = if WITH_STAGE { None } else { emulate };
+    let mut response = match auth_mode {
+        PossibleAuthModeConfig::V1V2(AuthModeConfig::NoAuth(config))
+        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::NoAuth(config)) => {
+            return Ok((
+                AuthenticateResponse::new(noauth::identity_from_config(config)),
+                None,
+            ));
         }
-        PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Webhook(webhook_config)) => {
-            webhook::authenticate_request_v2(
-                client,
-                webhook_config,
-                headers_map,
-                allow_role_emulation_by,
-            )
-            .await
-            .map_err(AuthError::from)
+        PossibleAuthModeConfig::V1V2(AuthModeConfig::Jwt(config))
+        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Jwt(config)) => {
+            let (identity, marker) = if WITH_STAGE {
+                let (identity, digest) = jwt_auth::authenticate_request_with_marker(
+                    client,
+                    config,
+                    headers,
+                    emulate,
+                    flags.require_audience_validation,
+                    flags.allow_switching_role,
+                )
+                .await?;
+                (identity, Some(entitlements::TokenMarker::Jwt(digest)))
+            } else {
+                let identity = jwt_auth::authenticate_request(
+                    client,
+                    config,
+                    headers,
+                    emulate,
+                    flags.require_audience_validation,
+                    flags.allow_switching_role,
+                )
+                .await?;
+                (identity, None)
+            };
+            return Ok((AuthenticateResponse::new(identity), marker));
         }
-        PossibleAuthModeConfig::V1V2(AuthModeConfig::Jwt(jwt_secret_config))
-        | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Jwt(jwt_secret_config)) => {
-            jwt_auth::authenticate_request(
-                client,
-                jwt_secret_config,
-                headers_map,
-                allow_role_emulation_by,
-                flags.require_audience_validation,
-                flags.allow_switching_role,
-            )
-            .await
-            .map(AuthenticateResponse::new)
-            .map_err(AuthError::from)
+        PossibleAuthModeConfig::V1V2(AuthModeConfig::Webhook(config)) => {
+            webhook::authenticate_request(client, config, headers, hook_emulation).await?
         }
-    }
+        PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Webhook(config)) => {
+            webhook::authenticate_request_v2(client, config, headers, hook_emulation).await?
+        }
+    };
+    let marker = if WITH_STAGE {
+        entitlements::EntitlementStage::webhook_marker(&mut response, emulate)?
+    } else {
+        None
+    };
+    Ok((response, marker))
 }
 
 impl ResolvedAuthConfig {

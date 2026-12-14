@@ -18,14 +18,24 @@ pub fn stage() -> EntitlementStage {
 }
 
 pub fn state(config: &Value, stage: Option<EntitlementStage>) -> engine::EngineState {
+    state_with_metadata(include_str!("../mokeql_names/metadata.json"), config, stage)
+}
+
+pub fn state_with_metadata(
+    graph: &str,
+    config: &Value,
+    stage: Option<EntitlementStage>,
+) -> engine::EngineState {
     let (metadata, mut auth) = engine::resolve_metadata(
-        include_str!("../mokeql_names/metadata.json"),
+        graph,
         &config.to_string(),
         &metadata_resolve::configuration::Configuration::default(),
     )
     .unwrap();
     if let Some(stage) = stage {
-        auth = auth.with_entitlements(stage).unwrap();
+        let (configured, warnings) = auth.with_entitlements(stage).unwrap();
+        engine::print_warnings(warnings);
+        auth = configured;
     }
     engine::build_state(
         engine_types::ExposeInternalErrors::Expose,

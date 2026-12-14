@@ -52,6 +52,13 @@ fn warm_cache(name: &str) -> &'static Request {
     request
 }
 
+#[library_benchmark]
+#[bench::miss(args = ("rs256_2048"), setup = empty_cache)]
+#[bench::hit(args = ("rs256_2048"), setup = warm_cache)]
+fn verify_with_marker(request: &'static Request) {
+    black_box(request).verify_with_marker();
+}
+
 fn pem(name: &str) -> &'static [u8] {
     case(name).public_key_pem.as_bytes()
 }
@@ -86,7 +93,7 @@ fn rsa_pem_parse(pem: &'static [u8]) -> DecodingKey {
 
 library_benchmark_group!(
     name = jwt_verify;
-    benchmarks = verify, verify_miss, verify_hit, rsa_pem_parse
+    benchmarks = verify, verify_miss, verify_hit, rsa_pem_parse, verify_with_marker
 );
 
 main!(library_benchmark_groups = jwt_verify);

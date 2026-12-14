@@ -54,14 +54,10 @@ pub async fn handle_subscribe<M: WebSocketMetrics>(
                     operation_id.0.clone(),
                 );
                 Box::pin(async {
-                    let state = connection.protocol_init_state.read().await;
-                    if connection.context.auth_config.has_entitlements()
-                        && !super::init::still_authorized(&connection.context, &state).await
-                    {
-                        connection.send(ws::Message::forbidden()).await;
+                    if !super::init::recheck(&connection).await {
                         return Ok(());
                     }
-                    match *state {
+                    match *connection.protocol_init_state.read().await {
                         ConnectionInitState::NotInitialized => Err(Error::NotInitialized),
                         ConnectionInitState::Initialized {
                             ref session,
@@ -435,14 +431,7 @@ async fn execute<M: WebSocketMetrics>(
 
                     // A loop to periodically wait for the polling interval, then fetch data from NDC.
                     loop {
-                        if connection.context.auth_config.has_entitlements()
-                            && !super::init::still_authorized(
-                                &connection.context,
-                                &*connection.protocol_init_state.read().await,
-                            )
-                            .await
-                        {
-                            connection.send(ws::Message::forbidden()).await;
+                        if !super::init::recheck(connection).await {
                             break;
                         }
                         let result: Result<_, execute::FieldError> = tracer

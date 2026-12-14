@@ -38,7 +38,9 @@ off. Its policy-specific lookup key would distinguish the same token on
 different routes. Webhooks may return a trusted `x-mokeql-token-marker`
 or omit it. Tokenless paths have no marker. Neither the marker nor the
 principal enters the Session. See the [migration guide](../../../auth.md)
-for the claim allowlist and hook contract.
+for the claim allowlist and hook contract. Loading a namespace emits a
+warning about discarded claims. Trace mappings cannot export the user ID,
+principal, marker or provider targets.
 
 `FailurePolicy::Deny` is the default and only supported policy. Resolution
 must supply every declared target, with no extra or null values. Targets
@@ -51,6 +53,7 @@ from a missing variable.
 [Route tests](../../../../crates/engine/tests/entitlements.rs) and
 [protected MCP tests](../../../../crates/engine/tests/mcp_oauth.rs) exercise
 the same stage as the [instruction bench](../../../../crates/engine/benches/iai_entitlements.rs).
-Its hit and miss cases refer to JWT verification. [Tickets B and C](../../0031-mandatory-entitlement-stage.md#proposed-build-tickets)
+Its hit and miss cases refer to JWT verification. The [verifier bench](../../../../crates/auth/hasura-authn-jwt/benches/iai_jwt_verify.rs)
+also measures the digest separately from provider resolution. [Tickets B and C](../../0031-mandatory-entitlement-stage.md#proposed-build-tickets)
 own sources, type and size checks, caching, result-key isolation, generation
 publication and production enablement.

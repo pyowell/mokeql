@@ -175,7 +175,7 @@ mod tests {
         let stage = EntitlementStage::new(1, ["x-mokeql-projects"], Memberships).unwrap();
         let state = engine::build_state(
             engine_types::ExposeInternalErrors::Expose,
-            config.with_entitlements(stage).unwrap(),
+            config.with_entitlements(stage).unwrap().0,
             metadata,
             mokeql_brand::AUTH_MODE_HEADER.into(),
             4096,

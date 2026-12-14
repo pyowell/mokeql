@@ -46,6 +46,48 @@ pub async fn authenticate_request(
     audience_validation_mode: AudienceValidationMode,
     allow_switching_role: bool,
 ) -> Result<Identity, Error> {
+    authenticate(
+        http_client,
+        jwt_config,
+        headers,
+        allow_role_emulation_for,
+        audience_validation_mode,
+        allow_switching_role,
+        |identity, _| identity,
+    )
+    .await
+}
+
+/// Bind the marker to the exact bytes just verified, including on cache hits.
+pub async fn authenticate_request_with_marker(
+    http_client: &reqwest::Client,
+    jwt_config: &JWTConfig,
+    headers: &HeaderMap,
+    allow_role_emulation_for: Option<&Role>,
+    audience_validation_mode: AudienceValidationMode,
+    allow_switching_role: bool,
+) -> Result<(Identity, [u8; 32]), Error> {
+    authenticate(
+        http_client,
+        jwt_config,
+        headers,
+        allow_role_emulation_for,
+        audience_validation_mode,
+        allow_switching_role,
+        |identity, token| (identity, token_digest(token)),
+    )
+    .await
+}
+
+async fn authenticate<T: Send>(
+    http_client: &reqwest::Client,
+    jwt_config: &JWTConfig,
+    headers: &HeaderMap,
+    allow_role_emulation_for: Option<&Role>,
+    audience_validation_mode: AudienceValidationMode,
+    allow_switching_role: bool,
+    finish: impl FnOnce(Identity, &str) -> T + Send,
+) -> Result<T, Error> {
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -73,12 +115,13 @@ pub async fn authenticate_request(
                             )
                             .await?;
 
-                        identity(
+                        let identity = identity(
                             &verified.claims,
                             verified.principal,
                             allow_role_emulation_for,
                             allow_switching_role,
-                        )
+                        )?;
+                        Ok(finish(identity, &authorization_token))
                     }
                 })
             },
@@ -91,15 +134,6 @@ pub async fn authenticate_request(
 pub fn token_digest(token: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes()).into()
-}
-
-/// Use exactly the same immutable headers and extractor as authentication.
-/// Called only after success and only for configured entitlement providers.
-pub fn verified_request_digest(config: &JWTConfig, headers: &HeaderMap) -> Result<[u8; 32], Error> {
-    Ok(token_digest(&get_authorization_token(
-        &config.token_location,
-        headers,
-    )?))
 }
 
 /// Only stable error categories cross the HTTP seam or enter traces.
