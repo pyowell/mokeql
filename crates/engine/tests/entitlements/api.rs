@@ -2,6 +2,16 @@
 use super::{fixture, graph, headers, in_process, metrics, response, sources, state};
 use serde_json::{Value, json};
 
+async fn projects(engine: &engine::EngineState, request: &axum::http::HeaderMap) -> Value {
+    let session = fixture::authorize(engine, request).await.unwrap();
+    session
+        .variables
+        .get(&"x-mokeql-projects".parse().unwrap())
+        .unwrap()
+        .as_value()
+        .unwrap()
+}
+
 #[test]
 fn api_credentials_are_required_and_the_endpoint_is_fixed_https() {
     let source = sources::api_source();
@@ -75,16 +85,7 @@ async fn api_sends_only_its_credential_and_the_verified_principal() {
         );
         request.insert("cookie", "private".parse().unwrap());
         request.insert("x-mokeql-user-id", "forged".parse().unwrap());
-        let session = fixture::authorize(&engine, &request).await.unwrap();
-        assert_eq!(
-            session
-                .variables
-                .get(&"x-mokeql-projects".parse().unwrap())
-                .unwrap()
-                .as_value()
-                .unwrap(),
-            json!([id])
-        );
+        assert_eq!(projects(&engine, &request).await, json!([id]));
     }
     let counts = metrics(&engine).await;
     assert!(counts.contains("fill_seconds_count{source=\"api\",outcome=\"success\"} 2"));
@@ -155,11 +156,19 @@ async fn api_rejects_partial_or_ambiguous_grants_and_never_caches_a_denial() {
             reason
         );
     }
-    for code in [201, 204, 404, 500] {
-        replies.lock().unwrap().push_back((
-            StatusCode::from_u16(code).unwrap(),
-            "synthetic-service private".into(),
-        ));
+    for (code, payload) in [
+        (
+            StatusCode::CREATED,
+            r#"[{"issuer":"directory","userId":"user-7","id":"7"}]"#,
+        ),
+        (StatusCode::NO_CONTENT, ""),
+        (StatusCode::NOT_FOUND, "[]"),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "synthetic-service private",
+        ),
+    ] {
+        replies.lock().unwrap().push_back((code, payload.into()));
         let (status, body) = response(engine.clone()).await;
         assert_eq!(status, 403);
         for private in ["synthetic-service", "private", "user-7"] {
@@ -170,16 +179,7 @@ async fn api_rejects_partial_or_ambiguous_grants_and_never_caches_a_denial() {
         .lock()
         .unwrap()
         .push_back((StatusCode::OK, "[]".into()));
-    let empty = fixture::authorize(&engine, &headers()).await.unwrap();
-    assert_eq!(
-        empty
-            .variables
-            .get(&"x-mokeql-projects".parse().unwrap())
-            .unwrap()
-            .as_value()
-            .unwrap(),
-        json!([])
-    );
+    assert_eq!(projects(&engine, &headers()).await, json!([]));
 }
 
 #[tokio::test]
@@ -234,15 +234,7 @@ async fn api_grant_change_is_visible_after_one_fixed_ttl() {
     .await;
     let engine = sources::api_state(&graph(&sources::api_source()), address);
     let request = headers();
-    let read = || async {
-        let session = fixture::authorize(&engine, &request).await.unwrap();
-        session
-            .variables
-            .get(&"x-mokeql-projects".parse().unwrap())
-            .unwrap()
-            .as_value()
-            .unwrap()
-    };
+    let read = || projects(&engine, &request);
     let (a, b) = tokio::join!(read(), read());
     assert_eq!(a, json!(["7"]));
     assert_eq!(a, b);

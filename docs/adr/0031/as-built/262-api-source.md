@@ -75,17 +75,19 @@ returned one string ID. Misses cycled three valid tokens for one subject
 to force refresh and insertion. Hits reused one token. Both controls
 omitted the provider.
 
-| Arm | p50 (µs) | p99 (µs) |
-| --- | ---: | ---: |
-| Control | 40.955 | 130.388 |
-| API miss | 91.127 | 344.208 |
-| API hit | 46.615 | 146.778 |
-| Control twin | 43.109 | 127.804 |
+| Arm | Idle p50 (µs) | Idle p99 (µs) | During compilation p50 (µs) | During compilation p99 (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 41.778 | 101.168 | 40.955 | 130.388 |
+| API miss | 88.023 | 199.510 | 91.127 | 344.208 |
+| API hit | 46.827 | 114.993 | 46.615 | 146.778 |
+| Control twin | 44.643 | 103.923 | 43.109 | 127.804 |
 
-The controls differed by 2.154 µs at p50 and 2.584 µs at p99.
-The API round trip used a synthetic loopback peer. It excludes TLS
-and remote processing. The instruction gate was compiling concurrently.
-These timings describe this workload only. Reproduce on boat with
+The first run overlapped compilation of the instruction gate. After
+review, the harness selected the API by its declaration instead of its
+display label. The second run used that harness on the idle sandbox.
+Its controls differed by 2.865 µs at p50 and 2.755 µs at p99. The API
+round trip used a synthetic loopback peer, excluding TLS and remote
+processing. These timings describe this workload only. Reproduce with
 `cargo test --release --locked --workspace --test entitlement_sources paired_source_latency -- --ignored --nocapture`.
 
 ## Instruction stability

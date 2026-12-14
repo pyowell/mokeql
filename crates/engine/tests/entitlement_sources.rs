@@ -649,7 +649,10 @@ async fn paired_source_latency() {
         ("api hit", graph(&sources::api_source())),
         ("control twin", control),
     ] {
-        let engine = if name.starts_with("api ") {
+        let engine = if input
+            .pointer("/supergraph/objects/0/definition/source/api")
+            .is_some()
+        {
             sources::api_state(&input, api)
         } else {
             state(&input).unwrap()
