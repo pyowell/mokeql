@@ -48,6 +48,9 @@ async fn response(
         req = req
             .header("mcp-protocol-version", "2026-07-28")
             .header("mcp-method", method);
+        if method == "tools/call" {
+            req = req.header("mcp-name", params["name"].as_str().unwrap());
+        }
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion":"2026-07-28",
             "io.modelcontextprotocol/clientCapabilities":{}
@@ -410,20 +413,22 @@ async fn even_compiled_grants_never_enter_discovery_or_dispatch() {
             assert_ne!(etag, previous);
             previous = etag;
             assert!(!std::str::from_utf8(&body).unwrap().contains(command));
-            for name in [tool, command] {
-                let denied =
-                    request(&engine, "tools/call", json!({"name":name,"arguments":{}})).await;
-                assert_eq!(denied["error"]["code"], -32602, "{denied}");
-            }
-            if threshold == 0 {
-                let denied = request(
-                    &engine,
-                    "tools/call",
-                    json!({"name":"call_command","arguments":{"command":command}}),
-                )
-                .await;
-                assert_eq!(denied["result"]["isError"], true, "{denied}");
-                assert!(denied.to_string().contains("unknown command"), "{denied}");
+            for modern in [true, false] {
+                let call = async |params| {
+                    let (_, body) = response(&engine, "tools/call", params, modern).await;
+                    serde_json::from_slice::<Value>(&body).unwrap()
+                };
+                for name in [tool, command] {
+                    let denied = call(json!({"name":name,"arguments":{}})).await;
+                    assert_eq!(denied["error"]["code"], -32602, "{denied}");
+                    assert_eq!(denied["error"]["message"], "Unknown tool", "{denied}");
+                }
+                if threshold == 0 {
+                    let denied =
+                        call(json!({"name":"call_command","arguments":{"command":command}})).await;
+                    assert_eq!(denied["result"]["isError"], true, "{denied}");
+                    assert!(denied.to_string().contains("unknown command"), "{denied}");
+                }
             }
         }
     }

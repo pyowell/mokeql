@@ -123,6 +123,24 @@ fn only_explicit_exposed_procedures_with_execution_permission_qualify() {
 }
 
 #[test]
+fn explicit_denial_of_execution_blocks_a_write_grant() {
+    let (mut metadata, extensions) =
+        fixture(json!({"roles":{"admin":{"writeProcedures":[grant(UPDATE)]}}})).unwrap();
+    procedure(&mut metadata)
+        .permissions
+        .by_role
+        .get_mut(&Role::new("admin"))
+        .unwrap()
+        .allow_execution = false;
+
+    let error = extensions.resolve(&metadata).unwrap_err().to_string();
+    assert!(
+        error.contains("CommandPermissions") && error.contains(UPDATE),
+        "{error}"
+    );
+}
+
+#[test]
 fn effects_require_distinct_known_models_and_one_grant_per_command() {
     for (touches, reason) in [
         (json!([]), "nonempty"),
