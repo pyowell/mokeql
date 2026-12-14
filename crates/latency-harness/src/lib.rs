@@ -16,6 +16,25 @@
 //! - `bench --agent-sessions` replays seeded, read-only MCP sessions
 //!   ([`agent_sessions`]). It measures client latency and miss costs and
 //!   estimates savings from within-session repeats at fixed TTLs.
+//!   On demand, add `--probe replay --clients 8` to run whole sessions
+//!   on ordered lists (session index modulo clients), pooling individual
+//!   client samples without the serial cost model. Use 1 or 8 clients
+//!   (default 8). After each pair of opposite orders, probe runs rotate
+//!   the first variant left. Each arm starts a fresh one-core engine.
+//!
+//!   For example, on Boat with the release binaries built:
+//!   ```sh
+//!   target/release/latency-harness bench --agent-sessions --clients 8 \
+//!     --workload crates/latency-harness/workloads/replay/mcp_agent_sessions.json \
+//!     --probe mcp-hit --out target/hit.json
+//!   ```
+//!   Use `mcp-plain`, `mcp-hit`, `mcp-miss` or their `graphql-` equivalents
+//!   for Invoice. Only hit and miss append the test fixture policy to the
+//!   composed metadata in the run's log directory. After 16 warm-ups,
+//!   1,600 sends reuse the keys or force distinct misses via
+//!   `x-mokeql-sample`. Check the counters against that schedule and
+//!   reject errors or role labels. A probe workload without `stack.compose`
+//!   expects the same pinned database and connector already running.
 //! - With stages (`--stages-one-in`), the client traces one request in N
 //!   and breaks it into the stages of the latency budget from the
 //!   engine's own spans, which it receives over OTLP ([`stages`], [`otlp`]).

@@ -8,6 +8,9 @@ use serde_json::{Value, json};
 
 use crate::workload::{Jwt, Stack, User};
 
+mod probe;
+pub use probe::Probe;
+
 const MAX_INPUT: usize = 64 * 1024;
 
 #[derive(Deserialize)]
@@ -52,6 +55,15 @@ enum Request {
 }
 
 impl Request {
+    fn wire(&self) -> (&'static str, Value) {
+        let (method, mut params) = self.rpc();
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}
+        });
+        (method, params)
+    }
+
     fn is_tool(&self) -> bool {
         matches!(self, Self::Call { .. })
     }
@@ -373,11 +385,7 @@ impl Client {
         token: &str,
         id: u32,
     ) -> anyhow::Result<(u64, Miss, Vec<u8>)> {
-        let (method, mut params) = request.rpc();
-        params["_meta"] = json!({
-            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities":{}
-        });
+        let (method, params) = request.wire();
         let mut post = self
             .http
             .post(format!("{}/mcp", self.base))
@@ -457,14 +465,20 @@ impl Client {
     }
 }
 
-impl Replay {
-    async fn run(&self) -> anyhow::Result<Value> {
-        let client = Client {
+impl Client {
+    fn new(replay: &Replay) -> anyhow::Result<Self> {
+        Ok(Self {
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .build()?,
-            base: format!("http://localhost:{}", self.stack.engine.port),
-        };
+            base: format!("http://localhost:{}", replay.stack.engine.port),
+        })
+    }
+}
+
+impl Replay {
+    async fn run(&self) -> anyhow::Result<Value> {
+        let client = Client::new(self)?;
         client.warm(self).await?;
         let mut report = Report::default();
         let mut id = 0;
@@ -488,6 +502,14 @@ impl Replay {
 /// Start Chinook once and alternate variant order. Flush each run before
 /// starting the next, so repeats never multiply the live sample set.
 pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
+    bench_with_probe(args, None)
+}
+
+/// With a probe, rotate variants through every position on fresh engines.
+pub fn bench_with_probe(
+    args: &crate::bench::BenchArgs,
+    probe: Option<(Probe, usize)>,
+) -> anyhow::Result<()> {
     use crate::report::Machine;
     use crate::stack::{Cpus, Running};
     use std::fs;
@@ -531,13 +553,17 @@ pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
         .collect::<anyhow::Result<Vec<_>>>()?;
     let mut metadata = crate::metadata::compose(&inputs)?;
     metadata["supergraph"] = read(&replay.graphql_config)?["supergraph"].take();
+    if let Some((mode, _)) = probe {
+        mode.configure(&mut metadata)?;
+    }
     let path = logs.join("metadata.json");
     fs::write(&path, serde_json::to_vec(&metadata)?)?;
     let mut running = Running::new(&root, &logs);
-    running.compose_up(
-        stack.compose.as_ref().context("expected compose")?,
-        &cpus.others,
-    )?;
+    if let Some(compose) = &stack.compose {
+        running.compose_up(compose, &cpus.others)?;
+    } else {
+        ensure!(probe.is_some(), "expected compose");
+    }
     let mut variants: Vec<_> = args
         .variants
         .iter()
@@ -552,7 +578,7 @@ pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
     let mut out = BufWriter::new(fs::File::create(&args.out)?);
     write!(out, "[")?;
     for round in 1..=args.repeat {
-        for &(variant, dir) in &variants {
+        for (position, &(variant, dir)) in variants.iter().enumerate() {
             crate::say(&format!("agent sessions: round {round}, {variant}"));
             running.start_engine(
                 "replay",
@@ -561,22 +587,29 @@ pub fn bench(args: &crate::bench::BenchArgs) -> anyhow::Result<()> {
                 &std::path::absolute(dir)?,
                 &cpus.engine_one,
             )?;
-            let report = runtime.block_on(replay.run())?;
+            let mut entry = json!({"harness":crate::HARNESS, "stamp":stamp,
+                "round":round, "variant":variant, "machine":machine, "seed":replay.seed});
+            if let Some((mode, clients)) = probe {
+                entry["probe"] = json!(mode);
+                entry["clients"] = json!(clients);
+                entry["position"] = json!(position + 1);
+                entry["report"] = runtime.block_on(mode.run(&replay, clients))?;
+            } else {
+                entry["sessions"] = json!(replay.sessions);
+                entry["hit_floor_ns"] = json!(HIT_FLOOR_NS);
+                entry["report"] = runtime.block_on(replay.run())?;
+            }
             running.stop("replay");
             if round != 1 || variant != variants[0].0 {
                 write!(out, ",")?;
             }
-            serde_json::to_writer(
-                &mut out,
-                &json!({
-                    "harness":crate::HARNESS, "stamp":stamp,
-                    "round":round, "variant":variant, "machine":machine, "sessions":replay.sessions,
-                    "seed":replay.seed, "hit_floor_ns":HIT_FLOOR_NS, "report":report
-                }),
-            )?;
+            serde_json::to_writer(&mut out, &entry)?;
             out.flush()?;
         }
         variants.reverse();
+        if probe.is_some() && round % 2 == 0 {
+            variants.rotate_left(1);
+        }
     }
     writeln!(out, "]")?;
     out.flush()?;
