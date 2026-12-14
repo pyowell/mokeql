@@ -21,6 +21,7 @@ pub(super) struct Cache {
     kind: &'static str,
     limit: usize,
     ttl: Duration,
+    timeout: Duration,
     state: Mutex<State>,
 }
 
@@ -37,7 +38,8 @@ struct State {
     evictions: u64,
     fills: u64,
     failures: u64,
-    elapsed: Duration,
+    success_time: Duration,
+    denial_time: Duration,
 }
 
 struct Entry {
@@ -51,13 +53,17 @@ struct Entry {
 
 struct Flight {
     marker: Marker,
-    sender: watch::Sender<Option<Answer>>,
+    sender: Option<watch::Sender<Option<Answer>>>,
     expires: Instant,
 }
 
 enum Action<'a> {
     Hit(Arc<Variables>),
-    Wait(watch::Receiver<Option<Answer>>, Instant, bool),
+    Wait {
+        receiver: watch::Receiver<Option<Answer>>,
+        same_marker: bool,
+        deadline: Instant,
+    },
     Read(Fill<'a>),
 }
 
@@ -84,13 +90,13 @@ impl Fill<'_> {
         self.complete = true;
         let mut state = self.cache.state.lock().unwrap();
         let flight = state.flights.remove(self.principal).expect("one leader");
-        state.elapsed += self.start.elapsed();
         state.fills += 1;
         if Instant::now() >= flight.expires {
             answer = Err(Denied::Timeout);
         }
         if let Ok(values) = &answer {
-            if !state.retired {
+            state.success_time += self.start.elapsed();
+            if !state.retired && self.cache.limit != 0 {
                 let entry = Entry {
                     bytes: weight(
                         self.principal,
@@ -108,8 +114,11 @@ impl Fill<'_> {
             }
         } else {
             state.failures += 1;
+            state.denial_time += self.start.elapsed();
         }
-        let _ = flight.sender.send(Some(answer.clone()));
+        if let Some(sender) = flight.sender {
+            let _ = sender.send(Some(answer.clone()));
+        }
         answer
     }
 }
@@ -175,14 +184,14 @@ impl Cache {
     pub(super) fn new(
         source: Box<dyn EntitlementResolver>,
         kind: &'static str,
-        limit: usize,
-        ttl: u64,
+        provider: &super::Provider,
     ) -> Self {
         Self {
             source,
             kind,
-            limit,
-            ttl: Duration::from_secs(ttl),
+            limit: provider.cache_bytes,
+            ttl: Duration::from_secs(provider.ttl_seconds),
+            timeout: Duration::from_millis(provider.timeout_ms.into()),
             state: Mutex::default(),
         }
     }
@@ -205,12 +214,19 @@ impl Cache {
             state.hits += 1;
             return Ok(Action::Hit(values));
         }
-        if let Some(flight) = state.flights.get(principal) {
-            if flight.sender.receiver_count() >= MAX_WAITERS {
+        if let Some(flight) = state.flights.get_mut(principal) {
+            let sender = flight
+                .sender
+                .get_or_insert_with(|| watch::Sender::new(None));
+            if sender.receiver_count() >= MAX_WAITERS {
                 return Err(Denied::Unavailable);
             }
             let same = &flight.marker == marker;
-            let wait = Action::Wait(flight.sender.subscribe(), flight.expires, same);
+            let wait = Action::Wait {
+                receiver: sender.subscribe(),
+                same_marker: same,
+                deadline: (start + self.timeout).min(flight.expires),
+            };
             state.joined += u64::from(same);
             return Ok(wait);
         }
@@ -229,7 +245,7 @@ impl Cache {
             principal.clone(),
             Flight {
                 marker: marker.clone(),
-                sender: watch::Sender::new(None),
+                sender: None,
                 expires: start + self.ttl,
             },
         );
@@ -243,20 +259,37 @@ impl Cache {
     }
 
     async fn lookup(&self, lookup: Lookup<'_>) -> Answer {
+        // A new marker can queue behind another read. Charge every wait
+        // and any subsequent read against the same original deadline.
+        let mut queued_until = None;
         loop {
             match self.begin(lookup.principal, &lookup.marker)? {
                 Action::Hit(values) => return Ok(values),
                 Action::Read(mut fill) => {
-                    let result = self.source.resolve(lookup).await;
+                    let read = self.source.resolve(lookup);
+                    let result = match queued_until {
+                        None => read.await,
+                        Some(end) => tokio::time::timeout_at(end, read)
+                            .await
+                            .unwrap_or(Err(Denied::Timeout)),
+                    };
                     return fill.finish(result.map(Arc::new));
                 }
-                Action::Wait(mut receiver, expires, same) => {
-                    receiver.changed().await.map_err(|_| Denied::Unavailable)?;
-                    if Instant::now() >= expires {
+                Action::Wait {
+                    mut receiver,
+                    same_marker,
+                    deadline,
+                } => {
+                    let end = *queued_until.get_or_insert(deadline);
+                    tokio::time::timeout_at(end, receiver.changed())
+                        .await
+                        .map_err(|_| Denied::Timeout)?
+                        .map_err(|_| Denied::Unavailable)?;
+                    if Instant::now() >= end {
                         return Err(Denied::Timeout);
                     }
                     let values = receiver.borrow().clone().ok_or(Denied::Unavailable)??;
-                    if same {
+                    if same_marker {
                         return Ok(values);
                     }
                     // A different marker may not consume this flight. Recheck
@@ -300,18 +333,59 @@ impl EntitlementResolver for Cache {
             .unwrap();
         }
         writeln!(out, "# TYPE mokeql_entitlement_fill_seconds summary").unwrap();
-        writeln!(
-            out,
-            "mokeql_entitlement_fill_seconds_count{{source=\"{}\"}} {}",
-            self.kind, state.fills
-        )
-        .unwrap();
-        writeln!(
-            out,
-            "mokeql_entitlement_fill_seconds_sum{{source=\"{}\"}} {}",
-            self.kind,
-            state.elapsed.as_secs_f64()
-        )
-        .unwrap();
+        for (outcome, count, elapsed) in [
+            ("success", state.fills - state.failures, state.success_time),
+            ("denied", state.failures, state.denial_time),
+        ] {
+            let source = self.kind;
+            writeln!(
+                out,
+                "mokeql_entitlement_fill_seconds_count{{source=\"{source}\",outcome=\"{outcome}\"}} {count}"
+            ).unwrap();
+            writeln!(
+                out,
+                "mokeql_entitlement_fill_seconds_sum{{source=\"{source}\",outcome=\"{outcome}\"}} {}",
+                elapsed.as_secs_f64()
+            ).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Slow;
+    impl EntitlementResolver for Slow {
+        fn resolve<'a>(&'a self, _: Lookup<'a>) -> Resolution<'a> {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                Ok(Variables::new())
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changing_marker_does_not_restart_the_deadline() {
+        let cache = Cache {
+            source: Box::new(Slow),
+            kind: "model",
+            limit: 2048,
+            ttl: Duration::from_secs(30),
+            timeout: Duration::from_millis(100),
+            state: Mutex::default(),
+        };
+        let principal = Principal::from_verified("issuer", "user").unwrap();
+        let read = |token| {
+            cache.lookup(Lookup {
+                principal: &principal,
+                marker: Some(TokenMarker::Jwt([token; 32])),
+                metadata_version: 1,
+            })
+        };
+        let (first, second) = tokio::join!(biased; read(1), read(2));
+        assert!(first.is_ok());
+        assert_eq!(second.unwrap_err(), Denied::Timeout);
+        assert!(read(2).await.is_ok());
     }
 }

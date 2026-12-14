@@ -109,14 +109,15 @@ mod unix {
     fn watch_sockets(
         drains: &mut JoinSet<()>,
         connections: &graphql_ws::Connections<graphql_ws::NoOpWebSocketMetrics>,
-        mut shutdown: watch::Receiver<()>,
-        delay: Duration,
+        mut drain: watch::Receiver<()>,
     ) -> tokio::task::AbortHandle {
         let sockets = Arc::downgrade(&connections.0);
-        let deadline = tokio::time::Instant::now() + delay;
+        let deadline = tokio::time::Instant::now() + WEBSOCKET_DRAIN;
         drains.spawn(async move {
             let mut stopping = tokio::select! {
-                _ = shutdown.changed() => true,
+                // A notification ends the grace period for all prior
+                // generations. Dropping the sender means server shutdown.
+                result = drain.changed() => result.is_err(),
                 () = tokio::time::sleep_until(deadline) => false,
             };
             // Only sockets currently closing have a task, keyed by WebSocketId
@@ -178,7 +179,7 @@ mod unix {
                     });
                 }
                 tokio::select! {
-                    _ = shutdown.changed(), if !stopping => stopping = true,
+                    result = drain.changed(), if !stopping => stopping = result.is_err(),
                     () = sleep(Duration::from_millis(50)) => (),
                 }
             }
@@ -501,7 +502,7 @@ mod unix {
             if let Some(provider) = provider {
                 let (auth, notices) = EngineState::bind_entitlements(
                     state.auth_config.verification_policy(),
-                    provider,
+                    &provider,
                     &state.resolved_metadata,
                     path.parent().unwrap_or_else(|| Path::new(".")),
                     number,
@@ -545,14 +546,11 @@ mod unix {
                             // Fence admission before publication. No candidate can
                             // receive requests yet, and existing reads may finish.
                             let previous = current.load_full().expect("single publisher");
-                            let delay = if previous.state.auth_config.has_entitlements()
-                                || next.state.auth_config.has_entitlements()
-                            {
+                            let immediate = previous.state.auth_config.has_entitlements()
+                                || next.state.auth_config.has_entitlements();
+                            if immediate {
                                 previous.state.auth_config.retire_entitlements();
-                                Duration::ZERO
-                            } else {
-                                WEBSOCKET_DRAIN
-                            };
+                            }
                             drop(previous);
                             let retired = current
                                 .swap(Some(Arc::new(next)))
@@ -560,8 +558,12 @@ mod unix {
                             while drains.try_join_next().is_some() {}
                             let sockets =
                                 retired.state.graphql_websocket_server.connections.clone();
-                            let drain =
-                                watch_sockets(&mut drains, &sockets, stop.subscribe(), delay);
+                            let drain = watch_sockets(&mut drains, &sockets, stop.subscribe());
+                            if immediate {
+                                // Include older provider-free generations whose
+                                // sockets are still in the normal grace period.
+                                stop.send_replace(());
+                            }
                             let _ = log.try_send(format!(
                                 "published metadata generation {number} in {} us",
                                 start.elapsed().as_micros()
@@ -597,7 +599,6 @@ mod unix {
                 &mut drains,
                 &active.state.graphql_websocket_server.connections,
                 stop.subscribe(),
-                WEBSOCKET_DRAIN,
             );
             drop(stop);
             let _ = tokio::task::spawn_blocking(move || drop(active)).await;
@@ -657,7 +658,7 @@ mod unix {
             .insert(connection.id.clone(), connection);
         let mut drains = JoinSet::new();
         let (_shutdown, stopping) = watch::channel(());
-        watch_sockets(&mut drains, sockets, stopping, WEBSOCKET_DRAIN);
+        watch_sockets(&mut drains, sockets, stopping);
         assert!(session.try_read().is_ok());
         sleep(WEBSOCKET_DRAIN + Duration::from_secs(1)).await;
         // handle_subscribe must read this state before executing anything.

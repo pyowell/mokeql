@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, io::Read as _};
 impl EngineState {
     pub fn bind_entitlements(
         auth: ResolvedAuthConfig,
-        provider: Provider,
+        provider: &Provider,
         metadata: &metadata_resolve::Metadata,
         directory: &Path,
         generation: u64,
@@ -31,32 +31,27 @@ impl EngineState {
         let targets = || names.iter().map(String::as_str);
         EntitlementStage::validate_targets(targets()).map_err(anyhow::Error::msg)?;
         let issuer = auth.entitlement_issuer().map_err(anyhow::Error::msg)?;
-        let bind = |source, kind| {
-            EntitlementStage::new(
-                generation,
-                targets(),
-                cache::Cache::new(source, kind, provider.cache_bytes, provider.ttl_seconds),
-            )
+        let (source, kind): (Box<dyn EntitlementResolver>, _) = match &provider.source {
+            Source::File { path } => (
+                Box::new(FileSource::load(
+                    directory,
+                    path,
+                    issuer,
+                    &provider.mapping,
+                    limits,
+                )?),
+                "file",
+            ),
+            Source::Model(model) => (
+                Box::new(model::Database::new(
+                    metadata, model, issuer, provider, limits,
+                )?),
+                "model",
+            ),
         };
-        let stage = match provider.source {
-            Source::File { path } => {
-                let file = FileSource::load(directory, &path, issuer, &provider.mapping, limits)?;
-                if provider.cache_bytes == 0 {
-                    EntitlementStage::new(generation, targets(), file)
-                } else {
-                    bind(Box::new(file), "file")
-                }
-            }
-            Source::Model(ref model) => {
-                let db = model::Database::new(metadata, model, issuer, &provider, limits)?;
-                if provider.cache_bytes == 0 {
-                    EntitlementStage::new(generation, targets(), db)
-                } else {
-                    bind(Box::new(db), "model")
-                }
-            }
-        }
-        .map_err(anyhow::Error::msg)?;
+        let cache = cache::Cache::new(source, kind, provider);
+        let stage =
+            EntitlementStage::new(generation, targets(), cache).map_err(anyhow::Error::msg)?;
         auth.with_entitlements(stage).map_err(anyhow::Error::msg)
     }
 }

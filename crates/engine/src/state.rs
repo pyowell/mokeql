@@ -166,7 +166,7 @@ fn resolve(
     let auth = if let Some(provider) = extensions.provider.take() {
         let (configured, warnings) = EngineState::bind_entitlements(
             resolved_auth_config,
-            provider,
+            &provider,
             &resolved_metadata,
             directory,
             1,

@@ -1488,18 +1488,40 @@ async fn entitlement_reload_rebuilds_the_file_with_equal_flags_and_keeps_the_las
 async fn entitlement_metadata_enables_the_cache_without_a_flag() {
     let mut input = graph();
     let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
+    // Two provider-free generations may still have live sockets when
+    // the first provider is published. Both must leave the grace period.
+    let mut oldest = upgrade(&engine).await;
+    let init = json!({"type":"connection_init","payload":{
+        "headers":{"authorization":format!("Bearer {}",entitlement_fixture::token(1))}
+    }});
+    assert_eq!(
+        exchange(&mut oldest, init.clone()).await["type"],
+        "connection_ack"
+    );
+    engine.reload(&input, 2).await;
+    let mut previous = upgrade(&engine).await;
+    assert_eq!(
+        exchange(&mut previous, init).await["type"],
+        "connection_ack"
+    );
     fs::write(engine.files.path().join("access.json"), "{}").unwrap();
     input["supergraph"] = json!({"objects":[{"kind":"EntitlementProvider","version":"v1","definition":{
         "name":"regions","key":"principal.userId","source":{"file":{"path":"access.json"}},
         "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
     }}]});
-    engine.reload(&input, 2).await;
-    assert_eq!(engine.metric("mokeql_metadata_generation").await, 2);
+    engine.reload(&input, 3).await;
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 3);
     assert_eq!(
         engine.metric("mokeql_metadata_reload_failures_total").await,
         0
     );
     assert_eq!(engine.metric("mokeql_entitlement_entries").await, 0);
+    for ws in [&mut previous, &mut oldest] {
+        assert_eq!(
+            timeout(WAIT, close_code(ws)).await.unwrap(),
+            CloseCode::Normal
+        );
+    }
 }
 
 #[tokio::test]

@@ -756,18 +756,44 @@ async fn concurrent_misses_and_a_warm_hit_read_the_model_once() {
     assert_eq!(first, c.unwrap());
     assert_eq!(first, read().await.unwrap());
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    // A zero storage budget must still protect the source from a stampede.
+    let mut graph = model_input(address);
+    graph["supergraph"]["objects"][0]["definition"]["cacheBytes"] = json!(0);
+    let uncached = state(&graph).unwrap();
+    let read = || fixture::authorize(&uncached, &request);
+    let (a, b) = tokio::join!(read(), read());
+    assert_eq!(a.unwrap(), b.unwrap());
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    read().await.unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert!(
+        metrics(&uncached)
+            .await
+            .contains("mokeql_entitlement_entries 0\n")
+    );
 }
 
 /// Spec 02, H5. Superposing equal-rate independent Poisson processes gives
 /// exponential gaps at the aggregate rate and uniform independent subjects.
-/// Compare the TTL ceiling with a FIFO budget of 32 MiB at 1 KiB per slot.
-#[test]
+/// Compare the TTL ceiling with 32 MiB at the measured one-row weight.
+#[tokio::test]
 #[ignore = "on-demand routing simulation, no network or fleet"]
 #[allow(clippy::print_stderr)]
-fn entitlement_hit_ratio() {
+async fn entitlement_hit_ratio() {
     use std::collections::VecDeque;
     const USERS: usize = 500_000;
-    const SLOTS: usize = 32 * 1024;
+    let engine = state(&sources::file_input()).unwrap();
+    fixture::authorize(&engine, &headers()).await.unwrap();
+    let weight: usize = metrics(&engine)
+        .await
+        .lines()
+        .find_map(|line| line.strip_prefix("mokeql_entitlement_bytes "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let slots = 32 * 1024 * 1024 / weight;
+    eprintln!("one-row bytes={weight} slots={slots}");
     for nodes in [1, 10] {
         for ttl in [30., 60.] {
             let mut seed = 261_u64;
@@ -801,7 +827,7 @@ fn entitlement_hit_ratio() {
                     let queue = &mut queues[node];
                     // Equal, non-sliding TTLs keep expiry in insertion order.
                     while let Some(&oldest) = queue.front() {
-                        if queue.len() < SLOTS && resident[oldest] > time {
+                        if queue.len() < slots && resident[oldest] > time {
                             break;
                         }
                         resident[oldest] = 0.;
@@ -856,6 +882,12 @@ async fn failed_fill_denies_all_waiters_and_retries_next_time() {
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     read().await.unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let report = metrics(&engine).await;
+    for outcome in ["denied", "success"] {
+        assert!(report.contains(&format!(
+            "mokeql_entitlement_fill_seconds_count{{source=\"model\",outcome=\"{outcome}\"}} 1\n"
+        )));
+    }
 }
 
 async fn cached_read(app: &axum::Router, path: &str, subject: &str, nonce: u8) -> String {
@@ -1014,7 +1046,7 @@ async fn eviction_is_a_miss_and_metrics_do_not_disclose_the_binding() {
         "misses_total 3",
         "evictions_total 2",
         "fills_total 3",
-        "fill_seconds_count{source=\"file\"} 3",
+        "fill_seconds_count{source=\"file\",outcome=\"success\"} 3",
     ] {
         assert!(
             lines.contains(&format!("mokeql_entitlement_{expected}").as_str()),
@@ -1028,11 +1060,9 @@ async fn eviction_is_a_miss_and_metrics_do_not_disclose_the_binding() {
         .parse()
         .unwrap();
     assert!((1..=2048).contains(&bytes));
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("mokeql_entitlement_fill_seconds_sum{source=\"file\"} "))
-    );
+    assert!(lines.iter().any(|l| {
+        l.starts_with("mokeql_entitlement_fill_seconds_sum{source=\"file\",outcome=\"success\"} ")
+    }));
     for private in [
         "user",
         "editor",
