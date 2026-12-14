@@ -12,6 +12,19 @@ const PER_PRINCIPAL: usize = 16;
 
 pub(super) type Caller = Option<(String, String)>;
 
+pub(super) enum Work {
+    Expired,
+    Append,
+    Recover,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Failure {
+    Validation,
+    Timeout,
+    Write,
+}
+
 struct Retry {
     delay: Duration,
     // None while the one trial append is outstanding.
@@ -81,11 +94,14 @@ impl Health {
 
     // A timeout alone leaves the files in the writer's hands. Rescan after
     // an I/O or validation failure, even if the caller has already timed out.
-    pub(super) fn start(&mut self, epoch: u64) -> Option<bool> {
+    pub(super) fn start(&mut self, epoch: u64) -> Work {
         if !self.current(epoch) {
-            return None;
+            Work::Expired
+        } else if std::mem::take(&mut self.needs_scan) {
+            Work::Recover
+        } else {
+            Work::Append
         }
-        Some(std::mem::take(&mut self.needs_scan))
     }
 
     pub(super) fn finish(
@@ -100,7 +116,7 @@ impl Health {
             return Err("backoff");
         }
         if !written {
-            self.fail("write");
+            self.fail(Failure::Write);
             return Err("write");
         }
         if self.retry.take().is_some() {
@@ -114,8 +130,15 @@ impl Health {
         self.retry.is_some()
     }
 
-    pub(super) fn fail(&mut self, reason: &'static str) {
-        self.needs_scan |= reason == "validation";
+    pub(super) fn fail(&mut self, failure: Failure) {
+        let reason = match failure {
+            Failure::Validation => {
+                self.needs_scan = true;
+                "validation"
+            }
+            Failure::Write => "write",
+            Failure::Timeout => "timeout",
+        };
         self.epoch += 1;
         let delay = if let Some(retry) = &self.retry {
             (retry.delay * 2).min(MAX_RETRY)

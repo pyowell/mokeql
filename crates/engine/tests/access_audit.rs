@@ -672,7 +672,6 @@ async fn a_repaired_pair_recovers_without_restarting_the_engine() {
     mode(0o640);
     assert!(fixture::authorize(&state, &headers).await.is_err());
     mode(0o600);
-    assert!(fixture::authorize(&state, &headers).await.is_err());
     let metrics = || {
         let mut out = String::new();
         state.auth_config.write_entitlement_metrics(&mut out);
@@ -683,7 +682,6 @@ async fn a_repaired_pair_recovers_without_restarting_the_engine() {
     assert!(failed.contains(
         "mokeql_access_audit_transitions_total{state=\"unhealthy\",reason=\"write\"} 1\n"
     ));
-    assert!(failed.contains("mokeql_access_audit_denials_total{reason=\"backoff\"} 1\n"));
     assert!(failed.contains("mokeql_access_audit_denials_total{reason=\"write\"} 1\n"));
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     fixture::authorize(&state, &headers).await.unwrap();

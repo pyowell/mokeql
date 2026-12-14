@@ -5,7 +5,7 @@ use super::{
     Principal, Subject, now,
     storage::{DEADLINE, Files, Kind, MAX_LINE},
 };
-use health::{Caller, Health};
+use health::{Caller, Failure, Health, Work};
 use mokeql_metadata::entitlements::AccessAudit;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -99,7 +99,6 @@ impl Journal {
                 .recv_timeout(RECOVERY)
                 .map_err(|_| unavailable())?
             {
-                journal.health.lock().unwrap().fail("validation");
                 return Err(unavailable());
             }
             // Recheck the live pair before publication.
@@ -204,7 +203,7 @@ impl Journal {
             _ => {
                 let mut health = self.health.lock().unwrap();
                 if health.current(epoch) {
-                    health.fail("timeout");
+                    health.fail(Failure::Timeout);
                 }
                 Err(health.deny("timeout"))
             }
@@ -212,7 +211,7 @@ impl Journal {
     }
 }
 
-fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Mutex<Health>) {
+fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Arc<Mutex<Health>>) {
     #[cfg(test)]
     let mut fault = None;
     for request in requests {
@@ -227,14 +226,14 @@ fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Mutex<Health
             } => {
                 // Old work cannot repair or extend an outage. Check
                 // again after I/O in case an acknowledgement timed out.
-                let scan = state.lock().unwrap().start(epoch);
-                let Some(scan) = scan else {
+                let work = state.lock().unwrap().start(epoch);
+                if matches!(work, Work::Expired) {
                     state.lock().unwrap().release(&caller);
                     let _ = ack.send(Err("backoff"));
                     continue;
-                };
+                }
                 let mut write = || {
-                    if scan {
+                    if matches!(work, Work::Recover) {
                         files.recover_access()?;
                     }
                     #[cfg(test)]
@@ -248,21 +247,30 @@ fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Mutex<Health
                 let _ = ack.send(reply);
             }
             Request::Validate(ack) => {
+                // A scan can finish after the reload's deadline. Publish a
+                // detected fault even when nobody is left to receive the reply.
+                let health = Arc::clone(state);
+                let report = move |valid: bool| {
+                    if !valid {
+                        health.lock().unwrap().fail(Failure::Validation);
+                    }
+                    let _ = ack.send(valid);
+                };
                 if state.lock().unwrap().unhealthy() {
-                    let _ = ack.send(files.recover_access().is_ok());
+                    report(files.recover_access().is_ok());
                     continue;
                 }
                 let Ok(check) = files.access_validation() else {
-                    let _ = ack.send(false);
+                    report(false);
                     continue;
                 };
                 let _ = std::thread::Builder::new().spawn(move || {
-                    let _ = ack.send(check().is_ok());
+                    report(check().is_ok());
                 });
             }
             Request::Verify(ack) => {
                 if files.verify().is_err() {
-                    state.lock().unwrap().fail("validation");
+                    state.lock().unwrap().fail(Failure::Validation);
                     continue;
                 }
                 let _ = ack.send(());

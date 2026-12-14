@@ -1560,14 +1560,25 @@ async fn subscription_fixture() -> (Engine, Value, Arc<Gate>) {
     (engine, input, gate)
 }
 
+fn configure_access_audit(input: &mut Value) -> (tempfile::NamedTempFile, tempfile::NamedTempFile) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let checkpoint = tempfile::NamedTempFile::new().unwrap();
+    let provider = input["supergraph"]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|object| object["kind"] == "EntitlementProvider")
+        .unwrap();
+    provider["definition"]["accessAudit"] =
+        json!({"journal":log.path(),"checkpoint":checkpoint.path()});
+    (log, checkpoint)
+}
+
 #[tokio::test]
 async fn access_audit_commits_one_record_per_subscription_poll() {
     timeout(WAIT, async {
         let (engine, mut input, gate) = subscription_fixture().await;
-        let log = tempfile::NamedTempFile::new().unwrap();
-        let checkpoint = tempfile::NamedTempFile::new().unwrap();
-        input["supergraph"]["objects"][1]["definition"]["accessAudit"] =
-            json!({"journal":log.path(),"checkpoint":checkpoint.path()});
+        let (log, checkpoint) = configure_access_audit(&mut input);
         engine.reload(&input, 2).await;
         let mut ws = upgrade(&engine).await;
         let ack = exchange(
@@ -1778,10 +1789,7 @@ async fn access_audit_tags_websocket_operations_after_initialization() {
 async fn access_audit_reports_only_redacted_transitions_across_reload() {
     use std::os::unix::fs::PermissionsExt as _;
     let (engine, mut input, _gate) = subscription_fixture().await;
-    let log = tempfile::NamedTempFile::new().unwrap();
-    let checkpoint = tempfile::NamedTempFile::new().unwrap();
-    input["supergraph"]["objects"][1]["definition"]["accessAudit"] =
-        json!({"journal":log.path(),"checkpoint":checkpoint.path()});
+    let (log, _checkpoint) = configure_access_audit(&mut input);
     fs::write(log.path(), b"{\"timestamp_ms\":").unwrap();
     engine.reload(&input, 2).await;
     engine

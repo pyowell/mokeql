@@ -99,6 +99,13 @@ fn full_disk(journal: &Journal) {
         .unwrap();
 }
 
+async fn expire(request: &mut tokio_test::task::Spawn<impl Future<Output = io::Result<()>>>) {
+    tokio::time::pause();
+    tokio::time::advance(DEADLINE + Duration::from_millis(1)).await;
+    assert!(matches!(request.poll(), std::task::Poll::Ready(Err(_))));
+    tokio::time::resume();
+}
+
 fn stall(journal: &Journal) -> (mpsc::Sender<()>, mpsc::Receiver<()>) {
     let (release, blocked) = mpsc::channel();
     let (started, wait) = mpsc::channel();
@@ -122,12 +129,12 @@ async fn late_success_cannot_admit_a_request_during_backoff() {
     let mut slow = tokio_test::task::spawn(append(&journal, "slow"));
     assert!(slow.poll().is_pending());
     wait.recv_timeout(DEADLINE).unwrap();
-    tokio::time::pause();
-    tokio::time::advance(DEADLINE + Duration::from_millis(1)).await;
-    assert!(matches!(slow.poll(), std::task::Poll::Ready(Err(_))));
-    tokio::time::resume();
+    expire(&mut slow).await;
     release.send(()).unwrap();
     assert!(append(&journal, "early").await.is_err());
+    let mut out = String::new();
+    journal.write_metrics(&mut out);
+    assert!(out.contains("mokeql_access_audit_denials_total{reason=\"backoff\"} 1\n"));
     advance(&journal, 100);
     append(&journal, "on-time").await.unwrap();
     assert_eq!(pair.contents().1.len(), 64);
@@ -279,10 +286,7 @@ async fn only_one_trial_can_run_and_a_second_failure_extends_backoff() {
         tokio_test::task::spawn(append(&journal, "other")).poll(),
         std::task::Poll::Ready(Err(_))
     ));
-    tokio::time::pause();
-    tokio::time::advance(DEADLINE + Duration::from_millis(1)).await;
-    assert!(matches!(trial.poll(), std::task::Poll::Ready(Err(_))));
-    tokio::time::resume();
+    expire(&mut trial).await;
     release.send(()).unwrap();
     advance(&journal, 199);
     assert!(append(&journal, "too-soon").await.is_err());
@@ -322,4 +326,32 @@ async fn consecutive_failures_double_the_delay_up_to_thirty_seconds_then_success
     journal.write_metrics(&mut out);
     assert!(out.contains("mokeql_access_audit_denials_total{reason=\"write\"} 12\n"));
     assert!(out.contains("mokeql_access_audit_denials_total{reason=\"backoff\"} 11\n"));
+}
+
+#[tokio::test]
+async fn a_validation_failure_survives_the_reload_waiter_timing_out() {
+    let pair = Pair::new();
+    let journal = pair.open().unwrap();
+    append(&journal, "first").await.unwrap();
+    let mut corrupt = pair.contents().1;
+    corrupt[0] ^= 1;
+    std::fs::write(pair.checkpoint.path(), &corrupt).unwrap();
+    // Inject an abandoned validation reply without waiting 30 seconds.
+    let (ack, waiter) = mpsc::sync_channel(1);
+    drop(waiter);
+    journal.sender.try_send(Request::Validate(ack)).unwrap();
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            let mut metrics = String::new();
+            journal.write_metrics(&mut metrics);
+            if metrics.contains("mokeql_access_audit_state{state=\"unhealthy\"} 1\n") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("lost validation failure");
+    assert!(append(&journal, "later").await.is_err());
+    assert_eq!(pair.contents().1, corrupt);
 }
