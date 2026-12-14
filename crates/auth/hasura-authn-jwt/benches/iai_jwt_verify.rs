@@ -25,6 +25,8 @@
 //! instruction-count regression over 3%. Needs Linux, valgrind and
 //! `iai-callgrind-runner` (`.github/boat/setup --bench`).
 
+#[path = "../../maintenance_clock.rs"]
+mod maintenance_clock;
 #[path = "support/mod.rs"]
 mod support;
 
@@ -42,14 +44,24 @@ fn uncached(name: &str) -> &'static Request {
     Box::leak(Box::new(Request::new(case(name), Cache::Off)))
 }
 
+// Keep Moka's timed housekeeping outside both verification paths, including
+// the marker cases. iai_entitlements measures the pending insert separately.
+fn cached(name: &str, warm: bool) -> &'static Request {
+    maintenance_clock::freeze();
+    let request = Box::leak(Box::new(Request::new(case(name), Cache::On)));
+    if warm {
+        request.verify();
+    }
+    request.config.run_verified_token_cache_maintenance();
+    request
+}
+
 fn empty_cache(name: &str) -> &'static Request {
-    Box::leak(Box::new(Request::new(case(name), Cache::On)))
+    cached(name, false)
 }
 
 fn warm_cache(name: &str) -> &'static Request {
-    let request = empty_cache(name);
-    request.verify();
-    request
+    cached(name, true)
 }
 
 #[library_benchmark]

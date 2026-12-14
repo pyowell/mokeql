@@ -32,11 +32,12 @@ use std::hint::black_box;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use authn_jwt::auth::{authenticate_request, authenticate_request_with_marker};
+use authn_jwt::jwt::{AudienceValidationMode, JWTConfig};
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 // The crate's benches see it only under its own (upstream) name, so its
 // imports are here, in one file (brand-allowlist.toml).
-use hasura_authn_jwt::auth::{authenticate_request, authenticate_request_with_marker};
-use hasura_authn_jwt::jwt::{AudienceValidationMode, JWTConfig};
+pub use hasura_authn_jwt as authn_jwt;
 use serde_json::json;
 
 /// One case: a public key and a token signed with its private half.

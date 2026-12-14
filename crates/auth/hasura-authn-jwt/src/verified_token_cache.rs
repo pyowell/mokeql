@@ -291,6 +291,16 @@ pub struct VerifiedTokenCache<V> {
     generation: AtomicU64,
 }
 
+impl crate::jwt::JWTConfig {
+    /// Drain this config's pending writes and timer updates for instruction benchmarks.
+    #[doc(hidden)]
+    pub fn run_verified_token_cache_maintenance(&self) {
+        if let Some(on) = &self.state().tokens.on {
+            on.held.entries.run_pending_tasks();
+        }
+    }
+}
+
 impl<V: Clone + Send + Sync + 'static> VerifiedTokenCache<V> {
     pub fn new(settings: Settings) -> Self {
         Self::new_in(settings, &REGISTRY)
@@ -483,6 +493,19 @@ mod tests {
 
     fn hit(cache: &VerifiedTokenCache<String>, token: &str, now: u64) -> Option<String> {
         cache.get(cache.key(token, 0).as_ref(), now)
+    }
+
+    #[test]
+    fn production_cache_expires_entries_on_real_elapsed_time() {
+        let cache = VerifiedTokenCache::new(Settings {
+            max_lifetime_seconds: 1,
+            ..Settings::default()
+        });
+        put(&cache, "token-a", &json!({ "exp": NOW + 3600 }));
+        assert!(hit(&cache, "token-a", NOW).is_some());
+        std::thread::sleep(Duration::from_secs(1));
+        // Keep the JWT timestamp fixed so only Moka's clock can expire the entry.
+        assert_eq!(hit(&cache, "token-a", NOW), None);
     }
 
     #[test]
