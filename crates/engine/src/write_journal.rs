@@ -31,10 +31,15 @@ pub enum Error {
 }
 
 impl Error {
-    #[allow(clippy::print_stderr)]
     fn fault() -> Self {
-        FAILURES.fetch_add(1, Ordering::Relaxed);
-        eprintln!("MCP write journal fault: writes refused");
+        // A broken or stalled diagnostic pipe must never panic during
+        // cancellation or extend a journal deadline. Alert once per process.
+        if FAILURES.fetch_add(1, Ordering::Relaxed) == 0 {
+            let _ = std::thread::Builder::new().spawn(|| {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr(), "MCP write journal fault, writes refused");
+            });
+        }
         Self::Unavailable
     }
 }
@@ -139,7 +144,7 @@ struct Record {
     role: Option<String>,
     command: Option<String>,
     destructive: Option<bool>,
-    tags: Vec<String>,
+    tags: Option<Vec<String>>,
     revision: u64,
     phase: Phase,
     confirmation: Confirmation,
@@ -154,14 +159,28 @@ impl Attempt<'_> {
         let safe = |name: &str| {
             !name.is_empty() && name.len() <= 512 && !name.chars().any(char::is_control)
         };
-        let grant = self.grant.filter(|g| {
-            !g.touches.is_empty()
-                && g.touches.len() <= 128
-                && safe(&g.command.subgraph.to_string())
-                && safe(&g.command.name.to_string())
-                && g.touches
-                    .iter()
-                    .all(|m| safe(&m.subgraph.to_string()) && safe(&m.name.to_string()))
+        let grant = self
+            .grant
+            .filter(|g| safe(&g.command.subgraph.to_string()) && safe(&g.command.name.to_string()));
+        // Leave half the line for the bounded identity and command, fixed
+        // fields and the longest possible duration and terminal outcome.
+        let tags = grant.and_then(|g| {
+            if g.touches.is_empty() || g.touches.len() > 128 {
+                return None;
+            }
+            let mut remaining = 8192_usize;
+            let mut names = Vec::new();
+            for model in &g.touches {
+                let graph = model.subgraph.to_string();
+                let name = model.name.to_string();
+                if !safe(&graph) || !safe(&name) {
+                    return None;
+                }
+                let tag = format!("{graph}:{name}");
+                remaining = remaining.checked_sub(serde_json::to_vec(&tag).ok()?.len() + 1)?;
+                names.push(tag);
+            }
+            Some(names)
         });
         Record {
             operation: self.operation,
@@ -178,11 +197,7 @@ impl Attempt<'_> {
                 .map(|role| role.0.clone()),
             command: grant.map(|g| format!("{}:{}", g.command.subgraph, g.command.name)),
             destructive: grant.map(|g| g.destructive),
-            tags: grant
-                .into_iter()
-                .flat_map(|g| &g.touches)
-                .map(|model| format!("{}:{}", model.subgraph, model.name))
-                .collect(),
+            tags,
             revision: self.revision,
             phase: self.phase,
             confirmation: self.confirmation,
@@ -282,6 +297,7 @@ impl Journal {
             || record.principal.is_none()
             || record.role.is_none()
             || record.command.is_none()
+            || record.tags.is_none()
         {
             record.outcome = Outcome::Denied;
             self.writer.append(&record)?;

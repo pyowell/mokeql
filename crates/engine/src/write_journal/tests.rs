@@ -209,3 +209,79 @@ fn no_grants_install_no_journal() {
     let settings = mokeql_metadata::Resolved::default();
     assert!(Journal::for_grants(&settings).unwrap().is_none());
 }
+
+#[test]
+fn a_replaced_file_cannot_acknowledge_an_intent() {
+    for replace_checkpoint in [true, false] {
+        let f = Fixture::new();
+        let mut journal = f.open();
+        let target = if replace_checkpoint {
+            &f.checkpoint
+        } else {
+            &f.log
+        };
+        let replacement = NamedTempFile::new().unwrap();
+        std::fs::rename(replacement.path(), target.path()).unwrap();
+        assert!(journal.begin(f.attempt(Phase::Execute)).is_err());
+        assert!(f.records().is_empty());
+    }
+}
+
+#[test]
+fn oversized_grants_get_a_bounded_refusal_with_the_writer_preserved() {
+    let mut f = Fixture::new();
+    f.grant.touches = (0..128)
+        .map(|i| {
+            serde_json::from_value(serde_json::json!({
+                "subgraph":"sales","name":format!("Model{i}{}", "a".repeat(128))
+            }))
+            .unwrap()
+        })
+        .collect();
+    let mut journal = f.open();
+    assert!(journal.begin(f.attempt(Phase::Execute)).is_err());
+    let records = f.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["outcome"], "denied");
+    assert_eq!(records[0]["principal"]["subject"], "opaque");
+    assert_eq!(records[0]["command"], "sales:cancelOrder");
+    assert_eq!(records[0]["tags"], serde_json::Value::Null);
+}
+
+#[test]
+fn locked_private_files_and_valid_checkpoints_are_mandatory() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = Fixture::new();
+    let mut journal = f.open();
+    assert!(Journal::open(f.log.path(), f.checkpoint.path()).is_err());
+    journal.deny(f.attempt(Phase::Preview)).unwrap();
+    drop(journal);
+    std::fs::write(f.checkpoint.path(), [0; 32]).unwrap();
+    assert!(Journal::open(f.log.path(), f.checkpoint.path()).is_err());
+    let f = Fixture::new();
+    f.log
+        .as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o644))
+        .unwrap();
+    assert!(Journal::open(f.log.path(), f.checkpoint.path()).is_err());
+}
+
+#[test]
+fn lost_execution_reply_keeps_the_attempt_open_after_restart() {
+    let f = Fixture::new();
+    for outcome in [Completion::Cancelled, Completion::Indeterminate] {
+        let mut journal = f.open();
+        let attempt = f.attempt(Phase::Execute);
+        let operation = attempt.operation;
+        assert_eq!(
+            journal.begin(attempt).unwrap().finish(outcome),
+            Err(Error::Indeterminate)
+        );
+        drop(journal);
+        let mut journal = f.open();
+        assert_eq!(journal.pending().unwrap().operation, operation);
+        journal
+            .reconcile(operation, Resolution::NotCommitted)
+            .unwrap();
+    }
+}

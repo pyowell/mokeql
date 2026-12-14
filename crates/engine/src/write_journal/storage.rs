@@ -3,7 +3,7 @@
 use super::{Error, Outcome, Record};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -85,6 +85,8 @@ impl Drop for Writer {
 }
 
 struct Files {
+    log_path: PathBuf,
+    checkpoint_path: PathBuf,
     log: File,
     checkpoint: File,
     bytes: u64,
@@ -97,22 +99,37 @@ fn locked(path: &Path) -> io::Result<File> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let file = OpenOptions::new().read(true).append(true).open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let metadata = file.metadata()?;
-        if metadata.mode() & 0o077 != 0 || metadata.nlink() != 1 {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-    }
+    verify_file(path, &file, file.metadata()?.len())?;
     file.try_lock()?;
     Ok(file)
 }
 
+#[cfg(unix)]
+fn verify_file(path: &Path, file: &File, length: u64) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let named = path.symlink_metadata()?;
+    let locked = file.metadata()?;
+    if !named.is_file()
+        || named.dev() != locked.dev()
+        || named.ino() != locked.ino()
+        || locked.nlink() != 1
+        || locked.mode() & 0o077 != 0
+        || locked.len() != length
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn verify_file(_: &Path, _: &File, _: u64) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 impl Files {
-    fn open(log: &Path, checkpoint: &Path) -> io::Result<(Self, Option<Record>)> {
-        let log = locked(log)?;
-        let checkpoint = locked(checkpoint)?;
+    fn open(log_path: &Path, checkpoint_path: &Path) -> io::Result<(Self, Option<Record>)> {
+        let log = locked(log_path)?;
+        let checkpoint = locked(checkpoint_path)?;
         let mut checks = BufReader::new(&checkpoint);
         let mut reader = BufReader::new(&log);
         let mut line = Vec::new();
@@ -158,6 +175,8 @@ impl Files {
         }
         Ok((
             Self {
+                log_path: log_path.to_owned(),
+                checkpoint_path: checkpoint_path.to_owned(),
                 log,
                 checkpoint,
                 bytes,
@@ -168,19 +187,22 @@ impl Files {
         ))
     }
 
-    fn append(&mut self, line: &[u8]) -> io::Result<()> {
-        if self.torn
-            || self.log.metadata()?.len() != self.bytes
-            || self.checkpoint.metadata()?.len() != self.checkpoints
-        {
+    fn verify(&self) -> io::Result<()> {
+        if self.torn {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        verify_file(&self.log_path, &self.log, self.bytes)?;
+        verify_file(&self.checkpoint_path, &self.checkpoint, self.checkpoints)
+    }
+
+    fn append(&mut self, line: &[u8]) -> io::Result<()> {
+        self.verify()?;
         self.log.write_all(line)?;
         self.log.sync_all()?;
         self.checkpoint.write_all(blake3::hash(line).as_bytes())?;
         self.checkpoint.sync_all()?;
         self.bytes += line.len() as u64;
         self.checkpoints += 32;
-        Ok(())
+        self.verify()
     }
 }

@@ -427,6 +427,15 @@ struct HookPrincipal {
     subject: String,
 }
 
+fn reject_principal_header(client_headers: &HeaderMap) -> Result<(), Error> {
+    if client_headers.contains_key(auth_base::PRINCIPAL_FIELD) {
+        return Err(Error::AuthenticationFailed {
+            status: reqwest::StatusCode::BAD_REQUEST,
+        });
+    }
+    Ok(())
+}
+
 async fn make_auth_hook_request(
     // HTTP client that needs to be passed to make the
     // HTTP request to the auth hook.
@@ -554,11 +563,7 @@ pub async fn authenticate_request(
     client_headers: &HeaderMap,
     allow_role_emulation_for: Option<&Role>,
 ) -> Result<AuthenticateResponse, Error> {
-    if client_headers.contains_key(auth_base::PRINCIPAL_FIELD) {
-        return Err(Error::AuthenticationFailed {
-            status: reqwest::StatusCode::BAD_REQUEST,
-        });
-    }
+    reject_principal_header(client_headers)?;
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -591,11 +596,7 @@ pub async fn authenticate_request_v2(
     client_headers: &HeaderMap,
     allow_role_emulation_for: Option<&Role>,
 ) -> Result<AuthenticateResponse, Error> {
-    if client_headers.contains_key(auth_base::PRINCIPAL_FIELD) {
-        return Err(Error::AuthenticationFailed {
-            status: reqwest::StatusCode::BAD_REQUEST,
-        });
-    }
+    reject_principal_header(client_headers)?;
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
