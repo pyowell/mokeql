@@ -1,5 +1,6 @@
 //! Per-generation source binding. Only the authenticated principal selects rows.
 mod api;
+mod audit;
 mod cache;
 mod model;
 use super::{EngineState, Path, ResolvedAuthConfig, authn};
@@ -55,8 +56,12 @@ impl EngineState {
             ),
         };
         let cache = cache::Cache::new(source, kind, provider);
-        let stage =
-            EntitlementStage::new(generation, targets(), cache).map_err(anyhow::Error::msg)?;
+        let stage = if let Some(config) = &provider.access_audit {
+            EntitlementStage::new(generation, targets(), audit::Audited::new(cache, config)?)
+        } else {
+            EntitlementStage::new(generation, targets(), cache)
+        }
+        .map_err(anyhow::Error::msg)?;
         auth.with_entitlements(stage).map_err(anyhow::Error::msg)
     }
 }

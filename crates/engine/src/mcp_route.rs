@@ -53,18 +53,20 @@ pub fn get_mcp_route(
                 )),
         )
     });
-    router
-        .route(
+    crate::routes::access::mount(
+        &state,
+        router.route(
             PATH,
             post_mcp.route_layer(from_fn_with_state(origins, origin_middleware)),
-        )
-        .layer(from_fn(mcp_request_tracing_middleware))
-        // *PLEASE DO NOT ADD ANY MIDDLEWARE
-        // BEFORE THE `mcp_request_tracing_middleware`*
-        // (as for `/graphql`: it is the request's root span).
-        .layer(TraceLayer::new_for_http())
-        .layer(DefaultBodyLimit::max(request_body_limit))
-        .with_state(state)
+        ),
+    )
+    .layer(from_fn(mcp_request_tracing_middleware))
+    // *PLEASE DO NOT ADD ANY MIDDLEWARE
+    // BEFORE THE `mcp_request_tracing_middleware`*
+    // (as for `/graphql`: it is the request's root span).
+    .layer(TraceLayer::new_for_http())
+    .layer(DefaultBodyLimit::max(request_body_limit))
+    .with_state(state)
 }
 
 fn with_mcp_errors<S>(state: S) -> WithMiddlewareErrorConverter<S> {

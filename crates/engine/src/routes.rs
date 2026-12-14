@@ -1,4 +1,5 @@
-// MokeQL modified this upstream file: serves the node's counters, including NDC flights and result caching, at /metrics (#166, #84) and a full node's 503 at /health (#175)
+// MokeQL modified this upstream file: serves the node's counters, including NDC flights and result caching, at /metrics (#166, #84) and a full node's 503 at /health (#175), and mounts the optional access audit
+pub(crate) mod access;
 mod graphql;
 pub use graphql::{handle_explain_request, handle_request, handle_websocket_request};
 mod jsonapi;
@@ -32,6 +33,7 @@ pub(crate) fn scope_results(
     state: &EngineState,
     method: axum::routing::MethodRouter<EngineState>,
 ) -> axum::routing::MethodRouter<EngineState> {
+    let method = access::before_dispatch(state, method);
     if state.auth_config.has_entitlements() && state.mcp_catalog.result_cache().is_some() {
         method.route_layer(axum::middleware::from_fn(auth_core::scope_results))
     } else {
@@ -84,7 +86,8 @@ fn base_routes(state: EngineState, request_body_limit: usize, metrics_route: Rou
         .layer(axum::middleware::from_fn_with_state(
             graphql_frontend::build_state_with_middleware_error_converter(state.clone()),
             authentication_middleware,
-        ))
+        ));
+    let graphql_route = access::mount(&state, graphql_route)
         .layer(axum::middleware::from_fn(|request, next| {
             graphql_request_tracing_middleware(RequestType::Http, request, next)
         }))
@@ -95,7 +98,10 @@ fn base_routes(state: EngineState, request_body_limit: usize, metrics_route: Rou
         .with_state(state.clone());
 
     let explain_route = Router::new()
-        .route("/v1/explain", post(handle_explain_request))
+        .route(
+            "/v1/explain",
+            access::before_dispatch(&state, post(handle_explain_request)),
+        )
         .layer(axum::middleware::from_fn_with_state(
             graphql_frontend::build_state_with_middleware_error_converter(()),
             auth_core::resolve_session,
@@ -103,7 +109,8 @@ fn base_routes(state: EngineState, request_body_limit: usize, metrics_route: Rou
         .layer(axum::middleware::from_fn_with_state(
             graphql_frontend::build_state_with_middleware_error_converter(state.clone()),
             authentication_middleware,
-        ))
+        ));
+    let explain_route = access::mount(&state, explain_route)
         .layer(axum::middleware::from_fn(
             explain_request_tracing_middleware,
         ))

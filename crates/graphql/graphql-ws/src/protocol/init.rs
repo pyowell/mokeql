@@ -1,8 +1,9 @@
-// MokeQL modified this upstream file: recheck the verified principal and effective Session before WebSocket operations and polls
+// MokeQL modified this upstream file: recheck the verified principal and effective Session before WebSocket operations and polls, scoping model usage for audited rechecks
+pub mod access;
 use axum::http;
 use engine_types::HttpContext;
 use hasura_authn::{AuthError, ResolvedAuthConfig, authenticate};
-use hasura_authn_core::{SessionError, authorize_identity};
+use hasura_authn_core::{Session, SessionError, authorize_identity};
 use std::collections::HashMap;
 
 use super::types::{ConnectionInitState, InitPayload, ServerMessage};
@@ -159,9 +160,12 @@ fn parse_headers(map: HashMap<String, String>) -> Result<http::HeaderMap, Connec
 
 /// Reuse only an unchanged binding. A changed list cannot be applied to an
 /// already planned subscription. Require a new connection instead.
-pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>) -> bool {
-    if !connection.context.auth_config.has_entitlements() {
-        return true;
+pub(super) async fn recheck<M: WebSocketMetrics>(
+    connection: &ws::Connection<M>,
+) -> Option<crate::access::Permit> {
+    use crate::access::{Permit, Recheck};
+    if matches!(connection.recheck, Recheck::Disabled) {
+        return Some(Permit(None));
     }
     // Initialization is single-assignment. Snapshot only headers for I/O,
     // then compare against the original binding under a fresh read guard.
@@ -171,13 +175,17 @@ pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>)
     };
     let Some(headers) = headers else {
         connection.send(ws::Message::unauthorized()).await;
-        return false;
+        return None;
     };
-    if still_authorized(connection, &headers).await {
-        return true;
+    let check = still_authorized(connection, &headers);
+    let permit = match connection.recheck {
+        Recheck::Audited => Permit::check(check).await,
+        _ => check.await.then_some(Permit(None)),
+    };
+    if permit.is_none() {
+        connection.send(ws::Message::forbidden()).await;
     }
-    connection.send(ws::Message::forbidden()).await;
-    false
+    permit
 }
 
 async fn still_authorized<M: WebSocketMetrics>(

@@ -52,6 +52,16 @@ pub type Resolution<'a> = Pin<Box<dyn Future<Output = Result<Variables, Denied>>
 pub trait EntitlementResolver: Send + Sync {
     fn resolve<'a>(&'a self, lookup: Lookup<'a>) -> Resolution<'a>;
 
+    fn audits_access(&self) -> bool {
+        false
+    }
+
+    fn missing_principal(
+        &self,
+        _version: u64,
+    ) -> Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>> {
+        None
+    }
     fn retire(&self) {}
     fn write_metrics(&self, _out: &mut String) {}
 }
@@ -114,10 +124,16 @@ impl EntitlementStage {
         identity: &Identity,
         marker: Option<TokenMarker>,
     ) -> Result<Variables, Denied> {
+        let Some(principal) = identity.principal() else {
+            if let Some(record) = self.resolver.missing_principal(self.metadata_version) {
+                record.await;
+            }
+            return Err(Denied::Invalid);
+        };
         let values = self
             .resolver
             .resolve(Lookup {
-                principal: identity.principal().ok_or(Denied::Invalid)?,
+                principal,
                 marker,
                 metadata_version: self.metadata_version,
             })
@@ -230,6 +246,12 @@ impl ResolvedAuthConfig {
         if let Some(stage) = &self.entitlements {
             stage.resolver.write_metrics(out);
         }
+    }
+
+    pub fn audits_access(&self) -> bool {
+        self.entitlements
+            .as_ref()
+            .is_some_and(|stage| stage.resolver.audits_access())
     }
 
     pub fn has_entitlements(&self) -> bool {

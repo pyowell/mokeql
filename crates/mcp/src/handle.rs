@@ -29,6 +29,7 @@ use crate::jsonrpc::{
 use crate::settings::prompts::RolePrompts;
 use crate::tools::CompiledTool;
 
+mod access;
 mod legacy;
 pub(crate) mod stdio;
 

@@ -23,6 +23,15 @@ pub struct Provider {
     pub ttl_seconds: u64,
     #[serde(default = "max_cache_bytes")]
     pub cache_bytes: usize,
+    #[serde(default, deserialize_with = "super::present")]
+    pub access_audit: Option<AccessAudit>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessAudit {
+    pub journal: std::path::PathBuf,
+    pub checkpoint: std::path::PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -169,6 +178,10 @@ pub(super) fn parse(value: Value) -> Result<Provider> {
             .as_array()
             .is_some_and(|m| !m.is_empty() && m.iter().all(Value::is_object)),
         "expected nonempty entitlement mapping"
+    );
+    ensure!(
+        value.get("accessAudit").is_none_or(Value::is_object),
+        "expected accessAudit to be an object"
     );
     let provider: Provider = serde_json::from_value(value)
         .map_err(|_| anyhow::anyhow!("invalid provider, source or mapping"))?;

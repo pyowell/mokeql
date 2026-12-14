@@ -196,4 +196,56 @@ async fn authorize_pair(input: &Input) {
 }
 
 library_benchmark_group!(name = reuse; benchmarks = cached, concurrent);
-main!(library_benchmark_groups = stage, adapters, reuse);
+// Return the fixture so temporary files and the runtime drop outside the
+// measured operation. Both arms include the durable acknowledgement.
+struct AuditInput {
+    source: SourceInput,
+    _files: [tempfile::NamedTempFile; 2],
+}
+
+fn audit_setup(cold: bool) -> Box<AuditInput> {
+    maintenance_clock::freeze();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let files = std::array::from_fn(|_| tempfile::NamedTempFile::new().unwrap());
+    let mut graph = sources::file_input();
+    graph["supergraph"]["objects"][0]["definition"]["accessAudit"] = serde_json::json!({
+        "journal":files[0].path(),"checkpoint":files[1].path()
+    });
+    let input = Input {
+        state: sources::state(&graph).unwrap(),
+        headers: sources::headers(),
+    };
+    let mut warmup = input.state.clone();
+    if cold {
+        warmup.auth_config = std::sync::Arc::new(input.state.auth_config.verification_policy());
+    }
+    runtime
+        .block_on(fixture::authorize(&warmup, &input.headers))
+        .unwrap();
+    input.jwt().run_verified_token_cache_maintenance();
+    Box::new(AuditInput {
+        source: SourceInput { runtime, input },
+        _files: files,
+    })
+}
+
+#[library_benchmark]
+#[bench::hit(audit_setup(false))]
+#[bench::fill(audit_setup(true))]
+fn audited(fixture: Box<AuditInput>) -> Box<AuditInput> {
+    let input = black_box(&fixture.source.input);
+    black_box(
+        fixture
+            .source
+            .runtime
+            .block_on(fixture::authorize(&input.state, &input.headers))
+            .unwrap(),
+    );
+    fixture
+}
+
+library_benchmark_group!(name = access; benchmarks = audited);
+main!(library_benchmark_groups = stage, adapters, reuse, access);

@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: mount opt-in entitlement access auditing before dispatch
 use axum::{
     Extension, Json, Router,
     http::{HeaderMap, Method, Uri},
@@ -26,12 +27,15 @@ pub fn create_json_api_router(state: EngineState) -> axum::Router {
 }
 
 fn build_router(state: EngineState, endpoint: jsonapi::EndPoint) -> axum::Router {
-    Router::new()
+    let router = Router::new()
         .route("/__schema", get(handle_jsonapi_schema))
         // TODO: update method GET; for now we are only supporting queries. And
         // in JSON:API spec, all queries have the GET method. Not even HEAD is
         // supported. So this should be fine.
-        .route("/*path", get(handle_jsonapi_request))
+        .route(
+            "/*path",
+            super::access::before_dispatch(&state, get(handle_jsonapi_request)),
+        )
         .layer(axum::middleware::from_fn_with_state(
             jsonapi::build_state_with_middleware_error_converter(()),
             hasura_authn_core::resolve_session,
@@ -39,7 +43,8 @@ fn build_router(state: EngineState, endpoint: jsonapi::EndPoint) -> axum::Router
         .layer(axum::middleware::from_fn_with_state(
             jsonapi::build_state_with_middleware_error_converter(state.clone()),
             authentication_middleware,
-        ))
+        ));
+    super::access::mount(&state, router)
         .layer(axum::middleware::from_fn_with_state(
             endpoint,
             jsonapi::jsonapi_request_tracing_middleware,

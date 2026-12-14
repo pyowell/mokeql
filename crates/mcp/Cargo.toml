@@ -49,6 +49,7 @@ name = "resources_read"
 harness = false
 
 [dependencies]
+authorization-rules = { path = "../auth/authorization-rules" }
 engine-types = { path = "../engine-types" }
 execute = { path = "../execute" }
 hasura-authn-core = { path = "../auth/hasura-authn-core" }

@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const DEADLINE: Duration = Duration::from_secs(2);
-const MAX_LINE: usize = 16 * 1024;
+pub(super) const DEADLINE: Duration = Duration::from_secs(2);
+pub(super) const MAX_LINE: usize = 16 * 1024;
 
 pub(super) struct Writer {
     sender: Option<SyncSender<Vec<u8>>>,
@@ -25,7 +25,7 @@ impl Writer {
         let (reply, ack) = sync_channel(1);
         let worker = thread::Builder::new()
             .spawn(move || {
-                let Ok((mut files, pending)) = Files::open(&log, &checkpoint) else {
+                let Ok((mut files, pending)) = Files::open(&log, &checkpoint, Kind::Write) else {
                     return;
                 };
                 if ready.send(pending).is_err() {
@@ -84,7 +84,13 @@ impl Drop for Writer {
     }
 }
 
-struct Files {
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Write,
+    Access,
+}
+
+pub(super) struct Files {
     log_path: PathBuf,
     checkpoint_path: PathBuf,
     log: File,
@@ -128,17 +134,61 @@ fn verify_file(_: &Path, _: &File, _: u64) -> io::Result<()> {
 }
 
 impl Files {
-    fn open(log_path: &Path, checkpoint_path: &Path) -> io::Result<(Self, Option<Record>)> {
+    pub(super) fn open(
+        log_path: &Path,
+        checkpoint_path: &Path,
+        kind: Kind,
+    ) -> io::Result<(Self, Option<Record>)> {
         let log = locked(log_path)?;
         let checkpoint = locked(checkpoint_path)?;
-        let mut checks = BufReader::new(&checkpoint);
-        let mut reader = BufReader::new(&log);
+        let (bytes, checkpoints, torn, pending) =
+            Self::scan(&log, &checkpoint, checkpoint.metadata()?.len(), kind)?;
+        Ok((
+            Self {
+                log_path: log_path.to_owned(),
+                checkpoint_path: checkpoint_path.to_owned(),
+                log,
+                checkpoint,
+                bytes,
+                checkpoints,
+                torn,
+            },
+            pending,
+        ))
+    }
+
+    /// Freeze the committed prefix, not the writer. Independent read handles
+    /// let a reload scan it without queuing appends behind the scan.
+    pub(super) fn access_validation(
+        &self,
+    ) -> io::Result<impl FnOnce() -> io::Result<()> + Send + 'static> {
+        self.verify()?;
+        let log = File::open(&self.log_path)?;
+        let checkpoint = File::open(&self.checkpoint_path)?;
+        self.verify()?;
+        let (bytes, checks) = (self.bytes, self.checkpoints);
+        Ok(move || {
+            let (seen, ..) = Self::scan(log.take(bytes), &checkpoint, checks, Kind::Access)?;
+            if seen != bytes {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        })
+    }
+
+    fn scan(
+        log: impl Read,
+        checkpoint: &File,
+        available: u64,
+        kind: Kind,
+    ) -> io::Result<(u64, u64, bool, Option<Record>)> {
+        let mut checks = BufReader::new(checkpoint);
+        let mut reader = BufReader::new(log);
         let mut line = Vec::new();
         let mut pending = None;
         let mut bytes = 0;
         let mut checkpoints = 0;
         let mut torn = false;
-        let available = checkpoint.metadata()?.len();
         loop {
             line.clear();
             let count = reader
@@ -164,9 +214,16 @@ impl Files {
             {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let record: Record = serde_json::from_slice(&line)?;
-            if !matches!(record.outcome, Outcome::Denied) {
-                pending = record.still_open().then_some(record);
+            match kind {
+                Kind::Write => {
+                    let record: Record = serde_json::from_slice(&line)?;
+                    if !matches!(record.outcome, Outcome::Denied) {
+                        pending = record.still_open().then_some(record);
+                    }
+                }
+                Kind::Access => {
+                    serde_json::from_slice::<super::access::Record>(&line)?;
+                }
             }
             bytes += count as u64;
             checkpoints += 32;
@@ -174,21 +231,10 @@ impl Files {
         if !torn && available != checkpoints {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok((
-            Self {
-                log_path: log_path.to_owned(),
-                checkpoint_path: checkpoint_path.to_owned(),
-                log,
-                checkpoint,
-                bytes,
-                checkpoints,
-                torn,
-            },
-            pending,
-        ))
+        Ok((bytes, checkpoints, torn, pending))
     }
 
-    fn verify(&self) -> io::Result<()> {
+    pub(super) fn verify(&self) -> io::Result<()> {
         if self.torn {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -196,7 +242,7 @@ impl Files {
         verify_file(&self.checkpoint_path, &self.checkpoint, self.checkpoints)
     }
 
-    fn append(&mut self, line: &[u8]) -> io::Result<()> {
+    pub(super) fn append(&mut self, line: &[u8]) -> io::Result<()> {
         self.verify()?;
         self.log.write_all(line)?;
         self.log.sync_all()?;
@@ -206,4 +252,17 @@ impl Files {
         self.checkpoints += 32;
         self.verify()
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn access_reload_scans_only_the_committed_prefix() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let checkpoint = tempfile::NamedTempFile::new().unwrap();
+    let (mut files, _) = Files::open(log.path(), checkpoint.path(), Kind::Access).unwrap();
+    let validate = files.access_validation().unwrap();
+    // A later invalid record is outside the snapshot but fails a new scan.
+    files.append(b"{}\n").unwrap();
+    validate().unwrap();
+    assert!(files.access_validation().unwrap()().is_err());
 }

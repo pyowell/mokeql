@@ -59,6 +59,13 @@ struct Flight {
     expires: Instant,
 }
 
+pub(super) enum Event {
+    Hit,
+    Cap,
+    Reload,
+    Cancelled,
+}
+
 enum Action<'a> {
     Hit(Arc<Variables>),
     Wait {
@@ -82,13 +89,13 @@ struct Fill<'a> {
 impl Drop for Fill<'_> {
     fn drop(&mut self) {
         if !self.complete {
-            let _ = self.finish(Err(Denied::Unavailable));
+            let _ = self.finish::<true>(Err(Denied::Unavailable));
         }
     }
 }
 
 impl Fill<'_> {
-    fn finish(&mut self, mut answer: Answer) -> Answer {
+    fn finish<const CANCELLED: bool>(&mut self, mut answer: Answer) -> Answer {
         self.complete = true;
         let mut state = self.cache.state.lock().unwrap();
         let flight = state.flights.remove(self.principal).expect("one leader");
@@ -118,7 +125,7 @@ impl Fill<'_> {
             state.failures += 1;
             state.denial_time += self.start.elapsed();
         }
-        if let Some(sender) = flight.sender {
+        if !CANCELLED && let Some(sender) = flight.sender {
             let _ = sender.send(Some(answer.clone()));
         }
         answer
@@ -202,9 +209,11 @@ impl Cache {
         &'a self,
         principal: &'a Principal,
         marker: &Marker,
+        event: &mut impl FnMut(Event),
     ) -> Result<Action<'a>, Denied> {
         let mut state = self.state.lock().unwrap();
         if state.retired {
+            event(Event::Reload);
             return Err(Denied::Invalid);
         }
         let start = Instant::now();
@@ -221,6 +230,7 @@ impl Cache {
                 .sender
                 .get_or_insert_with(|| watch::Sender::new(None));
             if sender.receiver_count() >= MAX_WAITERS {
+                event(Event::Cap);
                 return Err(Denied::Unavailable);
             }
             let same = &flight.marker == marker;
@@ -234,6 +244,7 @@ impl Cache {
         }
         state.misses += 1;
         if state.flights.len() >= MAX_FILLS {
+            event(Event::Cap);
             return Err(Denied::Unavailable);
         }
         // Only an admitted refresh can supersede a live grant.
@@ -261,13 +272,20 @@ impl Cache {
         }))
     }
 
-    async fn lookup(&self, lookup: Lookup<'_>) -> Answer {
+    fn lookup<'a>(&'a self, lookup: Lookup<'a>) -> impl Future<Output = Answer> + 'a {
+        self.observe(lookup, |_| {})
+    }
+
+    pub(super) async fn observe(&self, lookup: Lookup<'_>, mut event: impl FnMut(Event)) -> Answer {
         // A new marker can queue behind another read. Charge every wait
         // and any subsequent read against the same original deadline.
         let mut queued_until = None;
         loop {
-            match self.begin(lookup.principal, &lookup.marker)? {
-                Action::Hit(values) => return Ok(values),
+            match self.begin(lookup.principal, &lookup.marker, &mut event)? {
+                Action::Hit(values) => {
+                    event(Event::Hit);
+                    return Ok(values);
+                }
                 Action::Read(mut fill) => {
                     let read = self.source.resolve(lookup);
                     let result = match queued_until {
@@ -276,7 +294,7 @@ impl Cache {
                             .await
                             .unwrap_or(Err(Denied::Timeout)),
                     };
-                    return fill.finish(result.map(Arc::new));
+                    return fill.finish::<false>(result.map(Arc::new));
                 }
                 Action::Wait {
                     mut receiver,
@@ -287,7 +305,10 @@ impl Cache {
                     tokio::time::timeout_at(end, receiver.changed())
                         .await
                         .map_err(|_| Denied::Timeout)?
-                        .map_err(|_| Denied::Unavailable)?;
+                        .map_err(|_| {
+                            event(Event::Cancelled);
+                            Denied::Unavailable
+                        })?;
                     if Instant::now() >= end {
                         return Err(Denied::Timeout);
                     }

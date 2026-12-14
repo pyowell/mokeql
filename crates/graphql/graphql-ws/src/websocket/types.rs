@@ -1,3 +1,4 @@
+// MokeQL modified this upstream file: select the entitlement recheck when opening a connection
 use axum::extract::ws;
 use axum::http::HeaderMap;
 use engine_types::{ExposeInternalErrors, HttpContext, ProjectId};
@@ -111,6 +112,7 @@ impl<M> Default for Connections<M> {
 /// Designed for efficient cloning, as all contained fields are inexpensive to clone.
 #[derive(Clone)]
 pub struct Connection<M> {
+    pub(crate) recheck: crate::access::Recheck,
     // Unique WebSocket connection ID
     pub id: WebSocketId,
     // Manages the WebSocket protocol state
@@ -128,6 +130,7 @@ impl<M> Connection<M> {
     /// To actually create a WebSocket connection, use the `Connections::new_connection` method.
     pub fn new(id: WebSocketId, context: Context<M>, channel: Sender<Message>) -> Self {
         Self {
+            recheck: crate::access::Recheck::new(&context.auth_config),
             id,
             protocol_init_state: Arc::new(RwLock::new(
                 protocol::ConnectionInitState::NotInitialized,

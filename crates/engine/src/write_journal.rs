@@ -1,5 +1,6 @@
 //! Durable MCP write audit (ADR 0030). Dispatch is still disabled.
 
+pub(crate) mod access;
 mod storage;
 #[cfg(all(test, unix))]
 mod tests;
