@@ -23,6 +23,7 @@ pub(super) struct Database {
     url: reqwest::Url,
     headers: reqwest::header::HeaderMap,
     plan: QueryExecutionPlan,
+    subject_field: String,
     mapping: Vec<Mapping>,
     limits: Limits,
     timeout: Duration,
@@ -43,7 +44,7 @@ impl Database {
         provider: &Provider,
         limits: Limits,
     ) -> Result<Self> {
-        let plan = Self::plan(metadata, binding, &provider.mapping)?;
+        let (plan, subject_field) = Self::plan(metadata, binding, &provider.mapping)?;
         let connector = &plan.data_connector;
         let version = connector.capabilities.supported_ndc_version;
         let mut url = connector.url.get_url(OperationType::Query).clone();
@@ -78,6 +79,7 @@ impl Database {
             url,
             headers,
             plan,
+            subject_field,
             mapping: provider.mapping.clone(),
             limits,
             timeout: Duration::from_millis(provider.timeout_ms.into()),
@@ -88,7 +90,7 @@ impl Database {
         metadata: &Metadata,
         binding: &Model,
         mapping: &[Mapping],
-    ) -> Result<QueryExecutionPlan> {
+    ) -> Result<(QueryExecutionPlan, String)> {
         let model = &metadata
             .models
             .iter()
@@ -126,7 +128,12 @@ impl Database {
                     .context("unmapped entitlement field")?,
             ))
         };
-        let fields = FieldsSelection {
+        let project = |column| Field::Column {
+            column,
+            fields: None,
+            arguments: BTreeMap::new(),
+        };
+        let mut fields = FieldsSelection {
             fields: mapping
                 .iter()
                 .map(|item| {
@@ -137,27 +144,34 @@ impl Database {
                     );
                     Ok::<_, anyhow::Error>((
                         NdcFieldAlias::new(&item.field),
-                        Field::Column {
-                            column: field.column.clone(),
-                            fields: None,
-                            arguments: BTreeMap::new(),
-                        },
+                        project(field.column.clone()),
                     ))
                 })
                 .collect::<Result<_>>()?,
         };
+        // An argument-bound model must also expose its key under the
+        // argument's model name. Use the same projection for both forms.
+        let subject_field = binding
+            .user_id_field
+            .as_ref()
+            .or(binding.argument.as_ref())
+            .context("missing entitlement subject field")?;
+        let (kind, field) = column(subject_field)?;
+        ensure!(
+            matches!(kind, InbuiltType::String | InbuiltType::ID),
+            "expected a string user ID field"
+        );
+        fields.fields.insert(
+            NdcFieldAlias::new(subject_field),
+            project(field.column.clone()),
+        );
         let version = connector.capabilities.supported_ndc_version;
         let variable = VariableName("subject".into());
         let mut arguments = BTreeMap::new();
-        let predicate = if let Some(field) = binding.user_id_field.as_deref() {
+        let predicate = if binding.user_id_field.is_some() {
             ensure!(
                 source.source_arguments.is_empty() && model.arguments.is_empty(),
                 "entitlement filter requires a model without arguments"
-            );
-            let (kind, field) = column(field)?;
-            ensure!(
-                matches!(kind, InbuiltType::String | InbuiltType::ID),
-                "expected a string user ID field"
             );
             let operator = field
                 .comparison_operators
@@ -212,7 +226,7 @@ impl Database {
             variables: None,
             data_connector: connector.clone(),
         };
-        Ok(plan)
+        Ok((plan, subject_field.clone()))
     }
 
     fn request(&self, subject: &str) -> Result<reqwest::RequestBuilder, Denied> {
@@ -274,6 +288,14 @@ impl Database {
             .ok_or(Denied::Missing)?
             .as_array()
             .ok_or(Denied::Malformed)?;
+        // Connector equality may fold case, accents or trailing spaces.
+        // Never keep a partial set of grants from a mixed response.
+        if rows
+            .iter()
+            .any(|row| row.get(&self.subject_field).and_then(Value::as_str) != Some(subject))
+        {
+            return Err(Denied::Invalid);
+        }
         map_rows(&self.mapping, rows, self.limits)
     }
 }

@@ -48,7 +48,11 @@ source belongs to [#262](https://github.com/pyowell/mokeql/issues/262).
   as in [`model_view`](../../../../crates/mcp/src/visibility.rs#L245).
   Use each mapped column and the key’s [`get_eq_operator(supported_ndc_version)`](../../../../crates/metadata-resolve/src/stages/object_types/types.rs#L260).
   Reject missing mappings or equality operators. A declared model argument
-  uses `argument_mappings` and has no implicit column predicate.
+  uses `argument_mappings` and requires a result field with the argument's
+  model name. Both query forms project the subject key. Compare every
+  returned key byte for byte with the verified subject before mapping any
+  grants. A single discrepancy denies the entire lookup, including when a
+  connector's collation ignores case.
 - **Bind values only.** Scope the [verified subject](../../../../crates/auth/hasura-authn-core/src/principal.rs)
   to its issuer. For field equality use a [binary comparison](../../../../crates/plan-types/src/expression.rs#L151)
   with a typed JSON scalar, or a variable with [one binding set](../../../../crates/plan-types/src/execution_plan/query.rs#L19)
@@ -70,7 +74,8 @@ source belongs to [#262](https://github.com/pyowell/mokeql/issues/262).
 
 ## Paired miss baseline for #261
 
-On boat at `7b1a6c717`, the release [request harness](../../../../crates/engine/tests/entitlement_sources.rs)
+This measurement predates the additional subject projection and exact
+comparison. On boat at `7b1a6c717`, the release [request harness](../../../../crates/engine/tests/entitlement_sources.rs)
 sent one authenticated GraphQL `{ __typename }` at a time over persistent
 loopback HTTP. Each of 2,000 measured rounds sampled all four arms in
 rotating order after 100 warm-up rounds. Timing starts before the client
@@ -102,6 +107,9 @@ adds file and model cases with warm verification through Session creation.
 ## Defaults for Paul to confirm
 
 - Deny above 65,536 compact JSON bytes or 1,000 scalar entries per user.
-- Use a 500 ms model deadline.
+- Use a 500 ms model deadline and reject configured timeouts above 10,000 ms.
 - Store the file as a metadata-relative JSON object from subject to rows.
+- Deny a missing file key. Treat zero model rows as an empty collection,
+  even for an unknown subject. With an empty list, `_in` matches no rows
+  but `_nin` alone would grant unrestricted access.
 - Start with model and file sources, then add the API in #262.

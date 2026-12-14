@@ -43,18 +43,29 @@ pub fn headers() -> axum::http::HeaderMap {
 }
 
 pub fn model_input(address: std::net::SocketAddr) -> Value {
-    let mut input = graph(&json!({"model":{"name":"default:Notes","userIdField":"id"}}));
+    let mut input = graph(&json!({"model":{"name":"default:Notes","userIdField":"userId"}}));
     let db = &mut input["subgraphs"][0]["objects"][0]["definition"];
     db["url"]["singleUrl"]["value"] = json!(format!("http://{address}"));
     db["schema"]["schema"]["scalar_types"]["String"]["comparison_operators"] =
         json!({"equals":{"type":"equal"}});
+    let fields = &mut db["schema"]["schema"]["object_types"]["row"]["fields"];
+    fields["member_id"] = fields["id"].clone();
+    let row = &mut input["subgraphs"][0]["objects"][2]["definition"];
+    row["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"userId","type":"String!"}));
+    row["dataConnectorTypeMapping"][0]["fieldMapping"]["userId"] =
+        json!({"column":{"name":"member_id"}});
     input
 }
 
 pub async fn connector() -> std::net::SocketAddr {
     let app = axum::Router::new().route(
         "/query",
-        axum::routing::post(|| async { axum::Json(json!([{"rows":[{"id":"7"}]}])) }),
+        axum::routing::post(|| async {
+            axum::Json(json!([{"rows":[{"id":"7","userId":"user-7"}]}]))
+        }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

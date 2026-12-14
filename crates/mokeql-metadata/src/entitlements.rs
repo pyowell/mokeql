@@ -98,10 +98,12 @@ pub(super) fn parse(value: Value) -> Result<Provider> {
         "expected named entitlement fields"
     );
     ensure!(
-        provider.max_bytes_per_user > 0
-            && provider.max_entries_per_user > 0
-            && provider.timeout_ms > 0,
-        "entitlement limits and timeout must be positive"
+        provider.max_bytes_per_user > 0 && provider.max_entries_per_user > 0,
+        "entitlement limits must be positive"
+    );
+    ensure!(
+        (1..=10_000).contains(&provider.timeout_ms),
+        "entitlement timeoutMs must be between 1 and 10000"
     );
     Ok(provider)
 }

@@ -155,6 +155,7 @@ impl ResolvedAuthConfig {
 
     /// Test transports can substitute a loopback key URL only before a
     /// provider is attached. An installed policy is never mutable.
+    #[doc(hidden)]
     pub fn unbound_auth_config_mut(&mut self) -> Option<&mut AuthConfig> {
         if self.has_entitlements() {
             return None;

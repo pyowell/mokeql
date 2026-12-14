@@ -101,7 +101,7 @@ fn source_setup(database: bool) -> &'static SourceInput {
     let graph = if database {
         let mut graph = sources::model_input(runtime.block_on(sources::connector()));
         // Valgrind instruments both the loopback connector and client.
-        graph["supergraph"]["objects"][0]["definition"]["timeoutMs"] = 30_000.into();
+        graph["supergraph"]["objects"][0]["definition"]["timeoutMs"] = 10_000.into();
         graph
     } else {
         sources::file_input()

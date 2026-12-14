@@ -4,6 +4,56 @@ use serde_json::{Value, json};
 mod sources;
 use sources::{auth, graph, headers, model_input, state};
 
+#[cfg(unix)]
+#[test]
+fn startup_refuses_a_provider_without_the_experimental_flag() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("auth.json"), auth().to_string()).unwrap();
+    let input = graph(&json!({"file":{"path":"access.json"}}));
+    std::fs::write(dir.path().join("metadata.json"), input.to_string()).unwrap();
+    std::fs::write(dir.path().join("access.json"), "{}").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mokeql"))
+        .env_clear()
+        .current_dir(dir.path())
+        .args([
+            "--metadata-path",
+            "metadata.json",
+            "--authn-config-path",
+            "auth.json",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "0",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("infrastructure failure launching engine");
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("engine did not reject the provider at startup");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output
+            .status
+            .code()
+            .expect("infrastructure failure: engine terminated by signal"),
+        1
+    );
+    let message = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        message.contains("EntitlementProvider is experimental"),
+        "{message}"
+    );
+}
+
 #[test]
 fn provider_targets_are_validated_before_opening_the_source() {
     for target in [
@@ -46,6 +96,19 @@ async fn file_replaces_claims_with_only_the_verified_users_rows() {
             .as_value()
             .unwrap(),
         json!(["7"])
+    );
+}
+
+#[test]
+fn provider_timeout_has_an_inclusive_ten_second_ceiling() {
+    let mut input = sources::file_input();
+    input["supergraph"]["objects"][0]["definition"]["timeoutMs"] = json!(10_000);
+    state(&input).unwrap();
+    input["supergraph"]["objects"][0]["definition"]["timeoutMs"] = json!(10_001);
+    let error = state(&input).err().expect("excessive timeout").to_string();
+    assert!(
+        error.contains("timeoutMs") && error.contains("10000"),
+        "{error}"
     );
 }
 
@@ -261,6 +324,30 @@ async fn explicit_empty_is_not_a_missing_subject_or_an_invalid_file() {
 mod in_process;
 
 #[tokio::test]
+async fn a_single_case_variant_subject_denies_the_whole_model_lookup() {
+    use axum::{Json, Router, routing::post};
+    let address = in_process::serve(Router::new().route(
+        "/query",
+        post(|Json(query): Json<Value>| async move {
+            let predicate = &query["query"]["predicate"];
+            assert_eq!(predicate["value"]["value"], "user-7");
+            assert_eq!(predicate["column"]["name"], "member_id");
+            assert_eq!(query["query"]["fields"]["userId"]["column"], "member_id");
+            Json(json!([{"rows":[
+                {"userId":"user-7","id":"7"},
+                {"userId":"User-7","id":"9"}
+            ]}]))
+        }),
+    ))
+    .await;
+    let engine = state(&model_input(address)).unwrap();
+    assert_eq!(
+        fixture::authorize(&engine, &headers()).await.unwrap_err(),
+        fixture::entitlements::Denied::Invalid
+    );
+}
+
+#[tokio::test]
 async fn both_sources_filter_the_same_rows_through_model_permissions() {
     use axum::{Json, Router, routing::post};
     let address = in_process::serve(Router::new().route(
@@ -278,7 +365,8 @@ async fn both_sources_filter_the_same_rows_through_model_permissions() {
                     assert_eq!(predicate["operator"], "_eq");
                     assert_eq!(query["variables"][0]["subject"], "user-7");
                     assert_eq!(predicate["value"]["name"], "subject");
-                    return Json(json!([{"rows":[{"author_id":7},{"author_id":12}]}]));
+                    assert_eq!(query["query"]["fields"]["first_name"]["column"], "first_name");
+                    return Json(json!([{"rows":[{"author_id":7,"first_name":"user-7"},{"author_id":12,"first_name":"user-7"}]}]));
                 }
                 assert_eq!(predicate["operator"], "_in");
                 let allowed = predicate["value"]["value"].as_array().unwrap();
@@ -342,11 +430,13 @@ async fn repeated_token_reads_again_and_never_falls_back_on_incomplete_or_unavai
                 assert_eq!(predicate["value"]["value"], "user-7");
                 assert_eq!(predicate["operator"], "equals");
                 let body = match n {
-                    0 => r#"[{"rows":[{"id":"7"}]}]"#,
+                    0 => r#"[{"rows":[{"id":"7","userId":"user-7"}]}]"#,
                     1 => r#"[{"rows":[]}]"#,
                     2 => "[{}]",
-                    3 => r#"[{"rows":[{"id":7}]}]"#,
-                    4 => r#"[{"rows":[{"id":"7"},{"id":"8"}]}]"#,
+                    3 => r#"[{"rows":[{"id":7,"userId":"user-7"}]}]"#,
+                    4 => {
+                        r#"[{"rows":[{"id":"7","userId":"user-7"},{"id":"8","userId":"user-7"}]}]"#
+                    }
                     5 => r#"[{"rows":[{"id":"7","id":"8"}]}]"#,
                     6 => r#"[{"rows":[{"id":"7"}],"errors":["private"]}]"#,
                     _ => return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "private"),
@@ -422,7 +512,8 @@ async fn a_model_argument_binds_the_mapped_connector_argument_only() {
                 query["arguments"],
                 json!({"member":{"type":"literal","value":"user-7"}})
             );
-            Json(json!([{"rows":[{"id":"7"}]}]))
+            assert_eq!(query["query"]["fields"]["userId"]["column"], "member_id");
+            Json(json!([{"rows":[{"id":"7","userId":"user-7"}]}]))
         }),
     ))
     .await;

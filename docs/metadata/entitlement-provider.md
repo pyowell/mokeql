@@ -66,13 +66,24 @@ whose sole argument filters by the user ID.
 ```
 
 Both forms take a `String` or `ID` key. Field and argument names are model
-names. Only the declared fields are projected. Use a dedicated read-only
+names. An argument model must expose the key as a result field of the same
+name as the argument (`userId` here). The query projects the key alongside
+the mapped fields. Every returned key must match the verified subject byte
+for byte. A missing or different key denies the whole lookup, even if the
+connector treats the two values as equal. Use a dedicated read-only
 connector with least-privilege credentials. This server-side query uses
 the connector's read URL and configured headers outside the caller's
 permission rules. It cannot depend on a client session, header presets or
 request plugins. It follows no redirects. Every lookup must return exactly
-one row set with a `rows` array. A successful empty array has the same
-meaning as an explicit empty array in the file.
+one row set with a `rows` array.
+
+**Use positive membership checks for access control.** A model cannot
+distinguish an unknown subject from a known subject with no memberships.
+Zero rows yield an empty array for each collection. A missing file key
+denies access, while an explicit empty array in the file works like zero
+model rows. An `_in` filter matches nothing with an empty list. A
+`_nin` filter excludes nothing and can give an unknown user unrestricted
+access if it is the only row filter. Scalar mappings require exactly one row.
 
 ## Mapping and limits
 
@@ -94,7 +105,8 @@ meaning as an explicit empty array in the file.
   Exceeding either denies the user with `ENTITLEMENTS_TOO_LARGE`. The
   engine never truncates. Model replies also have a wire limit of 16 times
   the byte cap, with a 64 KiB minimum for the row envelope.
-- The model deadline includes receiving the body. Invalid data, missing
+- `timeoutMs` defaults to 500 and must be between 1 and 10,000 inclusive.
+  The model deadline includes receiving the body. Invalid data, missing
   results, source errors and timeouts deny access. A malformed file prevents
   publication. Only complete results can reach permission filters.
 
