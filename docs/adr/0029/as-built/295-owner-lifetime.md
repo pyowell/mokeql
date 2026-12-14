@@ -5,7 +5,7 @@
 ## Existing signals
 
 Both [ordinary HTTP](../../../../crates/engine/src/middleware.rs#L192) and
-[OAuth](../../../../crates/engine/src/mcp_route/oauth.rs#L150) put `Identity`
+[OAuth](../../../../crates/engine/src/mcp_route/oauth.rs#L157) put `Identity`
 in request extensions. Its [verified issuer and subject](../../0030/as-built/258-principal-and-journal.md#authentication)
 identify the principal across credentials. HTTP noAuth and stdio lack a
 verified principal.
@@ -15,7 +15,7 @@ verified principal.
   [`Verified`](../../../../crates/auth/hasura-authn-jwt/src/jwt.rs#L513)
   omits the hard expiry. The [verification cache](../../../../crates/auth/hasura-authn-jwt/src/verified_token_cache.rs#L413)
   caps its own deadline at the earlier of `exp` and its maximum lifetime.
-- [Ordinary JWT](../../../../crates/auth/hasura-authn/src/lib.rs#L977)
+- [Ordinary JWT](../../../../crates/auth/hasura-authn/src/lib.rs#L986)
   and [OAuth](../../../../crates/auth/hasura-authn/src/lib.rs#L126) compute a
   [full-token SHA-256 marker](../../../../crates/auth/hasura-authn-jwt/src/auth.rs#L61)
   on verification hits and misses for the configured entitlement stage.
@@ -25,7 +25,7 @@ verified principal.
   can [share one grant list across two markers](../../../../crates/engine/src/state/entitlements/cache.rs#L220).
   Neither cache establishes
   [owner liveness](../../0029-mcp-working-sets.md#owner-lifetime-and-immediate-drop).
-  No built-in auth mode supplies the [HTTP MCP handler](../../../../crates/engine/src/mcp_route.rs#L110)
+  No built-in auth mode supplies the [HTTP MCP handler](../../../../crates/engine/src/mcp_route.rs#L125)
   with coordinated logout or revocation signals.
 
 ## HTTP owner credential
@@ -37,10 +37,15 @@ makes the request ineligible for working sets. The ordinary route installs
 no owner layer. Stdio has no route to this extension.
 
 - On ordinary HTTP, the verified issuer identifies one configured JWT
-  mode, including alternatives. Read its original header or cookie with
-  the verifier's own extractor. On protected HTTP, capture the marker
+  mode, including alternatives. `authenticated_jwt` extracts bytes from
+  the unchanged headers of that same request. It requires prior verification.
+  On protected HTTP, capture the marker
   and expiry from the verified bearer before discarding it. Preserve
   audience, scope and role checks on both cache hits and misses.
+- Use the entitlement stage's full-token marker. The stage consumes it
+  during lookup, so when both are enabled the owner layer computes the
+  same digest again with `token_digest`. This keeps the shared verification
+  cache, authentication result and ordinary request path unchanged.
 - Read the hard deadline from the same signed payload on the opt-in
   path only. Use the earlier of JWT `exp`, the authority's token deadline
   and any enclosing login deadline. Check wall time and cap the wait
