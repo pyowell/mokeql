@@ -89,6 +89,12 @@ enum Commands {
         /// Replay a seeded MCP session workload and estimate result-cache savings.
         #[arg(long, conflicts_with_all = ["open_loop", "stages", "stages_one_in", "Overrides"])]
         agent_sessions: bool,
+        /// Measure ordered replay or an Invoice cache arm instead of projecting reuse.
+        #[arg(long, requires = "agent_sessions")]
+        probe: Option<latency_harness::agent_sessions::Probe>,
+        /// Number of ordered lists for --probe (1 or 8).
+        #[arg(long, requires = "probe", default_value_t = 8, value_parser = parse_clients)]
+        clients: usize,
         #[arg(long)]
         workload: PathBuf,
         /// The repository root, which workload paths are relative to.
@@ -222,6 +228,40 @@ fn agent_replay_rejects_stage_sampling_and_open_loop_overrides() {
     }
 }
 
+#[test]
+fn session_probes_require_an_explicit_replay_and_supported_client_count() {
+    let args = [
+        "latency-harness",
+        "bench",
+        "--workload",
+        "w",
+        "--out",
+        "r",
+        "--probe",
+    ];
+    let parse = |mode, clients| {
+        Cli::try_parse_from(args.into_iter().chain([
+            mode,
+            "--agent-sessions",
+            "--clients",
+            clients,
+        ]))
+    };
+    assert!(parse("replay", "8").is_ok());
+    assert!(parse("graphql-miss", "1").is_ok());
+    assert!(parse("mcp-hit", "2").is_err());
+    assert!(parse("write", "1").is_err());
+    assert!(Cli::try_parse_from(args.into_iter().chain(["replay", "--clients", "8"])).is_err());
+}
+
+fn parse_clients(input: &str) -> Result<usize, String> {
+    match input {
+        "1" => Ok(1),
+        "8" => Ok(8),
+        _ => Err("expected 1 or 8 clients".into()),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let (report, out, print, quiet) = match cli.command {
@@ -305,6 +345,8 @@ fn main() -> ExitCode {
         }
         Commands::Bench {
             agent_sessions,
+            probe,
+            clients,
             workload,
             root,
             bin_dir,
@@ -327,7 +369,12 @@ fn main() -> ExitCode {
                     open_loop: open_loop.then_some(open),
                 });
             if agent_sessions {
-                return match args.and_then(|args| latency_harness::agent_sessions::bench(&args)) {
+                return match args.and_then(|args| {
+                    latency_harness::agent_sessions::bench_with_probe(
+                        &args,
+                        probe.map(|p| (p, clients)),
+                    )
+                }) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(error) => {
                         eprintln!("latency-harness: {error:#}");

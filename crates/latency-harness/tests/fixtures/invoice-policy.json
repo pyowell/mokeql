@@ -1,0 +1,10 @@
+{
+  "kind": "CachePolicy",
+  "version": "v1",
+  "definition": {
+    "target": { "model": "Invoice" },
+    "ttl": "30s",
+    "mode": "always",
+    "keyBy": { "headers": ["x-mokeql-sample"] }
+  }
+}
