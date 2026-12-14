@@ -29,8 +29,10 @@ trace attribute, HTTP audit field, catalog key or metric label.
   The field is reserved in JWT and noAuth session variables and rejected
   as a client header before webhook forwarding and during session resolution.
 - Fixed noAuth and [stdio](../../../mcp-stdio.md) have no verified principal.
-  A user variable or shared role cannot supply one. A local identity remains
-  undecided in [ADR 0031](../../0031-mandatory-entitlement-stage.md#for-paul-to-confirm).
+  A user variable or shared role cannot supply one.
+
+**[Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898).** Working sets are HTTP `/mcp` only.
+A future verified stdio identity needs a separate ticket.
 
 **2026-12-14 follow-up.** At load and whenever reload rebuilds auth,
 each pinned JWT issuer and configured webhook `principalIssuer` must be

@@ -114,4 +114,26 @@ The workload that every target below is judged on. Its file, `fleet.json`, lives
 
 **Backend-bound runs.** The targets are about the engine. If, in a run, the connector round trip (`send_request` + `read_response_body`, from the stage spans) rises above 105 % of its single-user p99, the run is reported as backend-bound, neither pass nor fail, and is repeated with more connector or database capacity. The result records the connector and database resources used.
 
-**What these targets leave out.** TLS termination and the load balancer's own latency (the test runs plain HTTP, as every benchmark here does). Webhook authentication, which adds a network round trip per request. The phase 5 result cache. Working sets ([#42](https://github.com/pyowell/mokeql/issues/42)), which are later-phase state still to be designed. Open, decided later and not settled here: the per-session plan cache's switch and bounds ([#86](https://github.com/pyowell/mokeql/issues/86)), whether request coalescing stays on at high concurrency ([#120](https://github.com/pyowell/mokeql/pull/120), [ADR 0018](../adr/0018-request-coalescing-at-the-connector-client.md)), and which MCP protocol era `/mcp` serves ([#94](https://github.com/pyowell/mokeql/issues/94)); the fleet workload measures whatever is on `main` and reports each one's hit or joined share.
+**What these targets leave out.** TLS termination and the load balancer's own latency (the test runs plain HTTP, as every benchmark here does). Webhook authentication, which adds a network round trip per request. The phase 5 result cache. The workload creates no working sets. Their separate budget follows. Open, decided later and not settled here: the per-session plan cache's switch and bounds ([#86](https://github.com/pyowell/mokeql/issues/86)), whether request coalescing stays on at high concurrency ([#120](https://github.com/pyowell/mokeql/pull/120), [ADR 0018](../adr/0018-request-coalescing-at-the-connector-client.md)), and which MCP protocol era `/mcp` serves ([#94](https://github.com/pyowell/mokeql/issues/94)); the fleet workload measures whatever is on `main` and reports each one's hit or joined share.
+
+### Working-set budget
+
+At 500,000 connected sessions, MCP protocol state remains zero bytes per
+session ([ADR 0020](../adr/0020-session-and-cache-model-for-high-concurrency.md)).
+Opening a connection or issuing an ordinary query allocates no working-set
+state. H3 stays at 16 KiB per idle HTTP/1.1 session and 40 KiB per idle
+HTTP/2 session. Keep H1–H6 and the reference workload unchanged.
+
+Budget [explicit working sets](10-mcp-frontend.md#working-sets-phase-6)
+separately. At rated load, peak non-set memory plus the node cap and
+measured safety margin must fit the node memory envelope. Charge the cap
+for all resident costs, including in-flight reservations, page buffers,
+temp-table leases and delayed reclamation. Enforce row and byte limits
+per set and aggregate count, row and byte limits per principal across
+stores. Refuse new sets over a limit. Never evict a live set.
+
+Limits and the memory-to-temp-table threshold are **TBD by measurement**.
+Repeat the single-node checks with the cap occupied, reporting incremental
+RSS, headroom and non-user latency alongside the no-set control. Keep
+deliberate quota probes separate from H2's zero-error workload. Label
+any projection to 500,000 sessions as an extrapolation ([ADR 0029](../adr/0029-mcp-working-sets.md#size-measurement-plan)).

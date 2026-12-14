@@ -57,6 +57,6 @@ None of these generates typed, permission-aware MCP tools inside the v3 engine f
 
 - Discovery: compact mode is now the default for large graphs, so a mounted `tools/` folder holds a few commands instead of thousands (see Tools generated from metadata).
 - Context: schema, model cards, glossary and AgentContext are `mokeql://` resources, so an agent can `ls` and `grep` them instead of loading everything up front (see Resources and prompts).
-- Working sets: stored intermediate results show up as readable, paged resources. Paul approved them on Dec 5, 2026, kept both in memory and as temp tables; the details are still to be designed.
+- [Working sets](10-mcp-frontend.md#working-sets-phase-6) let the creating principal page through a saved result by URI. Private handles stay out of shared resource listings.
 - Arguments: flat, clearly named, well described, so each tool reads as a command with named options and useful `--help`.
 - Testing: an mcpfs mount over streamable HTTP with a bearer JWT is a compatibility test (see Benchmarking plan).

@@ -44,8 +44,10 @@ For example, only the operator can cancel an order in this graph.
 
 A nonempty list is the switch for that role. Absent or empty means no
 writes, even for an administrator. No global grant, inheritance, glob or
-implicit grant from `/graphql`. Without any entries keep the v1 catalog
-bytes and dispatch path. Install no write module, writer, token tracking or
+implicit grant from `/graphql`. Without any entries, writes leave the
+catalog bytes and dispatch path unchanged, including when
+[working sets](0029-mcp-working-sets.md#enabling-working-sets) are enabled.
+Install no write module, writer, token tracking or
 additional read checks. Removing the list revokes outstanding previews.
 
 At startup and reload resolve each exact, case-sensitive `subgraph:name`
@@ -77,10 +79,11 @@ It owns authorization, audit, confirmation, connector dispatch and
 invalidation. The connector adapter supplies preview and conditional
 execution. Clients cannot invoke these operations directly.
 
-1. **Identify and authorize each request**, including retries. A principal
-   is a stable authenticated identity independent of the selected role.
-   Carry the verified issuer and subject from authentication, or a dedicated
-   local identity bound by a trusted launcher. A fixed role alone cannot
+1. **Identify and authorize each request**, including retries. Use the
+   shared [principal](../../CONTEXT.md#permissions) from authentication
+   ([As built: principal and journal](0030/as-built/258-principal-and-journal.md)).
+   [Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898)
+   deferred a future stdio identity to its own ticket. A fixed role alone cannot
    identify a writer ([As built: MCP over stdio](0007/as-built/207-mcp-stdio.md)).
    Offer only reads without a trusted principal. Keep the
    [OAuth resource checks](../mcp-oauth.md) from
@@ -108,8 +111,8 @@ execution. Clients cannot invoke these operations directly.
    and no longer than the credentials. In a bounded, strongly consistent
    store shared by all eligible executors, key the record by handle digest.
    Bind it to the principal, role, every typed session variable, all effective
-   forwarded header values, resource, transport, era, metadata and policy
-   revision, qualified Command, canonical typed arguments after defaults and
+   forwarded header values, resource, transport, era, metadata version and
+   policy revision, qualified Command, canonical typed arguments after defaults and
    presets, preview digest and connector precondition. Use keyed digests for
    sensitive inputs, preserve list order and reject duplicate fields. Keep
    only bounded operation records, never a session map or sticky routing
@@ -157,7 +160,7 @@ dry runs, denials, elicitation rounds, replays and cancellations, needs a
 separate durable record independent of tracing and `MOKEQL_AUDIT_LOG`.
 Record a server-generated operation id and unique attempt id, UTC time,
 transport, principal (stable issuer-scoped opaque subject id), resolved role,
-qualified Command, metadata revision, phase, destructive flag, confirmation
+qualified Command, metadata version, phase, destructive flag, confirmation
 outcome, affected model tags, duration and a closed outcome or error code.
 Use an explicit unresolved marker where identity or Command resolution
 failed. Such a request can never proceed.

@@ -19,6 +19,7 @@ Product and technical spec for MokeQL: the Hasura v3 engine only, all Rust, with
 - **Speed is the goal; the north star is client-observed end-to-end latency** (Nov 9, 2026): measurement comes first and every later change shows numbers ([02](02-north-star-and-latency-budget.md), [15](15-roadmap.md)).
 - **Only `x-mokeql-*` names, clean break** (Nov 9, 2026), and **rebranding in two phases** with Apache-2.0 attribution kept and a CI guard ([08](08-rebranding.md)).
 - **MCP frontend inside the engine**, compact (progressive) tool discovery as the large-graph default (Dec 5, 2026) ([10](10-mcp-frontend.md), [01](01-product-overview.md) on mcpfs).
+- [ADR 0029 · MCP working sets](../adr/0029-mcp-working-sets.md) (Paul, Dec 13–14, 2026). [Private HTTP resources](10-mcp-frontend.md#working-sets-phase-6) have a [separate state budget](02-north-star-and-latency-budget.md#working-set-budget).
 - [ADR 0030 · Selective MCP writes](../adr/0030-selective-mcp-writes.md) (Paul, Dec 13, 2026). Phase 6 adds per-role opt-in after read-only v1, mandatory previews, destructive confirmation, principal audit and local cache invalidation.
 - [ADR 0031 · Mandatory entitlement stage](../adr/0031-mandatory-entitlement-stage.md) (proposed ADR; rules decided by Paul, Dec 13, 2026). Paul decided that tokens carry a stable user ID and no permission lists, and that Phase 6 resolves entitlements server-side after authentication on every path. The ADR's design and defaults are proposed.
 - **No LLM on the request path**: the smart planner is deterministic; AI only works offline ([04](04-smart-planner.md)).
@@ -72,4 +73,3 @@ Product and technical spec for MokeQL: the Hasura v3 engine only, all Rust, with
 - [oha HTTP load generator](https://github.com/hatoo/oha) (github.com)
 - [iai-callgrind](https://github.com/iai-callgrind/iai-callgrind) (github.com)
 - [goose load testing](https://github.com/tag1consulting/goose) (github.com)
-

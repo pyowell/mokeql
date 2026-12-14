@@ -6,7 +6,7 @@ status: proposed
 
 Paul's goal of Dec 7, 2026 is "no degradation across 500k concurrent user sessions". Spec 02's section "High concurrency" turns it into targets H1 to H6. This ADR says how the engine is built to meet them. In short:
 
-- **No per-session server state.** A node keeps nothing keyed by a session, token, user or connection beyond the open connection itself. Any node answers any request, so the fleet scales by adding nodes, and a balancer needs no affinity.
+- **No per-session server state.** A node keeps nothing keyed by a session, token, user or connection beyond the open connection itself. Section 1 lists the bounded exceptions. Any node can answer an ordinary request, so the balancer needs no affinity. Only [working-set operations](0029-mcp-working-sets.md#owner-node-routing) require an owner node.
 - **Caches are keyed by what their stage reads, never by session identity.** The normalized-query cache, the persisted-query store and the per-role catalogs are keyed by query and role (with variable values where the stage reads them), so every session of a role shares them. Two caches must key on session variables to be correct: [ADR 0015](0015-tier-1-caches.md)'s plan cache and [ADR 0008](0008-caching-is-opt-in-and-guarded.md)'s result cache. That is a tension with this goal, stated below with what each would need at 500,000 sessions. It is not settled here.
 - **JWT verification.** Decoding keys are built once and JWKS documents are cached per URL, both shared by every session. Upstream today parses the key on every request and, in JWK-URL mode, fetches the JWKS over HTTP on every request. Verified tokens are cached in a bounded, short-lived, node-local cache (Paul's decision of Dec 8, 2026, section 3).
 - **Connections.** HTTP/1.1 keep-alive and HTTP/2 with an idle timeout, a header-read timeout, a stream limit per connection and a connection bound per node.
@@ -37,7 +37,13 @@ So the engine already keeps almost no state per session. What it lacks is the bo
 
 **The rule.** No node holds data keyed by a session's identity: not the token, the `sub`, a session id, the client address or the connection. The exceptions are data with a global bound that is keyed by the inputs a pure stage reads (section 2), or state that lives for one request (a coalescing flight, an SSE stream). Every request carries everything needed to answer it: its token, headers and body.
 
-**Proposed Phase 6 exception.** Alongside section 3's verified-token cache, [ADR 0031](0031-mandatory-entitlement-stage.md#for-paul-to-confirm) proposes a node-local, byte-bounded, short-TTL entitlement cache keyed by principal, provider, metadata version and token marker if present. Any node can refill it without affinity. It is off only when no provider is configured.
+**Proposed Phase 6 exception.** Alongside section 3's verified-token cache, [ADR 0031](0031-mandatory-entitlement-stage.md#for-paul-to-confirm) proposes a node-local, byte-bounded, short-TTL entitlement cache keyed by principal, provider, metadata version and token marker if present. Any node can refill it without affinity. See [As built: entitlement cache](0031/as-built/261-entitlement-cache.md) for the storage switch.
+
+**Working-set exception.** [ADR 0029](0029-mcp-working-sets.md#owner-node-routing) needs an owner index keyed by the verified issuer and subject plus a digest of the owning token or session so revocation can retire every affected handle immediately. Only the owner keeps the index, in-memory rows, temp-table lease descriptors and quota counters. Charge them against a [separate node memory cap](../spec/02-north-star-and-latency-budget.md#working-set-budget) outside H3. Enforce row and byte limits per set and fleet-wide quotas per principal. Sets expire after 15 minutes idle and never outlive the owner credential. Drop all sets on reload or permission change.
+
+Only for working-set create, read and drop, the entry engine uses a hash of the verified issuer and subject to select an owner from a shared node list and forwards remote calls over mutual TLS, while any non-owner destination returns `-32603` for reads or `WORKING_SET_UNAVAILABLE` for tools.
+
+**Write previews.** [ADR 0030](0030-selective-mcp-writes.md#from-dry-run-to-one-execution) uses bounded records keyed by handle digest in a store shared by eligible executors.
 
 **Why.** Spec 02's H5 sends each request to any node, round robin. A per-session map would have to be either copied to every node (memory × N) or made sticky (a node failure drops sessions, and load follows sessions rather than requests). Per-session memory would also grow with the session count, not with the load, which breaks H3.
 
@@ -46,8 +52,6 @@ So the engine already keeps almost no state per session. What it lacks is the bo
 - The load test sends each session's requests round robin over the nodes, and H1 and H5 must hold.
 - H3 checks that memory per idle session stays within its budget and does not grow over the measured phase.
 - A code review rule, added with the build: any new map or cache in the engine names its key and its bound in its doc comment, and a key that holds a token or a session id needs a reason in an ADR.
-
-**Later state that this rule does not cover yet.** Working sets ([#42](https://github.com/pyowell/mokeql/issues/42), a later phase) store results for MCP agents. By the research note's item 10, they must be explicit handles in tool arguments or resource URIs, checked on every use, so they are not session state. But they are per-agent data on some node, or in a temp table, and their memory budget and node placement are open. They are designed later. This ADR asks only that they stay out of the 16 KiB per-session budget, and keep their own budget.
 
 ## 2. Caches keyed by what each stage reads, never by session identity
 
@@ -138,7 +142,8 @@ MCP 2026-07-28 has no sessions: no `initialize`, no `Mcp-Session-Id`, and every 
 | `tools/list` and other list bodies | 0 per session | Per role, prebuilt ([ADR 0016](0016-crates-mcp-shape.md)) |
 | Paging cursors | 0 | Opaque cursors returned to the client |
 | A `subscriptions/listen` stream, if ever answered | One held request | Counts as one request in flight under admission control (section 7) for as long as it is open |
-| Working sets (#42, later) | Not session state | Explicit handles with their own budget (section 1) |
+| [Working sets (ADR 0029)](0029-mcp-working-sets.md) | Separate node cap and fleet-wide principal quotas | Owner only, 15 minutes idle at most and never past credential expiry or revocation (section 1) |
+| [Write previews (ADR 0030)](0030-selective-mcp-writes.md) | Separately bounded per operation | Single-use records keyed by handle digest |
 
 **The cap.** If a later decision needs per-client protocol state, it is capped at **256 bytes** per client. It must be carried by the client, as an opaque value the server signs, and never kept in a server map. For example, if #94 chooses dual-era serving for 2025-11-25 clients, that older revision lets a server skip `Mcp-Session-Id` altogether (research note, "Legacy clients"), so dual-era serving would also stay at 0 bytes. Which era `/mcp` serves stays open in #94.
 
@@ -254,10 +259,10 @@ These are for Paul. Each is decided later, not here.
 4. ~~**The overload response.** `503` with `Retry-After: 1` is proposed. Should it also carry an `x-mokeql-*` header naming the reason (queue full, wait timeout, connection bound), and what is it called?~~ Resolved by Paul, Dec 9, 2026 ([#164](https://github.com/pyowell/mokeql/issues/164)): the `503` carries `Retry-After: 1` and the reason header `x-mokeql-overload-reason` (`queue_full`, `wait_timeout` or `connection_bound`). On `/mcp` the body is a JSON-RPC error with the server-defined code `-32001`.
 5. ~~**Operator settings.** Should L, Q, W, the connection bound, the idle timeout and P get settings, and what are they called?~~ Resolved by Paul, Dec 9, 2026: the connection bound is `--max-connections` / `MOKEQL_MAX_CONNECTIONS` ([#165](https://github.com/pyowell/mokeql/issues/165)), and L, Q and W are `--max-in-flight`, `--max-queued` and `--max-queue-wait-ms`, env `MOKEQL_MAX_IN_FLIGHT`, `MOKEQL_MAX_QUEUED` and `MOKEQL_MAX_QUEUE_WAIT_MS` ([#173](https://github.com/pyowell/mokeql/issues/173)). As built, those four are settings with the defaults of sections 4 and 7 (65,536; 256, 512 and 10 ms), and `0` is rejected for each. The idle timeout (600 s, section 4) and P (section 6, not built) have no setting yet. Paul's #173 decisions: L = 256 stays the default, tuned per deployment with the flags; admitted p99 under overload is judged against the connector's own p99, not single-user p99; L = 96 and 128 get no separate run.
 6. **The per-session plan cache (#86)** and **coalescing at high concurrency (#120, ADR 0018)** stay open. Section 2 says what each would need at 500,000 sessions.
-7. **Balancer affinity.** Is sticky routing ever acceptable, for example to let the plan cache hit? This ADR assumes not.
+7. **Balancer affinity.** [Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898) requires later working-set reads to reach their owner ([ADR 0029](0029-mcp-working-sets.md#owner-node-routing)). Section 1 routes create, read and drop to one owner. Ordinary traffic and H5 need no affinity.
 8. **Webhook authentication.** Is it right to leave webhook mode out of the 500,000-session target?
 9. ~~**A verified-token cache** is held back unless the JWT stage misses its budget. Is that the right trigger?~~ Resolved by Paul, Dec 8, 2026: build keys once and add the bounded verified-token cache, with the constraints in section 3. Still open inside it: the default lifetime (30 s) and byte cap (32 MiB) are proposals the load test tunes, and the operator-facing setting names are Paul's.
-10. **Working sets (#42)** need their own memory budget and node placement when they are designed. Should they live in the database (temp tables) by default at fleet scale, so nodes stay stateless?
+10. **Working sets.** [Paul, Dec 13, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7687162271) chose storage by size with a separate budget ([ADR 0029](0029-mcp-working-sets.md#quotas-and-store-choice)).
 
 ## Notes as built
 

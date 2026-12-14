@@ -29,7 +29,10 @@ the stage, including marker extraction and hashing.
 - [Stdio](../../../../crates/engine/bin/engine/mcp_stdio.rs) keeps its
   fixed Session without a provider. With one, it authenticates each message
   and exits on denial before writing a reply. HTTP noAuth and stdio lack
-  a verified principal pending [#239](https://github.com/pyowell/mokeql/issues/239).
+  a verified principal.
+
+**[Paul, Dec 14, 2026](https://github.com/pyowell/mokeql/issues/239#issuecomment-7715780898).** Working sets are HTTP `/mcp` only.
+A future verified stdio identity needs a separate ticket.
 
 ## Trusted values
 
