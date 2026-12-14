@@ -391,7 +391,15 @@ async fn only_explicit_private_file_pairs_enable_the_audit() {
         .unwrap()
         .auth_config
         .write_entitlement_metrics(&mut audited);
-    assert_eq!(metrics, audited);
+    assert!(!metrics.contains("access_audit"));
+    assert_eq!(
+        metrics,
+        audited
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("mokeql_access_audit_"))
+            .collect::<String>()
+    );
+    assert!(audited.contains("mokeql_access_audit_state{state=\"healthy\"} 1\n"));
     let log = audit.log.path();
     let checkpoint = audit.checkpoint.path();
     for config in [
@@ -648,4 +656,50 @@ async fn measure(path: &str, body: &Value, model: bool) {
             times[1979]
         );
     }
+}
+
+#[tokio::test]
+async fn a_repaired_pair_recovers_without_restarting_the_engine() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let audit = Audit::new();
+    let mut input = sources::file_input();
+    audit.configure(&mut input);
+    let state = sources::state(&input).unwrap();
+    let headers = sources::headers();
+    let mode = |bits| {
+        std::fs::set_permissions(audit.log.path(), std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    mode(0o640);
+    assert!(fixture::authorize(&state, &headers).await.is_err());
+    mode(0o600);
+    assert!(fixture::authorize(&state, &headers).await.is_err());
+    let metrics = || {
+        let mut out = String::new();
+        state.auth_config.write_entitlement_metrics(&mut out);
+        out
+    };
+    let failed = metrics();
+    assert!(failed.contains("mokeql_access_audit_state{state=\"unhealthy\"} 1\n"));
+    assert!(failed.contains(
+        "mokeql_access_audit_transitions_total{state=\"unhealthy\",reason=\"write\"} 1\n"
+    ));
+    assert!(failed.contains("mokeql_access_audit_denials_total{reason=\"backoff\"} 1\n"));
+    assert!(failed.contains("mokeql_access_audit_denials_total{reason=\"write\"} 1\n"));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    fixture::authorize(&state, &headers).await.unwrap();
+    let recovered = metrics();
+    assert!(recovered.contains("mokeql_access_audit_state{state=\"healthy\"} 1\n"));
+    assert!(recovered.contains(
+        "mokeql_access_audit_transitions_total{state=\"healthy\",reason=\"verified\"} 1\n"
+    ));
+    for private in [
+        "user-7",
+        "directory",
+        "editor",
+        audit.log.path().to_str().unwrap(),
+    ] {
+        assert!(!failed.contains(private) && !recovered.contains(private));
+    }
+    assert_eq!(audit.records().len(), 1);
+    assert!(sources::state(&input).is_ok());
 }

@@ -87,5 +87,6 @@ impl EntitlementResolver for Audited {
     }
     fn write_metrics(&self, out: &mut String) {
         self.cache.write_metrics(out);
+        self.journal.write_metrics(out);
     }
 }
