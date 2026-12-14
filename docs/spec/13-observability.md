@@ -11,7 +11,7 @@ Part of [MokeQL spec v0.8](README.md).
 
 ### Phase 6 entitlements
 
-Count [entitlement](../adr/0031-mandatory-entitlement-stage.md#measurement-and-audit) hits, misses, refreshes and failures and measure source latency. No role or user names on `/metrics` by default. Keep values out of telemetry. Measure opt-in access audit through the protected write journal separately from HTTP audit.
+Count [entitlement cache](../adr/0031-mandatory-entitlement-stage.md#measurement-and-audit) hits, misses, refreshes and failures and measure source latency. No role or user names on `/metrics` by default. Keep values out of telemetry. Measure the proposed opt-in access audit through the protected write journal separately from HTTP audit.
 
 ### Write audit
 
