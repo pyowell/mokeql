@@ -19,12 +19,15 @@ trace attribute, HTTP audit field, catalog key or metric label.
 - [Protected MCP](../../../../crates/engine/src/mcp_route/oauth.rs) keeps its
   resource, issuer, role and scope checks. Both HTTP paths carry Identity
   in request extensions alongside the resolved Session.
-- Both webhook versions accept the trusted response member
-  `"x-mokeql-principal":{"issuer":"directory","subject":"user-7"}`.
-  The hook must authenticate the caller and control the namespace. Use the
-  JWT pair only when the two identities really denote the same caller.
-  The field stays out of the variable map. The corresponding request header
-  is rejected before webhook forwarding and during session resolution.
+- **2026-12-14 update.** Both webhook versions take the namespace from
+  `mode.webhook.principalIssuer` (or the alternative's `config.webhook`).
+  Set it to a stable, distinct identifier such as `directory`. AuthConfig
+  rejects collisions with any configured JWT issuer. The hook authenticates
+  the caller and returns `"x-mokeql-principal":{"subject":"user-7"}`.
+  Without a configured namespace, a subject alone yields no principal.
+  A response `issuer`, if sent, must exactly match a configured namespace.
+  The field is reserved in JWT and noAuth session variables and rejected
+  as a client header before webhook forwarding and during session resolution.
 - Fixed noAuth and [stdio](../../../mcp-stdio.md) have no verified principal.
   A user variable or shared role cannot supply one. A local identity remains
   undecided in [ADR 0031](../../0031-mandatory-entitlement-stage.md#for-paul-to-confirm).

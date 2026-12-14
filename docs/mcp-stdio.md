@@ -38,6 +38,11 @@ one session for its lifetime. Protect both files and the launch configuration.
 Anyone who can change them controls the identity and connector access. Use the
 authenticated HTTP endpoint for untrusted clients.
 
+The child has no verified principal. A fixed role and `x-mokeql-user-id`
+cannot establish one. The config loader rejects `x-mokeql-principal` in
+`sessionVariables`. A launcher-bound identity awaits Paul's decision in
+[ADR 0031](adr/0031-mandatory-entitlement-stage.md#for-paul-to-confirm).
+
 For a client that uses `mcpServers`, put `mokeql` on its PATH and replace
 the example paths with absolute paths visible to the child.
 

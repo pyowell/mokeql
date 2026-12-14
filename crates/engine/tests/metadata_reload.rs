@@ -1180,6 +1180,23 @@ async fn shutdown_reaches_an_upgrade_still_waiting_for_admission() {
 }
 
 #[tokio::test]
+async fn websocket_connection_init_rejects_a_client_principal() {
+    let engine = Engine::start(&graph(), "editor").await;
+    init(&mut upgrade(&engine).await).await;
+    let mut socket = upgrade(&engine).await;
+    let request = json!({"type":"connection_init","payload":{
+        "headers":{"x-mokeql-principal":"spoof"}
+    }});
+    let sent = socket.stream.send(Message::text(request.to_string())).await;
+    check_transport(&socket.child, sent);
+    let message = timeout(WAIT, socket.message()).await.unwrap();
+    let Message::Close(Some(frame)) = message else {
+        panic!("expected a forbidden close, got {message:?}");
+    };
+    assert_eq!(frame.code, CloseCode::from(4403));
+}
+
+#[tokio::test]
 async fn websocket_handshakes_pin_permissions_and_shutdown_reaches_both_generations() {
     timeout(WAIT, async {
         let (mut engine, gate, holder, handshake) = queued_upgrade().await;

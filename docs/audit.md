@@ -1,4 +1,6 @@
-# HTTP audit log
+# HTTP audit log and MCP write journal
+
+## HTTP audit log
 
 Set `MOKEQL_AUDIT_LOG=on` before starting a node. The server reads the setting
 once. Unset or `off` leaves auditing disabled, with no writer or request
@@ -6,47 +8,6 @@ record. Unrecognized values (including `true`, `1` and `ON`) keep auditing
 disabled and cause one startup warning without echoing the value.
 Collect JSON lines from stdout separately from the server's ordinary
 startup messages. Keep stdout trace export off when collecting audit records.
-
-## Durable MCP write journal
-
-MCP v1 remains read-only. [Selective writes](adr/0030-selective-mcp-writes.md)
-require a separate journal even with `MOKEQL_AUDIT_LOG=off`. The
-[journal interface](adr/0030/as-built/258-principal-and-journal.md) is
-available for integration. No connector is eligible yet. Setting file paths
-does not enable writes or start a writer on a read-only node.
-
-Before installing a write grant, provision two empty, durable, private
-regular files. Set `MOKEQL_WRITE_JOURNAL` to the JSON Lines file and
-`MOKEQL_WRITE_CHECKPOINT` to the binary checkpoint file. This file adapter requires
-Unix file identity checks. Use mode 0600, no links and private parent
-directories. Protect the checkpoint on
-separate storage with independent access controls. Restrict both retention
-and read access separately from HTTP logs. Never rotate a live pair.
-Each checkpoint is the 32-byte BLAKE3 digest of the corresponding complete
-line including its newline. A party able to replace both files can rewrite
-history.
-
-The journal records the issuer and opaque subject, resolved role, qualified
-Command, destructive flag, model tags, metadata revision, transport, phase,
-confirmation, outcome, operation and attempt UUIDs, UTC Unix milliseconds
-and elapsed microseconds. Null marks unresolved identity, role or Command
-and prevents work. Arguments, credentials, rows and free-form errors are
-excluded. Each line is limited to 16 KiB. Names are bounded to 512 bytes
-per part. Allow up to 128 model tags with an 8 KiB budget, counting each
-JSON-encoded tag plus one separator byte. Exceeding either limit produces
-a denial with null tags. No control characters are accepted.
-
-The writer fsyncs each line and its checkpoint before acknowledging it.
-Allow up to 30 seconds to open and verify a pair and two seconds for each
-append. A fault refuses the call. The first fault starts a single
-best-effort stderr alert. Check
-`mokeql_write_audit_failures_total` on `/metrics` after the first failure.
-Preserve both files for investigation. On restart, an open intent blocks
-further work. A torn outcome can leave only the verified intent available
-for inspection. Restore a verified pair before reconciling. Match the
-operation ID to the connector's transactional receipt and exclude a late
-commit before recording a negative result. Never replay the operation or
-assume rollback from a missing reply.
 
 ## What a record means
 
@@ -672,3 +633,75 @@ record, including when the node refuses a connection.
 The 3% instruction gate is unchanged. The harness stops the engine between
 runs, so these latency results cannot establish shutdown delivery. Separate
 tests verify event counts, drops, write failures and bounded drain.
+
+## Durable MCP write journal
+
+MCP v1 remains read-only. [Selective writes](adr/0030-selective-mcp-writes.md)
+require a separate journal even with `MOKEQL_AUDIT_LOG=off`. The
+[journal interface](adr/0030/as-built/258-principal-and-journal.md) is
+available for integration. No connector is eligible yet. Setting file paths
+does not enable writes or start a writer on a read-only node.
+
+Before installing a write grant, provision two empty, durable, private
+regular files. Set `MOKEQL_WRITE_JOURNAL` to the JSON Lines file and
+`MOKEQL_WRITE_CHECKPOINT` to the binary checkpoint file. This file adapter requires
+Unix file identity checks. Both files must belong to the process's
+effective user. Use mode 0600, no links and private parent directories.
+Protect the checkpoint on
+separate storage with independent access controls. Restrict both retention
+and read access separately from HTTP logs. Give each process its own pair.
+A node and a stdio child cannot share one because the writer locks both files.
+Each checkpoint is the 32-byte BLAKE3 digest of the corresponding complete
+line including its newline. A party able to replace both files can rewrite
+history.
+
+The journal records the issuer and opaque subject, resolved role, qualified
+Command, destructive flag, model tags, metadata revision, transport, phase,
+confirmation, outcome, operation and attempt UUIDs, UTC Unix milliseconds
+and elapsed microseconds. Null marks unresolved identity, role or Command
+and prevents work. Arguments, credentials, rows and free-form errors are
+excluded. Each line is limited to 16 KiB. Names are bounded to 512 bytes
+per part. Allow up to 128 model tags with an 8 KiB budget, counting each
+JSON-encoded tag plus one separator byte. Exceeding either limit produces
+a denial with null tags. No control characters are accepted.
+
+### Deadlines and failures
+
+Opening a pair scans its full history. Verification takes longer as the
+journal grows, but the deadline stays at 30 seconds. Monitor file growth,
+disk space and restart time. There is no automatic rotation or supported
+live rotation. Never replace or truncate an active pair.
+
+The writer syncs each line and then its checkpoint before acknowledging
+the append. A failed or timed-out append disables that writer. The first
+fault in the process triggers a best-effort stderr alert. The unlabelled
+`mokeql_write_audit_failures_total` counter on `/metrics` counts the fault
+and each subsequent refused append.
+
+The two-second append deadline bounds the wait for acknowledgement.
+A stalled system call can finish later, while the worker still holds both
+locks. A timed-out outcome is indeterminate to the caller even if it
+becomes durable afterward. Once the worker exits, reopening can therefore
+show a complete outcome with no pending intent. Check the verified history
+and connector receipt before deciding what happened. Never retry a
+possibly committed operation.
+
+### Recovery after an interrupted append
+
+1. Stop the writer, wait for both locks to be released and preserve both
+   files unchanged for investigation. Work on private copies.
+2. Verify each complete line against its checkpoint in order. If an append
+   tore before its checkpoint and no earlier intent is open, opening
+   fails. With an open intent, the last verified intent may be available
+   for inspection, but the damaged pair refuses appends.
+3. For a confirmed incomplete final append, restore the last verified
+   prefix of **both** files on the copies. Keep the newline of the last
+   verified record and exactly 32 checkpoint bytes per retained record.
+   Preserve the unverified tail separately. If a complete digest disagrees,
+   the damage is unexplained or the prefix cannot be established, keep
+   writes disabled and recover from independently verified backups.
+4. Restore ownership and permissions, install the repaired pair while
+   stopped and reopen it. An open intent blocks new work. Match its
+   operation ID against the connector's transactional receipt and rule
+   out a late commit before recording a negative resolution. A missing
+   receipt or reply alone cannot establish rollback.

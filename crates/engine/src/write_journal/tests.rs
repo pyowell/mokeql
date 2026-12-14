@@ -149,7 +149,11 @@ fn a_fault_in_either_sink_latches_shut_before_dispatch() {
         target.as_file().set_len(1).unwrap();
         assert!(journal.begin(f.attempt(Phase::Execute)).is_err());
         target.as_file().set_len(0).unwrap();
+        let latched = failures();
         assert!(journal.begin(f.attempt(Phase::Execute)).is_err());
+        assert!(journal.deny(f.attempt(Phase::Preview)).is_err());
+        // Other tests may also increment the process-wide counter.
+        assert!(failures() >= latched + 2);
         assert!(f.records().is_empty());
     }
 }

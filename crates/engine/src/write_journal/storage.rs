@@ -63,7 +63,7 @@ impl Writer {
         if line.len() > MAX_LINE {
             return Err(Error::fault());
         }
-        let sender = self.sender.take().ok_or(Error::Unavailable)?;
+        let sender = self.sender.take().ok_or_else(Error::fault)?;
         if sender.try_send(line).is_err() || self.ack.recv_timeout(DEADLINE) != Ok(true) {
             return Err(Error::fault());
         }
@@ -112,6 +112,7 @@ fn verify_file(path: &Path, file: &File, length: u64) -> io::Result<()> {
     if !named.is_file()
         || named.dev() != locked.dev()
         || named.ino() != locked.ino()
+        || locked.uid() != rustix::process::geteuid().as_raw()
         || locked.nlink() != 1
         || locked.mode() & 0o077 != 0
         || locked.len() != length

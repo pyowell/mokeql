@@ -1,5 +1,5 @@
-// MokeQL modified this upstream file: the example noAuth config sets an x-mokeql-* session variable and fixed roles carry no principal
-use hasura_authn_core::{JsonSessionVariableValue, Role, SessionVariableName};
+// MokeQL modified this upstream file: the example noAuth config sets an x-mokeql-* session variable and fixed roles cannot supply a principal
+use hasura_authn_core::{JsonSessionVariableValue, PRINCIPAL_FIELD, Role, SessionVariableName};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,7 +16,20 @@ pub struct NoAuthConfig {
     pub role: Role,
     /// static session variables to use whilst running the engine
     #[schemars(title = "SessionVariables")]
+    #[serde(deserialize_with = "deserialize_session_variables")]
     pub session_variables: HashMap<SessionVariableName, JsonSessionVariableValue>,
+}
+
+fn deserialize_session_variables<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<SessionVariableName, JsonSessionVariableValue>, D::Error> {
+    let variables = HashMap::deserialize(deserializer)?;
+    if variables.keys().any(SessionVariableName::is_principal) {
+        return Err(serde::de::Error::custom(format!(
+            "{PRINCIPAL_FIELD} is reserved and cannot be a noAuth session variable"
+        )));
+    }
+    Ok(variables)
 }
 
 impl NoAuthConfig {
@@ -56,6 +69,17 @@ pub fn identity_from_config(no_auth_config: &NoAuthConfig) -> hasura_authn_core:
         principal: None,
         default_role: no_auth_config.role.clone(),
         allowed_roles,
+    }
+}
+
+#[test]
+fn fixed_sessions_reject_the_reserved_principal_name() {
+    for name in ["x-mokeql-principal", " X-MokeQL-Principal "] {
+        let error = serde_json::from_value::<NoAuthConfig>(json!({
+            "role":"reader", "sessionVariables":{(name):"spoof"}
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains("x-mokeql-principal"));
     }
 }
 
