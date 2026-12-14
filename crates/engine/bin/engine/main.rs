@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008), with opt-in role labels on result-cache metrics (ADR 0020)
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008), with opt-in role labels on result-cache metrics (ADR 0020); resolves entitlement files relative to metadata
 use clap::builder::{OsStringValueParser, TypedValueParser as _};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
@@ -241,8 +241,12 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
     let opendd_metadata_json =
         std::fs::read_to_string(&server.metadata_path).expect("could not read metadata");
 
-    let mut state = engine::EngineState::from_metadata_with_cache(
+    let mut state = engine::EngineState::from_metadata_at(
         &opendd_metadata_json,
+        server
+            .metadata_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(".")),
         &raw_auth_config,
         &metadata_resolve_configuration,
         expose_internal_errors,
@@ -252,6 +256,15 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
     )
     .map_err(StartupError::ReadSchema)?;
 
+    if state.auth_config.has_entitlements()
+        && !server
+            .unstable_features
+            .contains(&UnstableFeature::EntitlementSources)
+    {
+        return Err(StartupError::ReadSchema(anyhow::anyhow!(
+            "EntitlementProvider is experimental pending the per-user cache"
+        )));
+    }
     if !server.coalesce {
         state.http_context.ndc_flights = None;
     }

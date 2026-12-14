@@ -24,7 +24,7 @@ struct Input {
 
 impl Input {
     fn jwt(&self) -> &JWTConfig {
-        let AuthConfig::V4(config) = &self.state.auth_config.auth_config else {
+        let AuthConfig::V4(config) = self.state.auth_config.auth_config() else {
             panic!("expected the v4 fixture");
         };
         let AuthModeConfigV3::Jwt(jwt) = &config.mode else {
@@ -83,4 +83,52 @@ fn jwt_cache_maintenance(jwt: &'static JWTConfig) {
 }
 
 library_benchmark_group!(name = stage; benchmarks = entitlement, jwt_cache_maintenance);
-main!(library_benchmark_groups = stage);
+
+#[path = "../tests/entitlements/sources.rs"]
+mod sources;
+
+struct SourceInput {
+    runtime: tokio::runtime::Runtime,
+    input: Input,
+}
+
+fn source_setup(database: bool) -> &'static SourceInput {
+    maintenance_clock::freeze();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let graph = if database {
+        let mut graph = sources::model_input(runtime.block_on(sources::connector()));
+        // Valgrind instruments both the loopback connector and client.
+        graph["supergraph"]["objects"][0]["definition"]["timeoutMs"] = 30_000.into();
+        graph
+    } else {
+        sources::file_input()
+    };
+    let input = Input {
+        state: sources::state(&graph).unwrap(),
+        headers: sources::headers(),
+    };
+    runtime
+        .block_on(fixture::authorize(&input.state, &input.headers))
+        .unwrap();
+    input.jwt().run_verified_token_cache_maintenance();
+    Box::leak(Box::new(SourceInput { runtime, input }))
+}
+
+#[library_benchmark]
+#[bench::file(source_setup(false))]
+#[bench::model(source_setup(true))]
+fn source(fixture: &'static SourceInput) {
+    let input = black_box(&fixture.input);
+    black_box(
+        fixture
+            .runtime
+            .block_on(fixture::authorize(&input.state, &input.headers))
+            .unwrap(),
+    );
+}
+
+library_benchmark_group!(name = adapters; benchmarks = source);
+main!(library_benchmark_groups = stage, adapters);

@@ -270,7 +270,7 @@ mod websocket {
     impl EntitlementResolver for Revocable {
         fn resolve<'a>(&'a self, lookup: Lookup<'a>) -> Resolution<'a> {
             if self.0.load(Ordering::SeqCst) {
-                Box::pin(async { Err(Denied) })
+                Box::pin(async { Err(Denied::Invalid) })
             } else {
                 Memberships.resolve(lookup)
             }

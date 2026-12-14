@@ -130,7 +130,7 @@ async fn authenticate(
             .await;
     let (auth, scope) = match verified {
         Ok(verified) => verified,
-        Err(error @ ResourceError::EntitlementDenied) => {
+        Err(error @ (ResourceError::EntitlementDenied | ResourceError::EntitlementsTooLarge)) => {
             return mcp::middleware_error_response(MiddlewareError {
                 status: StatusCode::FORBIDDEN,
                 message: error.to_string(),

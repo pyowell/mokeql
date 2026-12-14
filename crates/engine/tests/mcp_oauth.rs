@@ -241,7 +241,7 @@ async fn serve_protected(auth: &Value, connector: &str, stage: Option<Entitlemen
         &metadata_resolve::configuration::Configuration::default(),
     )
     .unwrap();
-    resolved.auth_config = serde_json::from_value(auth.clone()).unwrap();
+    *resolved.unbound_auth_config_mut().unwrap() = serde_json::from_value(auth.clone()).unwrap();
     if let Some(stage) = stage {
         let (configured, warnings) = resolved.with_entitlements(stage).unwrap();
         engine::print_warnings(warnings);
@@ -725,7 +725,7 @@ async fn protected_discovery_keeps_the_principal_private_on_hits_and_misses() {
         &metadata_resolve::configuration::Configuration::default(),
     )
     .unwrap();
-    resolved.auth_config = serde_json::from_value(auth.clone()).unwrap();
+    *resolved.unbound_auth_config_mut().unwrap() = serde_json::from_value(auth.clone()).unwrap();
     let client = Client::new();
     let base = protected(&auth).await;
     let mut payload = claims();
@@ -771,7 +771,7 @@ async fn protected_discovery_and_calls_require_entitlements_even_on_verification
                 && lookup.principal.subject() == "member";
             Box::pin(async move {
                 if !allowed {
-                    return Err(Denied);
+                    return Err(Denied::Invalid);
                 }
                 Ok([("x-mokeql-projects".parse().unwrap(), json!([7]))].into())
             })

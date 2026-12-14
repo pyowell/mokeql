@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims, and both JWT policies carry the verified principal and support full-token markers
+// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims, and both JWT policies carry the verified principal and support full-token markers and distinguish entitlement overflow
 use axum::http::HeaderMap;
 use hasura_authn_core::{self as auth_base, Identity, Role, SESSION_VARIABLE_ROLE};
 use std::collections::{HashMap, HashSet};
@@ -143,6 +143,8 @@ pub enum ResourceError {
     InvalidToken,
     #[error("Entitlement resolution denied")]
     EntitlementDenied,
+    #[error("ENTITLEMENTS_TOO_LARGE")]
+    EntitlementsTooLarge,
     #[error("Role denied")]
     RoleDenied,
     #[error("Verification keys unavailable")]

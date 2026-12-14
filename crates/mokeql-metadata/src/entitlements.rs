@@ -1,0 +1,97 @@
+//! The supergraph declaration. The engine binds the source to its auth policy.
+pub use super::document::source_json;
+use anyhow::{Result, ensure};
+use open_dds::types::InbuiltType;
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Provider {
+    pub name: String,
+    pub key: String,
+    pub source: Source,
+    pub mapping: Vec<Mapping>,
+    #[serde(default = "default_bytes")]
+    pub max_bytes_per_user: usize,
+    #[serde(default = "default_entries")]
+    pub max_entries_per_user: usize,
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum Source {
+    File { path: String },
+    Model(Model),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Model {
+    pub name: String,
+    #[serde(default, deserialize_with = "super::present")]
+    pub argument: Option<String>,
+    #[serde(default, deserialize_with = "super::present")]
+    pub user_id_field: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Mapping {
+    pub field: String,
+    #[serde(rename = "type")]
+    pub scalar: InbuiltType,
+    #[serde(default)]
+    pub collect: bool,
+    pub session_variable: String,
+}
+
+fn default_bytes() -> usize {
+    64 * 1024
+}
+fn default_entries() -> usize {
+    1000
+}
+fn default_timeout() -> u32 {
+    500
+}
+
+pub(super) fn parse(value: Value) -> Result<Provider> {
+    ensure!(
+        value["source"]
+            .as_object()
+            .is_some_and(|s| s.len() == 1 && s.values().all(Value::is_object)),
+        "expected one entitlement source object"
+    );
+    ensure!(
+        value["mapping"]
+            .as_array()
+            .is_some_and(|m| !m.is_empty() && m.iter().all(Value::is_object)),
+        "expected nonempty entitlement mapping"
+    );
+    let provider: Provider = serde_json::from_value(value)
+        .map_err(|_| anyhow::anyhow!("invalid provider, source or mapping"))?;
+    ensure!(
+        !provider.name.trim().is_empty() && provider.key == "principal.userId",
+        "expected a name and key principal.userId"
+    );
+    if let Source::Model(model) = &provider.source {
+        ensure!(
+            model.argument.is_some() != model.user_id_field.is_some(),
+            "model requires exactly one argument or userIdField"
+        );
+    }
+    ensure!(
+        provider.mapping.iter().all(|m| !m.field.trim().is_empty()),
+        "expected named entitlement fields"
+    );
+    ensure!(
+        provider.max_bytes_per_user > 0
+            && provider.max_entries_per_user > 0
+            && provider.timeout_ms > 0,
+        "entitlement limits and timeout must be positive"
+    );
+    Ok(provider)
+}
