@@ -23,7 +23,7 @@ pub use serve::{
     HTTP2_MAX_CONCURRENT_STREAMS, REFUSED_CONNECTION_TIMEOUT, node_connection_bound,
     parse_max_connections, serve,
 };
-pub use state::{build_state, print_warnings, resolve_metadata};
+pub use state::{build_state, print_warnings, release, resolve_metadata};
 pub use types::{EngineState, RequestType, StartupError};
 
 // This is set by the build.rs script.

@@ -1,0 +1,2 @@
+- mcp exclude command admin default:get_article_by_id
+- mcp exclude model admin default:Authors

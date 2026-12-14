@@ -157,6 +157,7 @@ enum CommandLine {
     /// `mokeql migrate`: convert metadata written for the upstream engine
     /// (ADR 0011).
     Migrate(mokeql_migrate::Args),
+    Release(engine::release::Args),
     McpStdio(mcp_stdio::Args),
 }
 
@@ -165,11 +166,15 @@ enum CommandLine {
 fn parse_command_line() -> CommandLine {
     let mut command = ServerOptions::command()
         .subcommand(mokeql_migrate::Args::command())
+        .subcommand(engine::release::Args::command())
         .subcommand(mcp_stdio::Args::command())
         .subcommand_negates_reqs(true)
         .disable_help_subcommand(true);
     let matches = command.get_matches_mut();
     let parsed = match matches.subcommand() {
+        Some(("release", args)) => {
+            engine::release::Args::from_arg_matches(args).map(CommandLine::Release)
+        }
         Some(("mcp-stdio", args)) => {
             mcp_stdio::Args::from_arg_matches(args).map(CommandLine::McpStdio)
         }
@@ -187,6 +192,11 @@ async fn main() {
     let server_options = match parse_command_line() {
         CommandLine::Serve(server_options) => server_options,
         CommandLine::Migrate(args) => std::process::exit(mokeql_migrate::main(&args)),
+        CommandLine::Release(args) => {
+            let result = args.run().await;
+            println!("{}", result.as_deref().unwrap_or_else(|class| class));
+            std::process::exit(i32::from(result.is_err()));
+        }
         CommandLine::McpStdio(args) => return mcp_stdio::run(args).await,
     };
     let export_traces_stdout = if server_options.export_traces_stdout {

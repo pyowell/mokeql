@@ -55,7 +55,7 @@ pub struct Api {
 }
 
 /// The same rules apply to the fixed URL and each socket address from DNS.
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize)]
 #[serde(transparent)]
 pub struct DestinationPolicy {
     allow_private: bool,

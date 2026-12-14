@@ -104,12 +104,35 @@ impl Endpoint {
         })
     }
 
-    async fn read(&self, subject: &str) -> Result<Variables, Denied> {
-        let mut response = self
-            .client
+    fn request(&self, subject: &str) -> reqwest::RequestBuilder {
+        self.client
             .post(self.url.clone())
             .header(AUTHORIZATION, self.credential.clone())
             .json(&serde_json::json!({"issuer":self.issuer,"userId":subject}))
+    }
+
+    // Only release review distinguishes an unknown subject from other denials.
+    // Ignore the body entirely, including on an unexpected success.
+    pub(super) async fn probe_missing(&self, subject: &str) -> Result<bool, Denied> {
+        let deadline = Instant::now() + self.timeout;
+        let send = async { self.request(subject).send().await }.with_subscriber(Dispatch::none());
+        let response = timeout_at(deadline, send)
+            .await
+            .map_err(|_| Denied::Timeout)?
+            .map_err(|_| Denied::Unavailable)?;
+        if Instant::now() >= deadline {
+            return Err(Denied::Timeout);
+        }
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(true),
+            StatusCode::OK => Ok(false),
+            _ => Err(Denied::Unavailable),
+        }
+    }
+
+    async fn read(&self, subject: &str) -> Result<Variables, Denied> {
+        let mut response = self
+            .request(subject)
             .send()
             .await
             .map_err(|_| Denied::Unavailable)?;
