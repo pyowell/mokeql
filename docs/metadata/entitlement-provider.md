@@ -100,15 +100,16 @@ access if it is the only row filter. Scalar mappings require exactly one row.
   Role, default role, allowed roles, user ID, principal, token marker and
   trace-mapped names are reserved. Stage values replace conflicting inputs.
   Existing role and model permissions still apply.
-- The numeric settings are optional integers. Only `cacheBytes` accepts zero. Defaults
-  are shown above. The size limits count the whole compact UTF-8 JSON
+- The numeric settings are optional integers. Only `cacheBytes` accepts
+  zero. Defaults are shown above. The size limits count the whole compact UTF-8 JSON
   variable map including keys, and scalar entries across all variables.
   Exceeding either denies the user with `ENTITLEMENTS_TOO_LARGE`. The
   engine never truncates. Model replies also have a wire limit of 16 times
   the byte cap, with a 64 KiB minimum for the row envelope.
 - `timeoutMs` defaults to 500 and must be between 1 and 10,000 inclusive.
-  The model deadline includes receiving the body. Invalid data, missing
-  results, source errors and timeouts deny access. A malformed file prevents
+  The model deadline includes waiting behind another token's refresh and
+  receiving the body. Invalid data, missing results, source errors and
+  timeouts deny access. A malformed file prevents
   publication. Only complete results can reach permission filters.
 
 ## Freshness and revocation
@@ -121,7 +122,9 @@ There is no per-user purge endpoint. File edits require a successful
 reload or restart. For immediate changes, publish on every node.
 Existing reads can finish. A failed reload preserves the active grants.
 
-Set `cacheBytes` to a smaller budget or to zero to force fresh reads.
+Set `cacheBytes` to a smaller budget or to zero to disable storage.
+Even at zero, overlapping requests with the same key share one fill.
+The next independent request reads the source again.
 The maximum and default are 32 MiB per node. This budget charges keys,
 markers, typed values and bookkeeping. Entries that do not fit are served
 only for the current fill. Eviction forces a miss. Neither this setting nor
@@ -144,7 +147,7 @@ Reloads adding, replacing or removing a provider require reconnecting.
 
 The `mokeql_entitlement_*` series on `/metrics` cover entries, charged
 bytes, in-flight fills, hits, misses, joins, evictions, fills, failures
-and cumulative fill seconds by source type. Counters reset on publication.
+and cumulative fill seconds by source type and outcome (`success` or `denied`). Counters reset on publication.
 No subject, marker, grant, provider name or role is a label.
 
 See [ADR 0031](../adr/0031-mandatory-entitlement-stage.md) for the proposed

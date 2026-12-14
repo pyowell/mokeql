@@ -1,6 +1,8 @@
 //! One cache belongs to exactly one bound provider and metadata generation.
 //! Serialize refreshes per principal. A new marker retires the old grants
 //! before I/O. Two verified tokens can then use the same latest answer.
+//! Both indexes share the provider's byte budget (at most 32 MiB).
+//! Only in-flight requests retain additional principal keys (MAX_FILLS).
 use super::{Denied, EntitlementResolver, Lookup, Resolution, Variables, authn};
 use authn::entitlements::{Principal, TokenMarker};
 use std::{
