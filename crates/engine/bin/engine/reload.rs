@@ -47,6 +47,11 @@ pub(super) fn install(
     }
 }
 
+#[cfg(all(unix, test))]
+#[allow(dead_code)]
+#[path = "../../tests/entitlements/fixture.rs"]
+mod entitlement_fixture;
+
 #[cfg(unix)]
 mod unix {
     use std::collections::HashSet;
@@ -81,6 +86,18 @@ mod unix {
         number: u64,
         state: EngineState,
         routes: Router,
+    }
+
+    fn publish(current: &ArcSwapOption<Generation>, next: Generation) -> (Arc<Generation>, bool) {
+        // Each generation owns its cache. Publish before retirement so
+        // dispatch cannot route new requests to a closed cache.
+        let has_provider = next.state.auth_config.has_entitlements();
+        let retired = current
+            .swap(Some(Arc::new(next)))
+            .expect("single publisher");
+        let immediate = has_provider || retired.state.auth_config.has_entitlements();
+        retired.state.auth_config.retire_entitlements();
+        (retired, immediate)
     }
 
     const WEBSOCKET_DRAIN: Duration = Duration::from_secs(60);
@@ -543,18 +560,7 @@ mod unix {
                     {
                         Ok(next) => {
                             let number = next.number;
-                            // Fence admission before publication. No candidate can
-                            // receive requests yet, and existing reads may finish.
-                            let previous = current.load_full().expect("single publisher");
-                            let immediate = previous.state.auth_config.has_entitlements()
-                                || next.state.auth_config.has_entitlements();
-                            if immediate {
-                                previous.state.auth_config.retire_entitlements();
-                            }
-                            drop(previous);
-                            let retired = current
-                                .swap(Some(Arc::new(next)))
-                                .expect("single publisher");
+                            let (retired, immediate) = publish(&current, next);
                             while drains.try_join_next().is_some() {}
                             let sockets =
                                 retired.state.graphql_websocket_server.connections.clone();
@@ -623,6 +629,51 @@ mod unix {
             "../../static/auth/noauth_config_v3.json",
         ])
         .unwrap()
+    }
+
+    #[cfg(test)]
+    #[tokio::test]
+    async fn dispatch_sees_the_successor_before_retiring_the_old_cache() {
+        use super::entitlement_fixture as fixture;
+        use fixture::entitlements::{EntitlementResolver, EntitlementStage, Lookup, Resolution};
+
+        struct ObserveRetirement {
+            current: std::sync::Weak<ArcSwapOption<Generation>>,
+            observed: Arc<AtomicU64>,
+        }
+
+        impl EntitlementResolver for ObserveRetirement {
+            fn resolve<'a>(&'a self, _: Lookup<'a>) -> Resolution<'a> {
+                unreachable!("publication does not resolve grants")
+            }
+
+            fn retire(&self) {
+                let active = self.current.upgrade().unwrap().load_full().unwrap();
+                self.observed.store(active.number, Ordering::Relaxed);
+            }
+        }
+
+        let current = Arc::new(ArcSwapOption::empty());
+        let observed = Arc::new(AtomicU64::new(0));
+        let stage = EntitlementStage::new(
+            1,
+            ["x-mokeql-projects"],
+            ObserveRetirement {
+                current: Arc::downgrade(&current),
+                observed: Arc::clone(&observed),
+            },
+        )
+        .unwrap();
+        let generation = |number, provider| Generation {
+            number,
+            state: fixture::state(&fixture::jwt_config(true), provider),
+            routes: Router::new(),
+        };
+        current.store(Some(Arc::new(generation(1, Some(stage)))));
+        let (retired, immediate) = publish(&current, generation(2, None));
+        assert!(immediate);
+        assert_eq!(retired.number, 1);
+        assert_eq!(observed.load(Ordering::Relaxed), 2);
     }
 
     // Fill the sender deterministically without relying on socket buffer sizes.

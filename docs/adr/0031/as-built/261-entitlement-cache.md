@@ -34,12 +34,16 @@ fills leave no stored grants.
   Database revocation for one user can lag by one TTL after the source
   reflects it. There is no purge endpoint. A file edit requires reload.
   Do not rely on TTL for working sets or write dispatch.
-- Before publishing a valid candidate, reload retires the previous cache
-  and releases its entries. An old HTTP read can finish but cannot insert.
-  The new cache starts empty. Failed reloads leave the prior generation
-  intact, including grants that allowed access.
-- WebSocket connections drain immediately on a provider transition,
-  including older generations still in the normal 60 s grace period.
+- Reload swaps in the new routes and empty cache before retiring the old
+  cache. Dispatch can never select a generation already marked retired.
+  A source read in progress may finish but cannot populate the successor.
+  An old request still awaiting admission or authentication when retirement
+  occurs gets HTTP 403 if it then begins a lookup. A failed reload leaves
+  the prior generation intact, including grants that allowed access.
+- Every successful reload with a provider in **either** generation starts
+  closing all retired WebSockets immediately, including older generations
+  still in the normal 60 s grace period. Even an unchanged declaration can
+  load different file contents, model definitions or permissions.
   Operations and polls reauthenticate without holding the init-state
   read lock over I/O. The cost of each poll includes a JWT verification,
   roughly 38k extra instructions for the [marker](259-entitlement-stage.md),
@@ -118,17 +122,30 @@ subject check. Both sources return one string ID except the large case.
 | Model hit, 1,000 IDs | 520.9 | 805.3 |
 | Control twin | 127.1 | 208.7 |
 
-The large list still incurs per-role copying and Session merge. The one-row
-hit medians fall between the controls. Other compilation was running
+The paired controls differ by **7.1 µs at p50** and **3.9 µs at p99**.
+Treat these gaps as the noise floor for this run. Both one-row hit
+medians fall within it. The large list still incurs per-role copying
+and Session merge. Other compilation was running
 on the same sandbox. These observations do not predict database latency
 or establish a speedup. Reproduce with
 `cargo test --release --locked -p engine --test entitlement_sources paired_source_latency -- --ignored --nocapture`.
 
 ## Defaults for Paul to confirm
 
+- Declaring the provider alone enables the stage. The former
+  `--unstable-feature entitlement-sources` flag is an accepted no-op.
+- Allow 256 concurrent source fills per node for the active generation
+  and 256 waiters per fill. At the simulated demand of about 47,800 source
+  calls/s, mean concurrency reaches 256 at **5.4 ms** per read on one
+  node (256 ÷ 47,800) or **53.6 ms** with ten evenly loaded nodes.
+  Bursts can saturate sooner. Excess fills and waiters are denied
+  immediately without queuing. Hits and joins within the waiter limit
+  still work when the fill slots are full.
 - Node-local cache, 32 MiB weighed cap, FIFO and 30 s TTL (30–60 s).
   Setting `cacheBytes` to zero disables storage independently.
 - Two remembered markers, TTL-bounded single-user staleness, no admin hook.
-- Scope checks before provider I/O, immediate WebSocket drain, fail closed.
+- Check scope before provider I/O. Close retired sockets whenever either
+  generation has a provider. Keep fail closed, including the HTTP 403 for
+  old requests that reach lookup only after retirement.
 - [Source limits](260-db-and-file-sources.md) include the fixed 32 MiB file
   cap and wire limit of 16 times the per-user byte cap, minimum 64 KiB.

@@ -87,11 +87,9 @@ because an empty exclusion list would allow every row.
 
 ## 3. Move membership lookup to the provider
 
-[#261](https://github.com/pyowell/mokeql/issues/261) enables configured
-providers for production. On builds with the experimental gate from
-[#260](https://github.com/pyowell/mokeql/issues/260), start the binary
-with `--unstable-feature entitlement-sources` as well as declaring the
-provider. The flag alone installs no provider.
+Declaring the provider enables the mandatory stage and its bounded
+cache. The server still accepts `--unstable-feature entitlement-sources`
+for compatibility. The flag is optional and has no effect.
 
 Keep one verified issuer, the same hook and the same filter. Save this
 [example file](../../crates/engine/tests/entitlements/authors.json) as
@@ -134,7 +132,10 @@ and keep returning the role and principal.
 at WebSocket initialization. Reconnect to pick up membership changes.
 With a provider, [each subscription poll](../../crates/graphql/graphql-ws/src/protocol/subscribe.rs)
 [reauthenticates](../../crates/graphql/graphql-ws/src/protocol/init.rs).
-Budget for a hook round trip per poll even after moving the list lookup.
+Budget for a hook round trip per poll. A fresh cache entry lets polls
+reuse grants within the TTL. Every successful reload with a provider
+in either generation closes retired sockets, even if the declaration
+is unchanged. Reconnect to use the new generation.
 
 Run the [four request tests](../../crates/engine/tests/entitlements_webhook_pilot.rs)
 from the repository root with

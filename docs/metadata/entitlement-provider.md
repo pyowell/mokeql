@@ -143,7 +143,10 @@ On protected MCP, requests lacking read or role scope receive
 `insufficient_scope` before a source read. WebSocket operations and
 subscription polls repeat authentication, including any webhook call,
 and reuse fresh grants. Changed authorization closes the socket.
-Reloads adding, replacing or removing a provider require reconnecting.
+Every successful reload with a provider in the old or new generation
+immediately starts closing all retired WebSockets, including sockets
+already draining. Reconnect even if the declaration is unchanged.
+The file contents or permissions may have changed.
 
 The `mokeql_entitlement_*` series on `/metrics` cover entries, charged
 bytes, in-flight fills, hits, misses, joins, evictions, fills, failures

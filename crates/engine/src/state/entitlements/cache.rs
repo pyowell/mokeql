@@ -232,6 +232,11 @@ impl Cache {
             state.joined += u64::from(same);
             return Ok(wait);
         }
+        state.misses += 1;
+        if state.flights.len() >= MAX_FILLS {
+            return Err(Denied::Unavailable);
+        }
+        // Only an admitted refresh can supersede a live grant.
         let previous = state.remove(principal).and_then(|entry| {
             if &entry.marker == marker {
                 entry.previous
@@ -239,10 +244,6 @@ impl Cache {
                 Some(entry.marker)
             }
         });
-        state.misses += 1;
-        if state.flights.len() >= MAX_FILLS {
-            return Err(Denied::Unavailable);
-        }
         state.flights.insert(
             principal.clone(),
             Flight {
@@ -367,24 +368,98 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn changing_marker_does_not_restart_the_deadline() {
-        let cache = Cache {
+    fn slow_cache() -> Cache {
+        Cache {
             source: Box::new(Slow),
             kind: "model",
             limit: 2048,
             ttl: Duration::from_secs(30),
             timeout: Duration::from_millis(100),
             state: Mutex::default(),
-        };
+        }
+    }
+
+    fn lookup(principal: &Principal, token: u8) -> Lookup<'_> {
+        Lookup {
+            principal,
+            marker: Some(TokenMarker::Jwt([token; 32])),
+            metadata_version: 1,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fill_limit_denies_rotation_without_discarding_the_live_grant() {
+        let cache = slow_cache();
+        let user = Principal::from_verified("issuer", "user").unwrap();
+        let first = cache.lookup(lookup(&user, 1)).await.unwrap();
+        let others: Vec<_> = (0..256)
+            .map(|i| Principal::from_verified("issuer", &i.to_string()).unwrap())
+            .collect();
+        let mut leaders = Vec::new();
+        for other in &others {
+            let mut read = tokio_test::task::spawn(cache.lookup(lookup(other, 1)));
+            assert!(read.poll().is_pending());
+            leaders.push(read);
+        }
+
+        let rotate = || cache.lookup(lookup(&user, 2));
+        assert_eq!(rotate().await.unwrap_err(), Denied::Unavailable);
+        let hit = cache.lookup(lookup(&user, 1)).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &hit));
+        drop(leaders.pop().unwrap());
+        assert!(rotate().await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_a_leader_denies_every_waiter_and_leaves_a_miss() {
+        let cache = slow_cache();
+        let user = Principal::from_verified("issuer", "user").unwrap();
+        let read = || tokio_test::task::spawn(cache.lookup(lookup(&user, 1)));
+        let mut leader = read();
+        assert!(leader.poll().is_pending());
+        let mut waiters = [read(), read()];
+        for waiter in &mut waiters {
+            assert!(waiter.poll().is_pending());
+        }
+        drop(leader);
+        for waiter in waiters {
+            assert_eq!(waiter.await.unwrap_err(), Denied::Unavailable);
+        }
+
+        let mut retry = read();
+        assert!(retry.poll().is_pending());
+        assert!(retry.await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiter_limit_rejects_only_excess_and_releases_cancelled_places() {
+        let cache = slow_cache();
+        let user = Principal::from_verified("issuer", "user").unwrap();
+        let read = || tokio_test::task::spawn(cache.lookup(lookup(&user, 1)));
+        let mut leader = read();
+        assert!(leader.poll().is_pending());
+        let mut waiters = Vec::new();
+        for _ in 0..256 {
+            let mut waiter = read();
+            assert!(waiter.poll().is_pending());
+            waiters.push(waiter);
+        }
+        assert_eq!(read().await.unwrap_err(), Denied::Unavailable);
+        drop(waiters.pop().unwrap());
+        let mut replacement = read();
+        assert!(replacement.poll().is_pending());
+        waiters.push(replacement);
+        let answer = leader.await.unwrap();
+        for waiter in waiters {
+            assert!(Arc::ptr_eq(&answer, &waiter.await.unwrap()));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changing_marker_does_not_restart_the_deadline() {
+        let cache = slow_cache();
         let principal = Principal::from_verified("issuer", "user").unwrap();
-        let read = |token| {
-            cache.lookup(Lookup {
-                principal: &principal,
-                marker: Some(TokenMarker::Jwt([token; 32])),
-                metadata_version: 1,
-            })
-        };
+        let read = |token| cache.lookup(lookup(&principal, token));
         let (first, second) = tokio::join!(biased; read(1), read(2));
         assert!(first.is_ok());
         assert_eq!(second.unwrap_err(), Denied::Timeout);
