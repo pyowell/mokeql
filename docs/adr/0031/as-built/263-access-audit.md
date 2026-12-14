@@ -38,31 +38,33 @@ per-user tags or requiring a fresh connector plan. GraphQL uses normalized
 IR usage, MCP uses role-visible decoded calls and JSON:API uses its
 typed query. Model filters and effective model and Command argument
 presets contribute their relationship targets. Compact MCP queries follow
-nested object fields to resolve each relationship. WebSocket initialization has no operation. Operations and
-subscription polls scope their request to the authorization recheck.
+nested object fields to resolve each relationship. WebSocket initialization
+has no operation. Operations and subscription polls scope their request
+to the authorization recheck.
 A stage outcome is independent of later session, operation or connector errors.
 
 The [access writer](../../../../crates/engine/src/write_journal/access.rs)
 uses a bounded queue and acknowledges each request after both syncs.
 A weak registry allows overlapping generations to revalidate the same
 locked file pair. Reload scans the committed prefix on separate read
-handles, then checks the live locks, lengths and failure latch again. It permits at most 32 live pairs.
+handles, then checks the live locks, lengths and failure latch again.
+The registry permits at most 32 live pairs.
 A random key per live writer makes guessing low-cardinality entitlement
 sets from archived digests harder. Digests can still correlate equal grants
 within that lifetime. Restrict access to both files.
 
 ## Paired request latency on boat
 
-Run `cargo test --release --locked -p engine --test access_audit paired_access_latency -- --ignored --nocapture`.
+Run `RUSTFLAGS="-Clinker-features=-lld" cargo test --release --locked -p engine --test access_audit paired_access_latency -- --ignored --nocapture`.
 The table reports client-observed **p50 / p99 in microseconds** for
-implementation `c6c166b72` against `dea3bd825` as the gate base. No other
+the rebased implementation `5f0811894` on boat. No other
 build or benchmark was running in the sandbox during the latency test.
 
 | Workload | Off | On | Second off control |
 | --- | ---: | ---: | ---: |
-| GraphQL `__typename` | 158 / 376 | 1,594 / 5,074 | 166 / 379 |
-| GraphQL `notes { id }` | 300 / 513 | 1,724 / 4,085 | 306 / 547 |
-| MCP `query_notes` | 283 / 568 | 1,938 / 8,771 | 291 / 630 |
+| GraphQL `__typename` | 43.5 / 96.1 | 590.3 / 1126.4 | 48.5 / 103.6 |
+| GraphQL `notes { id }` | 111.3 / 204.3 | 774.0 / 1222.1 | 117.2 / 207.1 |
+| MCP `query_notes` | 79.5 / 127.1 | 659.2 / 1026.8 | 89.2 / 133.5 |
 
 Three loopback listeners in one release binary use a verified JWT, a
 one-row file source and persistent HTTP connections. Each round rotates
@@ -75,19 +77,23 @@ resolution and both syncs.
 
 These figures describe warm, serial requests on this storage. They do
 not measure production disks, concurrent load or the Chinook workload.
-The second off arm checks same-binary variation. The two syncs make
-latency particularly sensitive to load. An earlier GraphQL `__typename`
-run during compilation measured 195 / 518 µs off, 6,757 / 15,003 µs on
-and 236 / 531 µs for its off control.
+The second off arm checks same-binary variation. The on path is sensitive to disk
+and machine load. Before rebasing, a separate idle sandbox measured
+158 / 376 µs off, 1,594 / 5,074 µs on and 166 / 379 µs for the control on
+GraphQL `__typename`. An earlier run during compilation measured
+195 / 518 µs off, 6,757 / 15,003 µs on and 236 / 531 µs for its control.
+Compare paired arms within a run. The machines and builds differed.
 
 ## Instruction gate
 
-The unmodified `cargo xtask bench-gate` passed on boat with all 135
-baseline cases and 137 head cases nonzero. The largest increase was
-1.789% in `iai_coalesce` against the 3% limit. The worst Tier 1 change
-was 25,995 to 26,020 instructions (+0.096%). MCP tools/list held at
-8,093 and 4,811 (legacy), and uncovered MCP went from 238,508 to
-238,717 (+0.088%). With audit off, the entitlement file source went
-from 90,176 to 90,254 (+0.086%). The two added audit-on cases measured
-99,327 instructions for a hit and 105,653 for a fill. Both freeze the
+The unmodified `cargo xtask bench-gate` passed on boat comparing
+`1045dcbe9` with `5f0811894`. All 136 baseline cases and 138 head cases
+were nonzero. The largest increase was 1.041% in `iai_coalesce` against
+the 3% limit. The largest Tier 1 increase was 163,553 to 163,716
+instructions (+0.100%). MCP tools/list held at 8,191 and 4,869 (legacy).
+Uncovered MCP went from 239,328 to 239,764 (+0.182%). With audit off,
+the file source went from 90,201 to 90,251 (+0.055%), the model source
+from 202,505 to 202,608 (+0.051%) and the API source from 184,176 to
+184,268 (+0.050%). The two added audit-on cases measured 99,298
+instructions for a hit and 105,603 for a fill. Both freeze the
 maintenance clock and drain the JWT cache before measurement.
