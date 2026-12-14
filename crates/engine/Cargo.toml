@@ -141,6 +141,9 @@ tokio-tungstenite = { workspace = true }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 latency-harness = { path = "../latency-harness" }
 
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
+libc = "0.2"
+
 [package.metadata.cargo-machete]
 ignored = [
   "build_data", "build-data"          # cargo-machete ignores build dependencies

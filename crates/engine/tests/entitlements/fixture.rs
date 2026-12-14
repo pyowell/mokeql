@@ -1,7 +1,7 @@
 //! Synthetic signed requests shared by the route tests and instruction bench.
 use axum::http::HeaderMap;
 use entitlements::{Denied, EntitlementResolver, EntitlementStage, Lookup, Resolution};
-pub use hasura_authn::entitlements;
+pub use hasura_authn::{self as authn, entitlements};
 use hasura_authn_core::{Session, authorize_identity};
 use serde_json::{Value, json};
 
@@ -73,7 +73,7 @@ pub async fn authorize(
     state: &engine::EngineState,
     headers: &HeaderMap,
 ) -> Result<Session, Denied> {
-    let response = hasura_authn::authenticate(
+    let response = authn::authenticate(
         headers,
         &state.http_context.client,
         &state.auth_config,

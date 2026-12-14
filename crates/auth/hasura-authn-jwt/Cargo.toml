@@ -52,5 +52,8 @@ mockito = { workspace = true }
 openssl = { workspace = true }
 tokio = { workspace = true }
 
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true
