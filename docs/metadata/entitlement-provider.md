@@ -86,6 +86,61 @@ model rows. An `_in` filter matches nothing with an empty list. A
 `_nin` filter excludes nothing and can give an unknown user unrestricted
 access if it is the only row filter. Scalar mappings require exactly one row.
 
+## API example
+
+To query an HTTPS endpoint, replace `source` in the file example with
+
+```json
+{
+  "api": {
+    "url": "https://access.example.com/memberships",
+    "bearerToken": {"valueFromEnv": "MEMBERSHIP_READER_TOKEN"}
+  }
+}
+```
+
+Set the named environment variable to the token alone. Give this credential
+read access only to the membership lookup. The engine reads it when binding
+the provider at startup or reload. A missing, empty or invalid header value
+prevents publication. Keep credentials out of metadata. Inline tokens, URL
+credentials, query strings, fragments and HTTP URLs are rejected.
+
+On a cache miss the engine sends an authenticated JSON `POST` to that URL.
+It sets `Authorization: Bearer …` from the service credential. The entire
+body consists of the verified issuer and subject, for example
+
+```json
+{"issuer":"directory","userId":"reader-a"}
+```
+
+The endpoint receives no caller headers, JWT, token marker, role or session
+variables. It must return HTTP 200 with a JSON array of rows. For example,
+reader-a's projects in the file example become
+
+```json
+[
+  {"issuer":"directory","userId":"reader-a","projectId":7},
+  {"issuer":"directory","userId":"reader-a","projectId":9}
+]
+```
+
+Every row must carry both exact identity strings and only the mapped
+fields alongside them. The two identity fields cannot be mapped. A single
+mismatch, duplicate key, unknown field or invalid value denies the whole
+lookup. Return `[]` for a known user with no memberships and **404 for
+an unknown user**. Like a missing file key, an unknown user is denied
+before planning. Returning an empty exclusion list instead could grant
+unrestricted access under `_nin`.
+
+The client follows no redirects and requests no compression. Send
+uncompressed JSON. One deadline covers connection, send, body, parsing
+and mapping (500 ms by default, at most 10,000 ms). For this source
+`maxBytesPerUser` bounds both the response body before parsing and the
+compact mapped result. Count the repeated identity fields and whitespace
+in the body. API limits can be lowered from 65,536 bytes and 1,000 mapped
+scalar entries. Exceeding either limit returns `ENTITLEMENTS_TOO_LARGE`.
+Failures never populate the cache.
+
 ## Mapping and limits
 
 - Give the provider a nonempty `name` and use `principal.userId` as the key.
@@ -116,7 +171,7 @@ access if it is the only row filter. Scalar mappings require exactly one row.
 
 Each node caches grants independently. The default `ttlSeconds` is 30
 (range 30–60), measured from the start of the read. Hits never extend it.
-A change to one subject in the model takes effect on the next refresh,
+A change to one subject in the model or API takes effect on the next refresh,
 at most one TTL after the source reflects the change for new requests.
 There is no per-user purge endpoint. File edits require a successful
 reload or restart. For immediate changes, publish on every node.

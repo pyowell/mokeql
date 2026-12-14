@@ -129,9 +129,32 @@ fn prepare(database: bool, cached: bool, cold: bool) -> &'static SourceInput {
     Box::leak(Box::new(SourceInput { runtime, input }))
 }
 
+fn api_setup() -> &'static SourceInput {
+    maintenance_clock::freeze();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = runtime.block_on(sources::api_server());
+    let mut graph = sources::graph(&sources::api_source());
+    let provider = &mut graph["supergraph"]["objects"][0]["definition"];
+    provider["cacheBytes"] = 0.into();
+    provider["timeoutMs"] = 10_000.into();
+    let input = Input {
+        state: sources::api_state(&graph, address),
+        headers: sources::headers(),
+    };
+    runtime
+        .block_on(fixture::authorize(&input.state, &input.headers))
+        .unwrap();
+    input.jwt().run_verified_token_cache_maintenance();
+    Box::leak(Box::new(SourceInput { runtime, input }))
+}
+
 #[library_benchmark]
 #[bench::file(source_setup(false))]
 #[bench::model(source_setup(true))]
+#[bench::api(api_setup())]
 fn source(fixture: &'static SourceInput) {
     let input = black_box(&fixture.input);
     black_box(

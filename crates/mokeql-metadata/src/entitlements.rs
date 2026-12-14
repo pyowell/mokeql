@@ -1,6 +1,7 @@
 //! The supergraph declaration. The engine binds the source to its auth policy.
 pub use super::document::source_json;
 use anyhow::{Result, ensure};
+use metadata_resolve::http::SerializableUrl;
 use open_dds::{session_variables::SessionVariableName, types::InbuiltType};
 use serde::Deserialize;
 use serde_json::Value;
@@ -29,6 +30,83 @@ pub struct Provider {
 pub enum Source {
     File { path: String },
     Model(Model),
+    Api(Api),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Api {
+    #[serde(deserialize_with = "endpoint")]
+    url: SerializableUrl,
+    #[serde(deserialize_with = "super::object")]
+    bearer_token: BearerToken,
+}
+
+impl std::fmt::Debug for Api {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Api(<redacted>)")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum BearerToken {
+    ValueFromEnv(#[serde(deserialize_with = "env_name")] String),
+    #[cfg(feature = "test-loopback")]
+    #[serde(skip)]
+    Fixture,
+}
+
+fn env_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let name = String::deserialize(d)?;
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return Err(serde::de::Error::custom(
+            "invalid entitlement credential reference",
+        ));
+    }
+    Ok(name)
+}
+
+fn endpoint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SerializableUrl, D::Error> {
+    let input = String::deserialize(d)?;
+    let invalid = || serde::de::Error::custom("expected a fixed HTTPS entitlement endpoint");
+    let url = SerializableUrl::new(&input).map_err(|_| invalid())?;
+    if url.0.scheme() != "https"
+        || !url.0.username().is_empty()
+        || url.0.password().is_some()
+        || url.0.query().is_some()
+        || url.0.fragment().is_some()
+        || input.chars().any(char::is_whitespace)
+    {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
+impl Api {
+    pub fn url(&self) -> &SerializableUrl {
+        &self.url
+    }
+
+    pub fn bearer_token(&self) -> Result<String> {
+        match &self.bearer_token {
+            BearerToken::ValueFromEnv(name) => std::env::var(name)
+                .map_err(|_| anyhow::anyhow!("missing entitlement API credential")),
+            #[cfg(feature = "test-loopback")]
+            BearerToken::Fixture => Ok("synthetic-service".into()),
+        }
+    }
+
+    // Integration tests and Callgrind link the library without cfg(test).
+    // No metadata, even in a test build, can opt out of HTTPS.
+    #[cfg(feature = "test-loopback")]
+    pub fn loopback(address: std::net::SocketAddr) -> Self {
+        assert!(address.ip().is_loopback());
+        Self {
+            url: SerializableUrl::new(&format!("http://{address}/memberships")).unwrap(),
+            bearer_token: BearerToken::Fixture,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +190,13 @@ pub(super) fn parse(value: Value) -> Result<Provider> {
         provider.max_bytes_per_user > 0 && provider.max_entries_per_user > 0,
         "entitlement limits must be positive"
     );
+    if matches!(provider.source, Source::Api(_)) {
+        ensure!(
+            provider.max_bytes_per_user <= default_bytes()
+                && provider.max_entries_per_user <= default_entries(),
+            "entitlement API limits cannot exceed 65536 bytes or 1000 entries"
+        );
+    }
     ensure!(
         (1..=10_000).contains(&provider.timeout_ms),
         "entitlement timeoutMs must be between 1 and 10000"
