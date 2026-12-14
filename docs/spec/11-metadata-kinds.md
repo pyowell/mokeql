@@ -6,7 +6,7 @@ Part of [MokeQL spec v0.8](README.md).
 
 > **Paul's decisions (Dec 5, 2026):** context metadata covers business rules, the glossary, guardrails, outside docs, and relationships and column definitions; it does **not** cover example queries ([#40](https://github.com/pyowell/mokeql/issues/40)), so AgentContext has no `examples` and model cards carry none. MokeQL metadata may diverge from stock Hasura v3 metadata ([#41](https://github.com/pyowell/mokeql/issues/41), [ADR 0010](../adr/0010-metadata-may-diverge-from-stock-v3.md)). How outside docs are referenced is not designed yet.
 
-Four additive kinds. Existing kinds stay as they are. Each targets objects by name, and resolution fails if a target is missing, the same way Relationships are checked today.
+These kinds are additive. Existing kinds stay as they are. Where a kind targets objects by name, resolution fails if a target is missing, the same way Relationships are checked today.
 
 | Kind | Level | Attaches to | Purpose |
 |---|---|---|---|
@@ -14,6 +14,7 @@ Four additive kinds. Existing kinds stay as they are. Each targets objects by na
 | AgentContext | Subgraph | Model, Command, ObjectType, Relationship | Business meaning and rules, when to use, field (column) definitions, synonyms, relationships, guardrails, outside docs; no example queries |
 | Glossary | Subgraph | Terms linked to models and fields | Shared business vocabulary |
 | AgentPrompt | Subgraph | Server prompts, role-filtered | Reusable MCP prompts |
+| [EntitlementProvider](../adr/0031-mandatory-entitlement-stage.md#proposed-metadata) (Phase 6 proposal) | Supergraph | All auth paths | Validate one source, principal key, session mappings, TTL, size limits and timeout at startup and reload |
 
 ```yaml
 kind: McpConfig            # MokeQL kind, supergraph level

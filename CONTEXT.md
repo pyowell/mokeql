@@ -68,6 +68,17 @@ A `mokeql://` resource (schema, model card, glossary, AgentContext) an agent bro
 **Working set**:
 Stored intermediate results of an agent's queries, kept in memory or as temp tables and readable as resources.
 
+## Permissions
+
+**Principal**:
+The stable identity of an authenticated caller, independent of the selected role and session variables. A verified issuer and subject or a dedicated local identity bound by a trusted launcher identifies the principal ([ADR 0030](docs/adr/0030-selective-mcp-writes.md)).
+
+**Entitlement**:
+A fact about a principal that a permission rule uses to decide access, such as the projects that user belongs to.
+
+**Entitlement provider**:
+The configured authority for a principal's entitlements ([ADR 0031](docs/adr/0031-mandatory-entitlement-stage.md)).
+
 ## Metadata
 
 **MokeQL kind**:
