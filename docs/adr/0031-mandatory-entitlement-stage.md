@@ -268,7 +268,7 @@ Letters refer to this table.
 | F. Document a webhook pilot (optional) | Show how to trial the filters with a trusted webhook and migrate to the mandatory stage. | A and B | The guide demonstrates narrow and empty lists, spoof resistance and provider precedence. |
 | G. Edit permissions (deferred) | Choose the management path and design authorized test-as-user. | E and Paul's UI approval | Reviewed edits validate before publication and every impersonation is attributable. |
 
-Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B #260](https://github.com/pyowell/mokeql/issues/260), [C #261](https://github.com/pyowell/mokeql/issues/261), [D #262](https://github.com/pyowell/mokeql/issues/262), [E #263](https://github.com/pyowell/mokeql/issues/263), [F #264](https://github.com/pyowell/mokeql/issues/264). G is deferred.
+Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B #260](https://github.com/pyowell/mokeql/issues/260), [C #261](https://github.com/pyowell/mokeql/issues/261), [D #262](https://github.com/pyowell/mokeql/issues/262), [E #263](https://github.com/pyowell/mokeql/issues/263), [F #264](https://github.com/pyowell/mokeql/issues/264). [G #280 design](0031/as-built/280-management-path-design.md) awaits Paul's approval before implementation.
 
 ## Notes as built
 
@@ -278,3 +278,4 @@ Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B 
 - [As built: bounded entitlement cache and rollout](0031/as-built/261-entitlement-cache.md)
 - [As built: API entitlement source](0031/as-built/262-api-source.md)
 - [As built: opt-in access audit](0031/as-built/263-access-audit.md)
+- [As built: design for entitlement management and authorized test-as-user](0031/as-built/280-management-path-design.md)
