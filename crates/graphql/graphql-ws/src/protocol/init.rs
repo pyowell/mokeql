@@ -1,8 +1,8 @@
-// MokeQL modified this upstream file: recheck the verified principal and effective Session before WebSocket operations and polls
+// MokeQL modified this upstream file: recheck the verified principal and effective Session before WebSocket operations and polls, scoping model usage for audited rechecks
 use axum::http;
 use engine_types::HttpContext;
 use hasura_authn::{AuthError, ResolvedAuthConfig, authenticate};
-use hasura_authn_core::{SessionError, authorize_identity};
+use hasura_authn_core::{Session, SessionError, authorize_identity};
 use std::collections::HashMap;
 
 use super::types::{ConnectionInitState, InitPayload, ServerMessage};
@@ -159,7 +159,10 @@ fn parse_headers(map: HashMap<String, String>) -> Result<http::HeaderMap, Connec
 
 /// Reuse only an unchanged binding. A changed list cannot be applied to an
 /// already planned subscription. Require a new connection instead.
-pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>) -> bool {
+pub(super) async fn recheck<M: WebSocketMetrics>(
+    connection: &ws::Connection<M>,
+    request: &lang_graphql::http::RawRequest,
+) -> bool {
     if !connection.context.auth_config.has_entitlements() {
         return true;
     }
@@ -173,7 +176,25 @@ pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>)
         connection.send(ws::Message::unauthorized()).await;
         return false;
     };
-    if still_authorized(connection, &headers).await {
+    let check = still_authorized(connection, &headers);
+    let allowed = if connection.context.auth_config.audits_access() {
+        let session = match &*connection.protocol_init_state.read().await {
+            ConnectionInitState::Initialized { session, .. } => session.clone(),
+            ConnectionInitState::NotInitialized => return false,
+        };
+        let context = &connection.context;
+        let operation = Operation {
+            metadata: context.metadata.clone(),
+            schema: context.schema.clone(),
+            headers: headers.clone(),
+            session,
+            request: request.clone(),
+        };
+        OPERATION.scope(operation, check).await
+    } else {
+        check.await
+    };
+    if allowed {
         return true;
     }
     connection.send(ws::Message::forbidden()).await;
@@ -206,4 +227,57 @@ async fn still_authorized<M: WebSocketMetrics>(
     };
     auth.identity.principal() == Some(principal)
         && authorize_identity(&auth.identity, headers).is_ok_and(|current| &current == session)
+}
+
+use std::sync::Arc;
+
+struct Operation {
+    metadata: Arc<metadata_resolve::Metadata>,
+    schema: Arc<lang_graphql::schema::Schema<graphql_schema::GDS>>,
+    headers: http::HeaderMap,
+    session: Session,
+    request: lang_graphql::http::RawRequest,
+}
+
+tokio::task_local! {
+    static OPERATION: Operation;
+}
+
+/// Called only after successful resolution. Initialization has no operation.
+pub fn access_models<T>(
+    tags: impl FnOnce(&metadata_resolve::Metadata, &Session, Vec<Arc<metadata_resolve::Model>>) -> T,
+) -> Option<T> {
+    OPERATION
+        .try_with(|op| {
+            let query = graphql_frontend::parse_query(&op.request.query).ok()?;
+            let normalized = graphql_frontend::normalize_request(
+                &op.schema,
+                &op.session,
+                query,
+                &op.request,
+                &op.metadata.runtime_flags,
+            )
+            .ok()?;
+            let ir = graphql_frontend::build_ir(
+                &op.schema,
+                &op.metadata,
+                &op.session,
+                &op.headers,
+                &normalized,
+            )
+            .ok()?;
+            let models = graphql_ir::get_all_usage_counts_in_query(&ir)
+                .models_used
+                .into_iter()
+                .filter_map(|m| {
+                    op.metadata
+                        .models
+                        .get(&m.model)
+                        .map(|entry| entry.model.clone())
+                })
+                .collect();
+            Some(tags(&op.metadata, &op.session, models))
+        })
+        .ok()
+        .flatten()
 }

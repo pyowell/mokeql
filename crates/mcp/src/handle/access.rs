@@ -1,0 +1,224 @@
+//! Resolve the same role-visible, typed call for the optional access journal.
+//! Never treat client tool names or argument strings as model names.
+use super::{Catalog, Decoded, HeaderMap, McpHeaders, Session, legacy, read_call};
+use metadata_resolve::{Metadata, ModelPredicate, Qualified, RelationshipTarget};
+use open_dds::{
+    query::{
+        Aggregate, BooleanExpression as Expr, ObjectSubSelection, Operand, OrderByElement,
+        RelationshipTarget as Target,
+    },
+    relationships::RelationshipName,
+};
+use std::collections::BTreeSet;
+type Model = Qualified<ModelName>;
+use open_dds::{
+    models::ModelName,
+    query::{Query, QueryRequest},
+};
+
+impl Catalog {
+    pub fn access_models(
+        &self,
+        metadata: &Metadata,
+        session: &Session,
+        headers: &HeaderMap,
+        body: &[u8],
+    ) -> Vec<Qualified<ModelName>> {
+        let role = self.role(&session.role);
+        let headers = McpHeaders::find(headers);
+        let read = if headers
+            .method
+            .is_some_and(|method| method.as_bytes() == b"tools/call")
+        {
+            read_call(role, &role.calls, &headers, body)
+        } else if headers.legacy() {
+            legacy::read_call(role, &role.calls, &headers, body)
+        } else {
+            return Vec::new();
+        };
+        let Ok(Some((_, Some((_, Ok(call)))))) = read else {
+            return Vec::new();
+        };
+        let request = match call.as_ref() {
+            Decoded::Call(c) => &c.request,
+            Decoded::Queries(c) => &c.request,
+            Decoded::Prebuilt(_) => return Vec::new(),
+        };
+        Self::query_models(metadata, request)
+    }
+
+    pub fn query_models(
+        metadata: &Metadata,
+        QueryRequest::V1(request): &QueryRequest,
+    ) -> Vec<Model> {
+        let mut models = Models {
+            metadata,
+            names: BTreeSet::new(),
+        };
+        for query in request.queries.values() {
+            let target = match query {
+                Query::Model(m) => &m.target,
+                Query::ModelAggregate(m) => &m.target,
+                Query::ModelGroups(m) => &m.target,
+                Query::Command(_) => continue,
+            };
+            let model = Qualified::new(target.subgraph.clone(), target.model_name.clone());
+            if !metadata.models.contains_key(&model) {
+                continue;
+            }
+            models.names.insert(model.clone());
+            models.inputs(&model, target.filter.as_ref(), &target.order_by);
+            match query {
+                Query::Model(m) => models.selection(&model, m.selection.values()),
+                Query::ModelAggregate(m) => models.aggregates(&model, m.selection.values()),
+                Query::ModelGroups(m) => models.aggregates(&model, m.selection.values()),
+                Query::Command(_) => {}
+            }
+        }
+        models.names.into_iter().collect()
+    }
+
+    /// Apply the planner's effective filters to either frontend's model set.
+    pub fn access_tags(metadata: &Metadata, session: &Session, models: Vec<Model>) -> Vec<String> {
+        let mut state = plan::PlanState::new();
+        let mut tags = BTreeSet::new();
+        for model in models {
+            tags.insert(tag(&model));
+            if let Ok(view) = plan::get_model(metadata, &model, &session.variables, &mut state) {
+                for predicate in view.permission.filters {
+                    permission(&mut tags, predicate);
+                }
+            }
+        }
+        tags.into_iter().collect()
+    }
+}
+
+fn tag(model: &Model) -> String {
+    format!("{}:{}", model.subgraph, model.name)
+}
+
+fn permission(tags: &mut BTreeSet<String>, predicate: &ModelPredicate) {
+    match predicate {
+        ModelPredicate::And(list) | ModelPredicate::Or(list) => {
+            for item in list {
+                permission(tags, item);
+            }
+        }
+        ModelPredicate::Not(item) => permission(tags, item),
+        ModelPredicate::Relationship {
+            relationship_info,
+            predicate,
+            ..
+        } => {
+            tags.insert(tag(&relationship_info.target_model_name));
+            permission(tags, predicate);
+        }
+        ModelPredicate::UnaryFieldComparison { .. }
+        | ModelPredicate::BinaryFieldComparison { .. } => {}
+    }
+}
+
+// Bounded by the metadata's models. Follow typed relationship names before
+// planning erases them into connector collections shared by distinct models.
+struct Models<'a> {
+    metadata: &'a Metadata,
+    names: BTreeSet<Model>,
+}
+
+impl<'a> Models<'a> {
+    fn related(&mut self, model: &Model, name: &RelationshipName) -> Option<&'a Model> {
+        let source = self.metadata.models.get(model)?;
+        let object = self.metadata.object_types.get(&source.model.data_type)?;
+        let RelationshipTarget::Model(target) = &object.relationship_fields.get(name)?.target
+        else {
+            return None;
+        };
+        self.names.insert(target.model_name.clone());
+        Some(&target.model_name)
+    }
+
+    fn target(&mut self, model: &Model, target: &Target) -> Option<&'a Model> {
+        let next = self.related(model, &target.relationship_name)?;
+        self.inputs(next, target.filter.as_ref(), &target.order_by);
+        Some(next)
+    }
+
+    fn selection<'b>(
+        &mut self,
+        model: &Model,
+        fields: impl Iterator<Item = &'b ObjectSubSelection>,
+    ) {
+        for field in fields {
+            match field {
+                ObjectSubSelection::Relationship(rel) => {
+                    if let Some(next) = self.target(model, &rel.target)
+                        && let Some(fields) = &rel.selection
+                    {
+                        self.selection(next, fields.values());
+                    }
+                }
+                ObjectSubSelection::RelationshipAggregate(rel) => {
+                    if let Some(next) = self.target(model, &rel.target) {
+                        self.aggregates(next, rel.selection.values());
+                    }
+                }
+                ObjectSubSelection::Field(_) => {}
+            }
+        }
+    }
+
+    fn aggregates<'b>(&mut self, model: &Model, values: impl Iterator<Item = &'b Aggregate>) {
+        for operand in values.filter_map(|a| a.operand.as_ref()) {
+            self.operand(model, operand);
+        }
+    }
+
+    fn inputs(&mut self, model: &Model, filter: Option<&Expr>, order: &[OrderByElement]) {
+        for item in order {
+            self.operand(model, &item.operand);
+        }
+        if let Some(expr) = filter {
+            self.filter(model, expr);
+        }
+    }
+
+    fn operand(&mut self, model: &Model, operand: &Operand) {
+        let (target, nested) = match operand {
+            Operand::Field(_) => return,
+            Operand::Relationship(r) => (&r.target, r.nested.as_deref()),
+            Operand::RelationshipAggregate(r) => (&r.target, r.aggregate.operand.as_ref()),
+        };
+        if let Some(next) = self.target(model, target)
+            && let Some(nested) = nested
+        {
+            self.operand(next, nested);
+        }
+    }
+
+    fn filter(&mut self, model: &Model, expr: &Expr) {
+        match expr {
+            Expr::And(items) | Expr::Or(items) => {
+                for e in items {
+                    self.filter(model, e);
+                }
+            }
+            Expr::Not(e) => self.filter(model, e),
+            Expr::IsNull(op) | Expr::Comparison { operand: op, .. } => self.operand(model, op),
+            Expr::Relationship {
+                relationship_name,
+                predicate,
+                ..
+            } => {
+                if let Some(next) = self.related(model, relationship_name) {
+                    self.filter(next, predicate);
+                }
+            }
+            Expr::Exists { operand, .. } => {
+                if let Some(op) = operand {
+                    self.operand(model, op);
+                }
+            }
+        }
+    }
+}

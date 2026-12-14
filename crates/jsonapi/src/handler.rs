@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: converts the raw rows of a query result into typed RowSets (ADR 0014 step 2)
+// MokeQL modified this upstream file: converts the raw rows of a query result into typed RowSets (ADR 0014 step 2) and exposes typed access audit targets
 use std::sync::Arc;
 
 use super::parse;
@@ -91,6 +91,30 @@ pub async fn handler_internal(
                 },
             )
         }
+    }
+}
+
+impl Catalog {
+    /// Only a role-visible route can contribute a query to the access audit.
+    pub fn access_query(
+        &self,
+        session: &Session,
+        method: &Method,
+        uri: &Uri,
+    ) -> Option<open_dds::query::QueryRequest> {
+        let state = self.state_per_role.get(&session.role)?;
+        let model = validate_route(state, uri)?;
+        let params = jsonapi_library::query::Query::from_params(uri.query().unwrap_or_default());
+        let ir = parse::create_query_ir(
+            model,
+            &state.object_types,
+            method,
+            uri,
+            &mut RelationshipTree::default(),
+            &params,
+        )
+        .ok()?;
+        Some(ir.query_request)
     }
 }
 

@@ -1588,3 +1588,108 @@ async fn subscription_polls_reuse_the_grants_until_the_generation_retires() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn access_audit_tracks_publication_and_failed_reload_keeps_the_writer() {
+    let engine = Engine::with_auth(&graph(), &entitlement_fixture::jwt_config(true)).await;
+    let mut socket = engine.connect().await;
+    let discovery = || {
+        let mut request = mcp("tools/list", json!({}));
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", entitlement_fixture::token(1))
+                .parse()
+                .unwrap(),
+        );
+        request
+    };
+    let mut input = graph();
+    input["supergraph"] = json!({"objects":[{
+        "kind":"EntitlementProvider","version":"v1","definition":{
+            "name":"membership","key":"principal.userId","source":{"file":{"path":"access.json"}},
+            "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
+        }
+    }]});
+    let file = engine.files.path().join("access.json");
+    fs::write(&file, r#"{"user-7":[{"region":"east"}]}"#).unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let checkpoint = tempfile::NamedTempFile::new().unwrap();
+    engine.reload(&input, 2).await;
+    let before = socket.request(discovery()).await;
+    assert_eq!(before.status(), 200);
+    let off = input.clone();
+    input["supergraph"]["objects"][0]["definition"]["accessAudit"] =
+        json!({"journal":log.path(),"checkpoint":checkpoint.path()});
+    engine.reload(&input, 3).await;
+    assert_eq!(socket.request(discovery()).await.body(), before.body());
+    let mut invalid = input.clone();
+    invalid["supergraph"]["objects"][0]["definition"]["accessAudit"]["checkpoint"] =
+        json!(log.path());
+    engine.replace(invalid.to_string());
+    engine.signal(Signal::HUP);
+    engine.wait_for("metadata reload failed", 1).await;
+    assert_eq!(socket.request(discovery()).await.body(), before.body());
+    fs::write(&file, r#"{"user-7":[{"region":"west"}]}"#).unwrap();
+    engine.replace(input.to_string());
+    engine.signal(Signal::HUP);
+    engine.wait_for("published metadata generation 4 ", 1).await;
+    assert_eq!(socket.request(discovery()).await.body(), before.body());
+    engine.reload(&off, 5).await;
+    assert_eq!(socket.request(discovery()).await.body(), before.body());
+    let records: Vec<Value> = fs::read_to_string(log.path())
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["metadata_version"], 3);
+    assert_eq!(records[1]["metadata_version"], 3);
+    assert_eq!(records[2]["metadata_version"], 4);
+    assert_eq!(records[0]["digest"], records[1]["digest"]);
+    assert_ne!(records[0]["digest"], records[2]["digest"]);
+    assert!(!json!(records).to_string().contains("west"));
+}
+
+#[tokio::test]
+async fn access_audit_tags_websocket_operations_after_initialization() {
+    let mut input = graph();
+    let _connector = connector(&mut input).await;
+    let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
+    fs::write(
+        engine.files.path().join("access.json"),
+        r#"{"user-7":[{"region":"east"}]}"#,
+    )
+    .unwrap();
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let checkpoint = tempfile::NamedTempFile::new().unwrap();
+    input["supergraph"] = json!({"objects":[{
+        "kind":"EntitlementProvider","version":"v1","definition":{
+            "name":"membership","key":"principal.userId","source":{"file":{"path":"access.json"}},
+            "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}],
+            "accessAudit":{"journal":log.path(),"checkpoint":checkpoint.path()}
+        }
+    }]});
+    engine.reload(&input, 2).await;
+    let mut ws = upgrade(&engine).await;
+    let ack = exchange(
+        &mut ws,
+        json!({"type":"connection_init","payload":{"headers":{
+            "authorization":format!("Bearer {}",entitlement_fixture::token(1))
+        }}}),
+    )
+    .await;
+    assert_eq!(ack["type"], "connection_ack");
+    let answer = exchange(
+        &mut ws,
+        json!({"type":"subscribe","id":"one","payload":{"query":"{ notes { id } }"}}),
+    )
+    .await;
+    assert_eq!(answer["type"], "next", "{answer}");
+    let records: Vec<Value> = fs::read_to_string(log.path())
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(records[0]["models"], json!([]));
+    assert_eq!(records[1]["models"], json!(["default:Notes"]));
+}

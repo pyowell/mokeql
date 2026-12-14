@@ -2,14 +2,14 @@
 //! irrevocably disables its sender, even if a stalled fsync later succeeds.
 use super::{Error, Outcome, Record};
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-const DEADLINE: Duration = Duration::from_secs(2);
-const MAX_LINE: usize = 16 * 1024;
+pub(super) const DEADLINE: Duration = Duration::from_secs(2);
+pub(super) const MAX_LINE: usize = 16 * 1024;
 
 pub(super) struct Writer {
     sender: Option<SyncSender<Vec<u8>>>,
@@ -25,7 +25,7 @@ impl Writer {
         let (reply, ack) = sync_channel(1);
         let worker = thread::Builder::new()
             .spawn(move || {
-                let Ok((mut files, pending)) = Files::open(&log, &checkpoint) else {
+                let Ok((mut files, pending)) = Files::open(&log, &checkpoint, Kind::Write) else {
                     return;
                 };
                 if ready.send(pending).is_err() {
@@ -84,7 +84,13 @@ impl Drop for Writer {
     }
 }
 
-struct Files {
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Write,
+    Access,
+}
+
+pub(super) struct Files {
     log_path: PathBuf,
     checkpoint_path: PathBuf,
     log: File,
@@ -128,11 +134,43 @@ fn verify_file(_: &Path, _: &File, _: u64) -> io::Result<()> {
 }
 
 impl Files {
-    fn open(log_path: &Path, checkpoint_path: &Path) -> io::Result<(Self, Option<Record>)> {
+    pub(super) fn open(
+        log_path: &Path,
+        checkpoint_path: &Path,
+        kind: Kind,
+    ) -> io::Result<(Self, Option<Record>)> {
         let log = locked(log_path)?;
         let checkpoint = locked(checkpoint_path)?;
-        let mut checks = BufReader::new(&checkpoint);
-        let mut reader = BufReader::new(&log);
+        let (bytes, checkpoints, torn, pending) = Self::scan(&log, &checkpoint, kind)?;
+        Ok((
+            Self {
+                log_path: log_path.to_owned(),
+                checkpoint_path: checkpoint_path.to_owned(),
+                log,
+                checkpoint,
+                bytes,
+                checkpoints,
+                torn,
+            },
+            pending,
+        ))
+    }
+
+    pub(super) fn validate_access(&mut self) -> io::Result<()> {
+        self.verify()?;
+        self.log.rewind()?;
+        self.checkpoint.rewind()?;
+        Self::scan(&self.log, &self.checkpoint, Kind::Access)?;
+        self.verify()
+    }
+
+    fn scan(
+        log: &File,
+        checkpoint: &File,
+        kind: Kind,
+    ) -> io::Result<(u64, u64, bool, Option<Record>)> {
+        let mut checks = BufReader::new(checkpoint);
+        let mut reader = BufReader::new(log);
         let mut line = Vec::new();
         let mut pending = None;
         let mut bytes = 0;
@@ -164,9 +202,16 @@ impl Files {
             {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            let record: Record = serde_json::from_slice(&line)?;
-            if !matches!(record.outcome, Outcome::Denied) {
-                pending = record.still_open().then_some(record);
+            match kind {
+                Kind::Write => {
+                    let record: Record = serde_json::from_slice(&line)?;
+                    if !matches!(record.outcome, Outcome::Denied) {
+                        pending = record.still_open().then_some(record);
+                    }
+                }
+                Kind::Access => {
+                    serde_json::from_slice::<super::access::Record>(&line)?;
+                }
             }
             bytes += count as u64;
             checkpoints += 32;
@@ -174,21 +219,10 @@ impl Files {
         if !torn && available != checkpoints {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok((
-            Self {
-                log_path: log_path.to_owned(),
-                checkpoint_path: checkpoint_path.to_owned(),
-                log,
-                checkpoint,
-                bytes,
-                checkpoints,
-                torn,
-            },
-            pending,
-        ))
+        Ok((bytes, checkpoints, torn, pending))
     }
 
-    fn verify(&self) -> io::Result<()> {
+    pub(super) fn verify(&self) -> io::Result<()> {
         if self.torn {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -196,7 +230,7 @@ impl Files {
         verify_file(&self.checkpoint_path, &self.checkpoint, self.checkpoints)
     }
 
-    fn append(&mut self, line: &[u8]) -> io::Result<()> {
+    pub(super) fn append(&mut self, line: &[u8]) -> io::Result<()> {
         self.verify()?;
         self.log.write_all(line)?;
         self.log.sync_all()?;

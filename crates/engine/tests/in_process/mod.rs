@@ -139,7 +139,12 @@ pub async fn serve(app: Router) -> SocketAddr {
 
 /// The subgraphs of every file, in order, under one version, as the engine's tests compose
 /// them, with the `custom` data connector's URL replaced and `objects` added to the first.
-fn compose_metadata(dir: &Path, files: &[&str], connector_url: &str, objects: &[Value]) -> String {
+pub fn compose_metadata(
+    dir: &Path,
+    files: &[&str],
+    connector_url: &str,
+    objects: &[Value],
+) -> String {
     let mut version = None;
     let mut subgraphs = Vec::new();
     for file in files {

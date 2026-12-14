@@ -1,3 +1,5 @@
+// MokeQL modified this upstream file: exposes operation model usage to the opt-in access audit
+pub use protocol::init::access_models;
 pub(crate) mod metrics;
 pub(crate) mod poller;
 pub(crate) mod protocol;

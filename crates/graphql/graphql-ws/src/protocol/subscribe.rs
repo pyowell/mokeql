@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: hands the connector's raw rows to process_response (ADR 0014 step 2) and rechecks entitlements before operations and subscription fetches
+// MokeQL modified this upstream file: hands the connector's raw rows to process_response (ADR 0014 step 2) and rechecks entitlements before operations and subscription fetches with audit context
 use super::types::{ConnectionInitState, OperationId, ServerMessage};
 use crate::metrics::WebSocketMetrics;
 use crate::poller;
@@ -54,7 +54,7 @@ pub async fn handle_subscribe<M: WebSocketMetrics>(
                     operation_id.0.clone(),
                 );
                 Box::pin(async {
-                    if !super::init::recheck(&connection).await {
+                    if !super::init::recheck(&connection, &payload).await {
                         return Ok(());
                     }
                     match *connection.protocol_init_state.read().await {
@@ -431,7 +431,7 @@ async fn execute<M: WebSocketMetrics>(
 
                     // A loop to periodically wait for the polling interval, then fetch data from NDC.
                     loop {
-                        if !super::init::recheck(connection).await {
+                        if !super::init::recheck(connection, &raw_request).await {
                             break;
                         }
                         let result: Result<_, execute::FieldError> = tracer
