@@ -40,7 +40,7 @@ pub trait EntitlementResolver: Send + Sync {
 }
 
 const USER_ID: &str = "x-mokeql-user-id";
-pub(super) const MARKER: &str = "x-mokeql-token-marker";
+pub(super) use super::webhook::TOKEN_MARKER_FIELD as MARKER;
 
 /// No policy may fall back to caller or authentication variables.
 #[derive(Default, Clone, Copy)]
@@ -58,45 +58,6 @@ pub struct EntitlementStage {
 }
 
 impl EntitlementStage {
-    pub(super) fn webhook_marker(
-        response: &mut super::AuthenticateResponse,
-        emulate: Option<&super::Role>,
-    ) -> Result<Option<TokenMarker>, Denied> {
-        let Identity::Specific {
-            principal,
-            default_role,
-            allowed_roles,
-        } = &mut response.identity
-        else {
-            return Err(Denied);
-        };
-        let role = allowed_roles.get_mut(default_role).ok_or(Denied)?;
-        let marker = role
-            .session_variables
-            .remove(&MARKER.parse::<SessionVariableName>().unwrap())
-            .map(|value| {
-                let id = value
-                    .as_str()
-                    .filter(|s| {
-                        !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
-                    })
-                    .ok_or(Denied)?;
-                Ok::<_, Denied>(TokenMarker::Webhook(id.to_owned()))
-            })
-            .transpose()?;
-        // Explicit webhook baggage is arbitrary, and may echo grant values
-        // under unrelated names. Only validated trace mappings may propagate.
-        response.baggage.clear();
-        if Some(&*default_role) == emulate {
-            response.identity = Identity::RoleEmulationEnabled(
-                default_role.clone(),
-                principal.take(),
-                std::collections::HashMap::new(),
-            );
-        }
-        Ok(marker)
-    }
-
     pub(super) async fn apply(
         &self,
         identity: &mut Identity,
@@ -227,10 +188,12 @@ impl ResolvedAuthConfig {
                         .to_string()
                         .trim()
                         .to_ascii_lowercase();
-                    matches!(key.as_str(), USER_ID | mokeql_brand::PRINCIPAL_FIELD | MARKER)
-                        || stage
-                            .targets
-                            .contains(&key.parse::<SessionVariableName>().unwrap())
+                    matches!(
+                        key.as_str(),
+                        USER_ID | mokeql_brand::PRINCIPAL_FIELD | MARKER
+                    ) || stage
+                        .targets
+                        .contains(&key.parse::<SessionVariableName>().unwrap())
                 })
         {
             return Err(

@@ -926,9 +926,8 @@ async fn authenticate_mode<const WITH_STAGE: bool>(
     flags: AuthConfigFlags,
     emulate: Option<&Role>,
 ) -> Result<(AuthenticateResponse, Option<entitlements::TokenMarker>), AuthError> {
-    // The webhook normally discards variables on emulation. With a provider
-    // extract its trusted marker first, then enable emulation.
-    let hook_emulation = if WITH_STAGE { None } else { emulate };
+    let mut marker = None;
+    let capture = WITH_STAGE.then_some(&mut marker);
     let mut response = match auth_mode {
         PossibleAuthModeConfig::V1V2(AuthModeConfig::NoAuth(config))
         | PossibleAuthModeConfig::V3V4(AuthModeConfigV3::NoAuth(config)) => {
@@ -965,18 +964,18 @@ async fn authenticate_mode<const WITH_STAGE: bool>(
             return Ok((AuthenticateResponse::new(identity), marker));
         }
         PossibleAuthModeConfig::V1V2(AuthModeConfig::Webhook(config)) => {
-            webhook::authenticate_request(client, config, headers, hook_emulation).await?
+            webhook::authenticate_request(client, config, headers, emulate, capture).await?
         }
         PossibleAuthModeConfig::V3V4(AuthModeConfigV3::Webhook(config)) => {
-            webhook::authenticate_request_v2(client, config, headers, hook_emulation).await?
+            webhook::authenticate_request_v2(client, config, headers, emulate, capture).await?
         }
     };
-    let marker = if WITH_STAGE {
-        entitlements::EntitlementStage::webhook_marker(&mut response, emulate)?
-    } else {
-        None
-    };
-    Ok((response, marker))
+    if WITH_STAGE {
+        // Explicit webhook baggage may echo grants under unrelated names.
+        // Only validated trace mappings may propagate.
+        response.baggage.clear();
+    }
+    Ok((response, marker.map(entitlements::TokenMarker::Webhook)))
 }
 
 impl ResolvedAuthConfig {

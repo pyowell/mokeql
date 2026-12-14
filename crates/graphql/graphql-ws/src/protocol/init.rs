@@ -164,6 +164,10 @@ pub(super) async fn recheck<M: WebSocketMetrics>(connection: &ws::Connection<M>)
         return true;
     }
     let state = connection.protocol_init_state.read().await;
+    if matches!(*state, ConnectionInitState::NotInitialized) {
+        connection.send(ws::Message::unauthorized()).await;
+        return false;
+    }
     if still_authorized(&connection.context, &state).await {
         return true;
     }

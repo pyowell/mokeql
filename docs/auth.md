@@ -26,12 +26,17 @@ and MCP catalogs keep their current behavior.
 
 ## Webhook and local identity
 
-Both webhook formats must return a trusted `x-mokeql-principal` with
-`issuer` and `subject`. A hook can also return `x-mokeql-token-marker`, an
+For either webhook format, set `principalIssuer` in the webhook configuration.
+It must differ from every JWT issuer. Return `x-mokeql-principal` with a
+`subject` only. An optional response `issuer` must match the configured value.
+Without a configured issuer the hook cannot establish a principal.
+
+A hook can also return the exact response field `x-mokeql-token-marker`, an
 opaque, nonblank string of up to 512 UTF-8 bytes without control characters.
 Change it when the token changes. Omit it if unavailable. Never echo client
 headers into either field. A configured stage rejects client marker headers
-before forwarding to the hook and discards explicit webhook baggage.
+before forwarding to the hook and discards explicit webhook baggage. It
+rejects variable aliases for either reserved response field.
 
 With a provider, a missing principal or failed or incomplete resolution
 denies the request. HTTP noAuth and [stdio](mcp-stdio.md) have no trusted

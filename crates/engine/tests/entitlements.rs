@@ -186,7 +186,7 @@ fn targets_cannot_select_roles_or_identity_or_escape_into_baggage() {
 async fn webhook_marker_is_trusted_and_separate_even_during_role_emulation() {
     for emulated in [false, true] {
         let mut reply = json!({"x-mokeql-role":"user", "x-mokeql-projects":[7,9],
-            "x-mokeql-principal":{"issuer":"directory","subject":"user-7"}});
+            "x-mokeql-principal":{"subject":"user-7"}});
         if emulated {
             reply["x-mokeql-token-marker"] = json!("revision-1");
         }
@@ -197,9 +197,9 @@ async fn webhook_marker_is_trusted_and_separate_even_during_role_emulation() {
         .await;
         let url = format!("http://{address}/");
         let config = if emulated {
-            json!({"version":"v1","definition":{"allowRoleEmulationBy":"user","mode":{"webhook":{"method":"Get","url":url}}}})
+            json!({"version":"v1","definition":{"allowRoleEmulationBy":"user","mode":{"webhook":{"method":"Get","principalIssuer":"directory","url":url}}}})
         } else {
-            json!({"version":"v3","definition":{"mode":{"webhook":{"method":"GET","url":{"value":url}}}}})
+            json!({"version":"v3","definition":{"mode":{"webhook":{"method":"GET","principalIssuer":"directory","url":{"value":url}}}}})
         };
         let markers = Markers::default();
         let engine = state(
@@ -214,12 +214,46 @@ async fn webhook_marker_is_trusted_and_separate_even_during_role_emulation() {
         let vars = session(&engine, &headers).await;
         assert_eq!(vars["x-mokeql-projects"]["Parsed"], json!([7]));
         assert!(vars.get("x-mokeql-token-marker").is_none());
+        assert!(vars.get("x-mokeql-principal").is_none());
         assert_eq!(
             markers.0.lock().unwrap().as_slice(),
             &[emulated.then(|| TokenMarker::Webhook("revision-1".into()))]
         );
         headers.insert("x-mokeql-token-marker", "spoof".parse().unwrap());
         assert!(authorize(&engine, &headers).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn webhook_variables_cannot_supply_reserved_fields() {
+    for (name, value) in [
+        (" X-MokeQL-Principal ", json!({"subject":"another"})),
+        (" X-MokeQL-Token-Marker ", json!("forged")),
+        ("x-mo\u{212a}eql-token-marker", json!("forged")),
+        ("x-mokeql-token-marker", Value::Null),
+        ("x-mokeql-token-marker", json!(" ")),
+        (
+            "x-mokeql-principal",
+            json!({"issuer":"foreign","subject":"user-7"}),
+        ),
+    ] {
+        let mut reply = json!({"x-mokeql-role":"user","x-mokeql-principal":{"subject":"user-7"}});
+        reply[name] = value;
+        let address = in_process::serve(axum::Router::new().route(
+            "/",
+            axum::routing::get(move || async move { axum::Json(reply) }),
+        ))
+        .await;
+        let config = json!({"version":"v3","definition":{"mode":{"webhook":{
+            "method":"GET","principalIssuer":"directory","url":{"value":format!("http://{address}")}
+        }}}});
+        let engine = state(&config, Some(stage()));
+        assert!(
+            authorize(&engine, &axum::http::HeaderMap::new())
+                .await
+                .is_err(),
+            "{name}"
+        );
     }
 }
 
@@ -245,7 +279,7 @@ mod websocket {
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >;
 
-    async fn connect(revoked: &Arc<AtomicBool>, guest: bool, metadata: &str) -> Socket {
+    async fn open(revoked: &Arc<AtomicBool>, metadata: &str) -> Socket {
         let stage =
             EntitlementStage::new(1, ["x-mokeql-projects"], Revocable(revoked.clone())).unwrap();
         let mut config = jwt_config(true);
@@ -271,11 +305,15 @@ mod websocket {
             "sec-websocket-protocol",
             "graphql-transport-ws".parse().unwrap(),
         );
-        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+
+    async fn connect(revoked: &Arc<AtomicBool>, guest: bool, metadata: &str) -> Socket {
+        let mut socket = open(revoked, metadata).await;
         let headers = if guest {
             json!({"x-mokeql-auth-mode":"guest"})
         } else {
-            json!({"authorization":format!("Bearer {}",token(1))})
+            json!({"authorization":format!("Bearer {}",token(1)), "x-mokeql-projects":"[9]"})
         };
         socket
             .send(Message::text(
@@ -311,6 +349,65 @@ mod websocket {
             ))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn subscribe_before_init_is_unauthorized() {
+        let revoked = Arc::new(AtomicBool::new(false));
+        let mut socket = open(&revoked, include_str!("mokeql_names/metadata.json")).await;
+        subscribe(&mut socket, "{ __typename }").await;
+        let Some(Ok(Message::Close(Some(frame)))) = socket.next().await else {
+            panic!("expected a protocol close");
+        };
+        assert_eq!(u16::from(frame.code), 4401);
+        assert_eq!(frame.reason, "Unauthorized");
+    }
+
+    #[tokio::test]
+    async fn connection_init_cannot_widen_the_planned_membership_filter() {
+        let observed = Arc::new(std::sync::OnceLock::new());
+        let captured = observed.clone();
+        let address = in_process::serve(axum::Router::new().route(
+            "/query",
+            axum::routing::post(move |axum::Json(request): axum::Json<Value>| async move {
+                captured.set(request).unwrap();
+                axum::Json(json!([{"rows":[]}]))
+            }),
+        ))
+        .await;
+        let mut graph: Value = serde_json::from_str(include_str!(
+            "execute/session_variables/json_enabled/array_session_variable/metadata.json"
+        ))
+        .unwrap();
+        let mut schema: Value = serde_json::from_str(include_str!(
+            "execute/common_metadata/postgres_connector_ndc_v01_schema.json"
+        ))
+        .unwrap();
+        let objects = graph["subgraphs"][0]["objects"].as_array_mut().unwrap();
+        for object in &mut *objects {
+            if object["kind"] == "ModelPermissions" {
+                object["definition"]["permissions"][0]["select"]["filter"]["fieldComparison"]["value"]
+                    ["sessionVariable"] = json!("x-mokeql-projects");
+            }
+        }
+        let connector = schema["subgraphs"][0]["objects"].as_array_mut().unwrap();
+        connector[0]["definition"]["url"]["singleUrl"]["value"] =
+            json!(format!("http://{address}"));
+        objects.append(connector);
+
+        let revoked = Arc::new(AtomicBool::new(false));
+        let mut socket = connect(&revoked, false, &graph.to_string()).await;
+        subscribe(&mut socket, "{ AuthorMany { author_id } }").await;
+        let message = socket.next().await.unwrap().unwrap();
+        let result: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        assert_eq!(
+            result["payload"]["data"]["AuthorMany"],
+            json!([]),
+            "{result}"
+        );
+        // The token grants [7, 9], connection_init sent [9], and the stage grants [7].
+        let predicate = &observed.get().unwrap()["query"]["predicate"];
+        assert_eq!(predicate["value"]["value"], json!([7]), "{predicate}");
     }
 
     #[tokio::test]
