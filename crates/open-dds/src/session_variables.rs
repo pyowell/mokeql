@@ -43,7 +43,18 @@ pub use mokeql_brand::PRINCIPAL_FIELD;
 impl SessionVariableName {
     /// Serde can supply unnormalized keys without going through FromStr.
     pub fn is_principal(&self) -> bool {
-        self.0.trim().eq_ignore_ascii_case(PRINCIPAL_FIELD)
+        let name = self.0.trim();
+        // Match FromStr without allocating on requests. Unicode lowercasing
+        // agrees with ASCII case folding for ASCII input.
+        if name.len() < PRINCIPAL_FIELD.len() {
+            return false;
+        }
+        if name.is_ascii() {
+            return name.eq_ignore_ascii_case(PRINCIPAL_FIELD);
+        }
+        name.chars()
+            .flat_map(char::to_lowercase)
+            .eq(PRINCIPAL_FIELD.chars())
     }
 }
 
@@ -84,6 +95,21 @@ mod tests {
     use serde_json;
 
     use super::*;
+
+    #[test]
+    fn reserved_principal_matches_normalized_session_variable_names() {
+        // The Kelvin sign lowercases to ASCII k.
+        let raw = " X-MO\u{212a}EQL-Principal ";
+        let key: SessionVariableName = serde_json::from_value(serde_json::json!(raw)).unwrap();
+        assert!(key.is_principal());
+        assert!(raw.parse::<SessionVariableName>().unwrap().is_principal());
+        assert!(
+            !"x-mokeql-principal-id"
+                .parse::<SessionVariableName>()
+                .unwrap()
+                .is_principal()
+        );
+    }
 
     #[test]
     fn serialize_and_deserialize_session_variable() {

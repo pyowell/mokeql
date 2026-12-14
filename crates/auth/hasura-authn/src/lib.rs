@@ -370,11 +370,16 @@ pub enum Error {
     #[error("Invalid URL for auth webhook: {0}")]
     InvalidAuthWebhookUrl(String),
     #[error(
-        "Webhook principalIssuer must be nonblank, at most 512 bytes and free of control characters"
+        "Webhook principalIssuer must be nonblank, at most 512 bytes and free of control characters and surrounding whitespace"
     )]
     InvalidPrincipalIssuer,
-    #[error("Webhook principalIssuer must differ from every configured JWT issuer")]
+    #[error("Each auth mode must use a distinct JWT issuer or webhook principalIssuer")]
     PrincipalIssuerCollision,
+    #[error(
+        "{} is reserved and cannot be a JWT claim mapping target",
+        mokeql_brand::PRINCIPAL_FIELD
+    )]
+    ReservedPrincipal,
     #[error("{0}")]
     AuthConfigWarningsAsErrors(SeparatedBy<Warning>),
     #[error("Duplicate alternative mode identifier: '{0}'")]
@@ -595,8 +600,29 @@ fn resolve_auth_config_flags(flags: &open_dds::flags::OpenDdFlags) -> AuthConfig
     }
 }
 
-fn validate_webhook_issuers(auth_config: &AuthConfig) -> Result<(), Error> {
-    let mut jwt_issuers = std::collections::HashSet::<&str>::new();
+// Compare configuration only. Verified principals retain the exact issuer.
+fn issuer_namespace(issuer: &str) -> &str {
+    let trimmed = issuer.trim();
+    trimmed.strip_suffix('/').unwrap_or(trimmed)
+}
+
+fn validate_principal_config(auth_config: &AuthConfig) -> Result<(), Error> {
+    let mut issuers = std::collections::HashSet::new();
+    for jwt in jwt_modes(auth_config) {
+        if let jwt::JWTClaimsConfig::Locations(map) = &jwt.claims_config
+            && map
+                .custom_claims
+                .keys()
+                .any(SessionVariableName::is_principal)
+        {
+            return Err(Error::ReservedPrincipal);
+        }
+        if let Some(issuer) = jwt.issuer.as_deref()
+            && !issuers.insert(issuer_namespace(issuer))
+        {
+            return Err(Error::PrincipalIssuerCollision);
+        }
+    }
     let mut webhook_issuers = Vec::<&str>::new();
     match auth_config {
         AuthConfig::V1(AuthConfigV1 { mode, .. }) | AuthConfig::V2(AuthConfigV2 { mode }) => {
@@ -616,21 +642,17 @@ fn validate_webhook_issuers(auth_config: &AuthConfig) -> Result<(), Error> {
                 .flatten()
                 .map(|alt| &alt.config);
             for mode in std::iter::once(&config.mode).chain(alternatives) {
-                match mode {
-                    AuthModeConfigV3::Jwt(jwt) => jwt_issuers.extend(jwt.issuer.as_deref()),
-                    AuthModeConfigV3::Webhook(hook) => {
-                        webhook_issuers.extend(hook.principal_issuer())
-                    }
-                    AuthModeConfigV3::NoAuth(_) => (),
+                if let AuthModeConfigV3::Webhook(hook) = mode {
+                    webhook_issuers.extend(hook.principal_issuer());
                 }
             }
         }
     }
     for issuer in webhook_issuers {
-        if !Principal::valid_part(issuer) {
+        if !Principal::valid_part(issuer) || issuer != issuer.trim() {
             return Err(Error::InvalidPrincipalIssuer);
         }
-        if jwt_issuers.contains(issuer) {
+        if !issuers.insert(issuer_namespace(issuer)) {
             return Err(Error::PrincipalIssuerCollision);
         }
     }
@@ -638,7 +660,7 @@ fn validate_webhook_issuers(auth_config: &AuthConfig) -> Result<(), Error> {
 }
 
 fn validate_auth_config(auth_config: &AuthConfig) -> Result<Vec<Warning>, Error> {
-    validate_webhook_issuers(auth_config)?;
+    validate_principal_config(auth_config)?;
     let mut warnings = vec![];
     match auth_config {
         AuthConfig::V1(_) => warnings.push(Warning::PleaseUpgradeV1ToV4),
@@ -1010,8 +1032,59 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::{io::Write, path::PathBuf};
 
+    fn resolve_error(config: &serde_json::Value) -> super::Error {
+        let parsed = super::parse_auth_config(&config.to_string()).unwrap();
+        super::resolve_auth_config(parsed, &Default::default()).unwrap_err()
+    }
+
     #[test]
-    fn webhook_principal_issuer_must_be_distinct_from_every_jwt_issuer() {
+    fn webhook_principal_issuer_rejects_surrounding_whitespace_in_every_version() {
+        use serde_json::json;
+        for version in ["v1", "v2", "v3", "v4"] {
+            let mut hook = match version {
+                "v1" | "v2" => json!({"method":"Post","url":"https://hook.example"}),
+                _ => json!({"method":"POST","url":{"value":"https://hook.example"}}),
+            };
+            for issuer in [" directory", "directory\u{a0}"] {
+                hook["principalIssuer"] = json!(issuer);
+                let config = json!({"version":version,"definition":{"mode":{"webhook":hook}}});
+                assert_eq!(
+                    resolve_error(&config),
+                    super::Error::InvalidPrincipalIssuer,
+                    "{version}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn jwt_locations_cannot_map_the_reserved_principal_at_load() {
+        use serde_json::json;
+        for key in ["x-mokeql-principal", " X-MO\u{212a}EQL-Principal "] {
+            let jwt = json!({"jwt":{
+                "key":{"jwkFromUrl":"https://jwt.example/keys"},
+                "tokenLocation":{"type":"BearerAuthorization"},
+                "claimsConfig":{"locations":{
+                    "x-mokeql-default-role":{"literal":"reader"},
+                    "x-mokeql-allowed-roles":{"literal":["reader"]},
+                    (key):{"path":{"path":"/sub"}}
+                }}
+            }});
+            let fixed = json!({"noAuth":{"role":"reader","sessionVariables":{}}});
+            for (primary, alternative) in [(&jwt, &fixed), (&fixed, &jwt)] {
+                let config = json!({"version":"v4","definition":{
+                    "mode":primary,
+                    "alternativeModes":[{"identifier":"other","config":alternative}]
+                }});
+                let error = resolve_error(&config);
+                assert_eq!(error, super::Error::ReservedPrincipal);
+                assert!(error.to_string().contains("x-mokeql-principal"));
+            }
+        }
+    }
+
+    #[test]
+    fn principal_issuers_must_be_distinct_across_auth_modes() {
         use serde_json::json;
         let jwt = json!({"jwt":{
             "issuer":"https://jwt.example",
@@ -1024,7 +1097,19 @@ mod tests {
             "method":"POST","url":{"value":"https://hook.example"},
             "principalIssuer":"https://jwt.example"
         }});
+        let mut padded_jwt = jwt.clone();
+        padded_jwt["jwt"]["issuer"] = json!(" https://jwt.example/ ");
+        let mut slash_hook = hook.clone();
+        slash_hook["webhook"]["principalIssuer"] = json!("https://jwt.example/");
         for modes in [
+            [&jwt, &padded_jwt, &fixed],
+            [&hook, &fixed, &slash_hook],
+            [&padded_jwt, &fixed, &hook],
+            [&fixed, &slash_hook, &jwt],
+            [&fixed, &hook, &hook],
+            [&jwt, &jwt, &fixed],
+            [&fixed, &jwt, &jwt],
+            [&hook, &fixed, &hook],
             [&jwt, &hook, &fixed],
             [&hook, &fixed, &jwt],
             [&fixed, &jwt, &hook],
@@ -1036,11 +1121,17 @@ mod tests {
                     {"identifier":"second","config":modes[2]}
                 ]
             }});
-            let parsed = super::parse_auth_config(&config.to_string()).unwrap();
-            let error = super::resolve_auth_config(parsed, &Default::default()).unwrap_err();
-            assert_eq!(error, super::Error::PrincipalIssuerCollision);
+            assert_eq!(
+                resolve_error(&config),
+                super::Error::PrincipalIssuerCollision
+            );
         }
-        for (issuer, valid) in [("directory", true), (" ", false), ("bad\nissuer", false)] {
+        for (issuer, valid) in [
+            ("directory", true),
+            ("https://jwt.example//", true),
+            (" ", false),
+            ("bad\nissuer", false),
+        ] {
             let mut config = json!({"version":"v4","definition":{
                 "mode":hook, "alternativeModes":[{"identifier":"jwt","config":jwt}]
             }});
