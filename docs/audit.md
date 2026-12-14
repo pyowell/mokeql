@@ -17,8 +17,9 @@ does not enable writes or start a writer on a read-only node.
 
 Before installing a write grant, provision two empty, durable, private
 regular files. Set `MOKEQL_WRITE_JOURNAL` to the JSON Lines file and
-`MOKEQL_WRITE_CHECKPOINT` to the binary checkpoint file. This file adapter requires Unix file identity checks.
-Use mode 0600, no links and private parent directories. Protect the checkpoint on
+`MOKEQL_WRITE_CHECKPOINT` to the binary checkpoint file. This file adapter requires
+Unix file identity checks. Use mode 0600, no links and private parent
+directories. Protect the checkpoint on
 separate storage with independent access controls. Restrict both retention
 and read access separately from HTTP logs. Never rotate a live pair.
 Each checkpoint is the 32-byte BLAKE3 digest of the corresponding complete
@@ -31,8 +32,9 @@ confirmation, outcome, operation and attempt UUIDs, UTC Unix milliseconds
 and elapsed microseconds. Null marks unresolved identity, role or Command
 and prevents work. Arguments, credentials, rows and free-form errors are
 excluded. Each line is limited to 16 KiB. Names are bounded to 512 bytes
-per part. Over 128 tags or an encoded tag list over 8 KiB produces a
-denial with null tags. No control characters are accepted.
+per part. Allow up to 128 model tags with an 8 KiB budget, counting each
+JSON-encoded tag plus one separator byte. Exceeding either limit produces
+a denial with null tags. No control characters are accepted.
 
 The writer fsyncs each line and its checkpoint before acknowledging it.
 Allow up to 30 seconds to open and verify a pair and two seconds for each
