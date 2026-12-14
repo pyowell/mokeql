@@ -32,6 +32,15 @@ trace attribute, HTTP audit field, catalog key or metric label.
   A user variable or shared role cannot supply one. A local identity remains
   undecided in [ADR 0031](../../0031-mandatory-entitlement-stage.md#for-paul-to-confirm).
 
+**2026-12-14 follow-up.** At load and whenever reload rebuilds auth,
+each pinned JWT issuer and configured webhook `principalIssuer` must be
+distinct across the primary mode and all alternatives. The collision check
+trims whitespace and ignores one trailing slash. Webhook issuers with
+surrounding whitespace are invalid. Verified principals still use the exact
+issuer. JWT location mappings cannot target `x-mokeql-principal` at load.
+The request check remains in place. Both checks trim names and apply Unicode
+lowercasing.
+
 ## Audit and recovery
 
 The [write journal](../../../../crates/engine/src/write_journal.rs) accepts

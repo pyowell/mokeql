@@ -123,6 +123,7 @@ fn loading_a_provider_rejects_permission_mappings_in_any_jwt_mode() {
         let mut auth = jwt_config(true);
         let mode = config["definition"]["mode"].clone();
         if alternative {
+            auth["definition"]["mode"]["jwt"]["issuer"] = json!("primary");
             auth["definition"]["alternativeModes"] = json!([{"identifier":"other","config":mode}]);
         } else {
             auth["definition"]["mode"] = mode;
