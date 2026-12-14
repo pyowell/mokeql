@@ -424,7 +424,7 @@ mod tests {
         // Substitute only the loopback transport after HTTPS validation.
         config["definition"]["mode"]["jwt"]["key"]["jwkFromUrl"] =
             json!(format!("http://{address}/keys"));
-        auth.auth_config = serde_json::from_value(config).unwrap();
+        *auth.unbound_auth_config_mut().unwrap() = serde_json::from_value(config).unwrap();
         let state = crate::build_state(
             engine_types::ExposeInternalErrors::Censor,
             auth,

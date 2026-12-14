@@ -1,4 +1,4 @@
-//! Preserve serde_json's last-value semantics for OpenDD. For McpConfig,
+//! Preserve serde_json's last-value semantics for OpenDD. For MokeQL settings,
 //! remember duplicates in the same pass that builds the JSON value. The
 //! discriminator can follow the definition, so decide at the end of the object.
 
@@ -13,6 +13,14 @@ pub(super) fn parse(input: &str) -> anyhow::Result<Value> {
         return Err(super::write_grants::invalid("duplicate key in McpConfig", key).into());
     }
     Ok(value)
+}
+
+/// Entitlement sources have no last-value-wins keys, even inside rows.
+pub fn source_json(input: &[u8]) -> Option<Value> {
+    let mut decoder = serde_json::Deserializer::from_slice(input);
+    let (value, duplicate) = Scope::Nested.deserialize(&mut decoder).ok()?;
+    decoder.end().ok()?;
+    duplicate.is_none().then_some(value)
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +51,7 @@ impl<'de> Visitor<'de> for Scope {
         let mut fields = serde_json::Map::new();
         let mut duplicate = None;
         let mut is_config = false;
+        let mut is_provider = false;
         while let Some(key) = map.next_key::<String>()? {
             let scope = match (self, key.as_str()) {
                 (Self::Root, "supergraph") => Self::Supergraph,
@@ -54,12 +63,37 @@ impl<'de> Visitor<'de> for Scope {
                 }
             };
             let (value, nested) = map.next_value_seed(scope)?;
+            is_provider |= key == "kind" && value == "EntitlementProvider";
+            if matches!(scope, Self::Supergraph | Self::Objects)
+                && let Some(previous) = fields.get(&key)
+                && [previous, &value].into_iter().any(|v| {
+                    let items = if matches!(scope, Self::Supergraph) {
+                        &v["objects"]
+                    } else {
+                        v
+                    };
+                    items.as_array().is_some_and(|objects| {
+                        objects
+                            .iter()
+                            .any(|item| item["kind"] == "EntitlementProvider")
+                    })
+                })
+            {
+                return Err(serde::de::Error::custom(
+                    "duplicate EntitlementProvider container",
+                ));
+            }
             is_config |= key == "kind" && value == "McpConfig";
             duplicate = duplicate.or(nested);
             if matches!(scope, Self::Nested) && fields.contains_key(&key) {
                 duplicate = Some(key.clone());
             }
             fields.insert(key, value);
+        }
+        if matches!(self, Self::Object) && is_provider && duplicate.is_some() {
+            return Err(serde::de::Error::custom(
+                "duplicate key in EntitlementProvider",
+            ));
         }
         if matches!(self, Self::Object) && !is_config {
             duplicate = None;

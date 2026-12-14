@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3), keeps the principal outside trace mappings and separates JWT and webhook issuers before the shared entitlement stage
+// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3), keeps the principal outside trace mappings and separates JWT and webhook issuers before the shared entitlement stage and keeps its validated auth policy immutable
 pub mod entitlements;
 use std::{fmt::Display, str::FromStr};
 
@@ -131,7 +131,10 @@ impl ResolvedAuthConfig {
                     ))),
                 )
                 .await
-                .map_err(|_| jwt_auth::ResourceError::EntitlementDenied)?;
+                .map_err(|reason| match reason {
+                    entitlements::Denied::TooLarge => jwt_auth::ResourceError::EntitlementsTooLarge,
+                    _ => jwt_auth::ResourceError::EntitlementDenied,
+                })?;
         }
         Ok((
             self.with_trace_attributes(AuthenticateResponse::new(identity)),
@@ -139,8 +142,29 @@ impl ResolvedAuthConfig {
         ))
     }
 
+    pub fn downgrade_policy(&self) -> WeakVerificationPolicy {
+        WeakVerificationPolicy {
+            auth: std::sync::Arc::downgrade(&self.auth_config),
+            flags: self.auth_config_flags,
+        }
+    }
+
+    pub fn auth_config(&self) -> &AuthConfig {
+        &self.auth_config
+    }
+
+    /// Test transports can substitute a loopback key URL only before a
+    /// provider is attached. An installed policy is never mutable.
+    #[doc(hidden)]
+    pub fn unbound_auth_config_mut(&mut self) -> Option<&mut AuthConfig> {
+        if self.has_entitlements() {
+            return None;
+        }
+        std::sync::Arc::get_mut(&mut self.auth_config)
+    }
+
     pub fn mcp_oauth(&self) -> Option<(&McpOAuth, &jwt::JWTConfig)> {
-        match &self.auth_config {
+        match self.auth_config() {
             AuthConfig::V4(AuthConfigV4 {
                 mode: AuthModeConfigV3::Jwt(jwt),
                 mcp_oauth: Some(policy),
@@ -410,8 +434,25 @@ impl<T: Display> Display for SeparatedBy<T> {
 #[derive(Debug, Clone)]
 pub struct ResolvedAuthConfig {
     entitlements: Option<std::sync::Arc<entitlements::EntitlementStage>>,
-    pub auth_config: AuthConfig,
+    auth_config: std::sync::Arc<AuthConfig>,
     pub auth_config_flags: AuthConfigFlags,
+}
+
+/// Reload can share fixed keys across live generations. This handle cannot
+/// retain or restore a previous generation's entitlement stage.
+pub struct WeakVerificationPolicy {
+    auth: std::sync::Weak<AuthConfig>,
+    flags: AuthConfigFlags,
+}
+
+impl WeakVerificationPolicy {
+    pub fn upgrade(&self) -> Option<ResolvedAuthConfig> {
+        Some(ResolvedAuthConfig {
+            auth_config: self.auth.upgrade()?,
+            auth_config_flags: self.flags,
+            entitlements: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,7 +505,7 @@ pub fn resolve_auth_config(
     Ok((
         ResolvedAuthConfig {
             entitlements: None,
-            auth_config,
+            auth_config: std::sync::Arc::new(auth_config),
             auth_config_flags,
         },
         warnings,
@@ -885,7 +926,7 @@ pub async fn authenticate(
 ) -> Result<AuthenticateResponse, AuthError> {
     // We are still supporting AuthConfig::V1, hence we need to
     // support role emulation
-    let (auth_mode, allow_role_emulation_by) = match &resolved_auth_config.auth_config {
+    let (auth_mode, allow_role_emulation_by) = match resolved_auth_config.auth_config() {
         AuthConfig::V1(auth_config) => (
             &PossibleAuthModeConfig::V1V2(&auth_config.mode),
             auth_config.allow_role_emulation_by.as_ref(),
@@ -914,7 +955,7 @@ pub async fn authenticate(
     let flags = resolved_auth_config.auth_config_flags;
     let response = if let Some(stage) = &resolved_auth_config.entitlements {
         if headers_map.contains_key(entitlements::MARKER) {
-            return Err(entitlements::Denied.into());
+            return Err(entitlements::Denied::Invalid.into());
         }
         let (mut response, marker) = authenticate_mode::<true>(
             auth_mode,
@@ -1002,7 +1043,7 @@ async fn authenticate_mode<const WITH_STAGE: bool>(
 
 impl ResolvedAuthConfig {
     fn with_trace_attributes(&self, auth_response: AuthenticateResponse) -> AuthenticateResponse {
-        let session_variable_to_trace_attribute_map = match &self.auth_config {
+        let session_variable_to_trace_attribute_map = match self.auth_config() {
             AuthConfig::V4(v4) => v4.session_variable_to_trace_attribute_map.as_deref(),
             _ => None,
         };

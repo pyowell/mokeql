@@ -1,5 +1,7 @@
 # Configure MCP in the metadata file
 
+For per-user permission variables from a model or file, see [EntitlementProvider](entitlement-provider.md).
+
 Add one `McpConfig` object to `supergraph.objects` in the JSON file passed to
 `--metadata-path`. Keep the existing subgraphs and any other supergraph objects.
 For example, a graph with the models `Articles` and `Authors`, the function

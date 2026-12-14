@@ -80,6 +80,9 @@ pub async fn authorize(
         &state.auth_mode_header,
     )
     .await
-    .map_err(|_| Denied)?;
-    authorize_identity(&response.identity, headers).map_err(|_| Denied)
+    .map_err(|error| match error {
+        authn::AuthError::Entitlements(reason) => reason,
+        _ => Denied::Invalid,
+    })?;
+    authorize_identity(&response.identity, headers).map_err(|_| Denied::Invalid)
 }

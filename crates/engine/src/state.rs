@@ -1,8 +1,10 @@
-// MokeQL modified this upstream file: builds the MCP catalog and optional result cache beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext
+// MokeQL modified this upstream file: builds the MCP catalog and optional result cache beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext; binds entitlement sources before publication
+mod entitlements;
 use crate::{EngineState, StartupError};
 use engine_types::{ExposeInternalErrors, HttpContext};
-use hasura_authn::ResolvedAuthConfig;
+use hasura_authn::{self as authn, ResolvedAuthConfig};
 use std::fmt::Display;
+use std::path::Path;
 use std::sync::Arc;
 
 #[allow(clippy::print_stderr)]
@@ -44,9 +46,30 @@ impl EngineState {
         ndc_response_size_limit: usize,
         cache_enabled: bool,
     ) -> anyhow::Result<Self> {
-        let (metadata, extensions) = mokeql_metadata::parse(metadata_json)?;
-        let (resolved, auth) = resolve(metadata, metadata_json, raw_auth_config, configuration)?;
-        let settings = extensions.resolve(&resolved)?;
+        Self::from_metadata_at(
+            metadata_json,
+            Path::new("."),
+            raw_auth_config,
+            configuration,
+            expose_internal_errors,
+            auth_mode_header,
+            ndc_response_size_limit,
+            cache_enabled,
+        )
+    }
+
+    pub fn from_metadata_at(
+        metadata_json: &str,
+        directory: &Path,
+        raw_auth_config: &str,
+        configuration: &metadata_resolve::configuration::Configuration,
+        expose_internal_errors: ExposeInternalErrors,
+        auth_mode_header: String,
+        ndc_response_size_limit: usize,
+        cache_enabled: bool,
+    ) -> anyhow::Result<Self> {
+        let (resolved, auth, settings) =
+            resolve(metadata_json, directory, raw_auth_config, configuration)?;
         build_state_with_settings(
             expose_internal_errors,
             auth,
@@ -92,20 +115,26 @@ pub fn resolve_metadata(
     raw_auth_config: &str,
     metadata_resolve_configuration: &metadata_resolve::configuration::Configuration,
 ) -> Result<(metadata_resolve::Metadata, ResolvedAuthConfig), anyhow::Error> {
-    resolve(
-        open_dds::Metadata::from_json_str(opendd_metadata_json)?,
+    let (metadata, auth, _) = resolve(
         opendd_metadata_json,
+        Path::new("."),
         raw_auth_config,
         metadata_resolve_configuration,
-    )
+    )?;
+    Ok((metadata, auth))
 }
 
 fn resolve(
-    metadata: open_dds::Metadata,
     opendd_metadata_json: &str,
+    directory: &Path,
     raw_auth_config: &str,
     metadata_resolve_configuration: &metadata_resolve::configuration::Configuration,
-) -> anyhow::Result<(metadata_resolve::Metadata, ResolvedAuthConfig)> {
+) -> anyhow::Result<(
+    metadata_resolve::Metadata,
+    ResolvedAuthConfig,
+    mokeql_metadata::Resolved,
+)> {
+    let (metadata, mut extensions) = mokeql_metadata::parse(opendd_metadata_json)?;
     let flags = metadata.get_flags();
 
     // Auth Config
@@ -133,7 +162,21 @@ fn resolve(
     print_warnings(auth_warnings);
     print_warnings(warnings);
 
-    Ok((resolved_metadata, resolved_auth_config))
+    let auth = if let Some(provider) = extensions.provider.take() {
+        let (configured, warnings) = EngineState::bind_entitlements(
+            resolved_auth_config,
+            provider,
+            &resolved_metadata,
+            directory,
+            1,
+        )?;
+        print_warnings(warnings);
+        configured
+    } else {
+        resolved_auth_config
+    };
+    let settings = extensions.resolve(&resolved_metadata)?;
+    Ok((resolved_metadata, auth, settings))
 }
 
 /// Build the engine state - include auth, metadata, and jsonapi context.

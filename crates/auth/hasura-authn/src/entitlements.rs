@@ -26,9 +26,22 @@ pub struct Lookup<'a> {
     pub metadata_version: u64,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("Entitlement resolution denied")]
-pub struct Denied;
+/// Keep diagnostic categories bounded. Only overflow has a distinct wire error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Denied {
+    #[error("Entitlement resolution denied")]
+    Invalid,
+    #[error("Entitlement resolution denied")]
+    Missing,
+    #[error("Entitlement resolution denied")]
+    Malformed,
+    #[error("Entitlement resolution denied")]
+    Unavailable,
+    #[error("Entitlement resolution denied")]
+    Timeout,
+    #[error("ENTITLEMENTS_TOO_LARGE")]
+    TooLarge,
+}
 
 pub type Variables = BTreeMap<SessionVariableName, serde_json::Value>;
 pub type Resolution<'a> = Pin<Box<dyn Future<Output = Result<Variables, Denied>> + Send + 'a>>;
@@ -66,8 +79,8 @@ impl EntitlementStage {
         let jwt = matches!(marker, Some(TokenMarker::Jwt(_)));
         let values = match self.resolve(identity, marker).await {
             Ok(values) => values,
-            Err(Denied) => match self.on_failure {
-                FailurePolicy::Deny => return Err(Denied),
+            Err(reason) => match self.on_failure {
+                FailurePolicy::Deny => return Err(reason),
             },
         };
         // build_session overlays these trusted values after client input.
@@ -100,14 +113,14 @@ impl EntitlementStage {
         let values = self
             .resolver
             .resolve(Lookup {
-                principal: identity.principal().ok_or(Denied)?,
+                principal: identity.principal().ok_or(Denied::Invalid)?,
                 marker,
                 metadata_version: self.metadata_version,
             })
             .await?;
         if !values.keys().eq(self.targets.iter()) || values.values().any(serde_json::Value::is_null)
         {
-            return Err(Denied);
+            return Err(Denied::Invalid);
         }
         Ok(values)
     }
@@ -117,6 +130,19 @@ impl EntitlementStage {
         targets: impl IntoIterator<Item = &'a str>,
         resolver: impl EntitlementResolver + 'static,
     ) -> Result<Self, &'static str> {
+        let names = Self::validate_targets(targets)?;
+        Ok(Self {
+            on_failure: FailurePolicy::default(),
+            user_id: USER_ID.parse().unwrap(),
+            metadata_version,
+            targets: names,
+            resolver: Box::new(resolver),
+        })
+    }
+
+    pub fn validate_targets<'a>(
+        targets: impl IntoIterator<Item = &'a str>,
+    ) -> Result<BTreeSet<SessionVariableName>, &'static str> {
         let mut names = BTreeSet::new();
         for target in targets {
             let key = target.trim().to_ascii_lowercase();
@@ -142,17 +168,54 @@ impl EntitlementStage {
         if names.is_empty() {
             return Err("Expected at least one entitlement target");
         }
-        Ok(Self {
-            on_failure: FailurePolicy::default(),
-            user_id: USER_ID.parse().unwrap(),
-            metadata_version,
-            targets: names,
-            resolver: Box::new(resolver),
-        })
+        Ok(names)
     }
 }
 
 impl ResolvedAuthConfig {
+    /// A subject-only index cannot distinguish two verifying authorities.
+    pub fn entitlement_issuer(&self) -> Result<String, &'static str> {
+        use super::{AuthConfig, AuthModeConfig, AuthModeConfigV3};
+        let issuer = |mode: &AuthModeConfigV3| match mode {
+            AuthModeConfigV3::Jwt(jwt) => jwt.issuer.clone(),
+            AuthModeConfigV3::Webhook(hook) => hook.principal_issuer().map(str::to_owned),
+            AuthModeConfigV3::NoAuth(_) => None,
+        };
+        let primary = match self.auth_config() {
+            AuthConfig::V1(super::AuthConfigV1 { mode, .. })
+            | AuthConfig::V2(super::AuthConfigV2 { mode }) => match mode {
+                AuthModeConfig::Jwt(jwt) => jwt.issuer.clone(),
+                AuthModeConfig::Webhook(hook) => hook.principal_issuer.clone(),
+                AuthModeConfig::NoAuth(_) => None,
+            },
+            AuthConfig::V3(config) => issuer(&config.mode),
+            AuthConfig::V4(config) => issuer(&config.mode),
+        };
+        let mut issuers = primary.into_iter().collect::<Vec<_>>();
+        if let AuthConfig::V4(config) = self.auth_config() {
+            issuers.extend(
+                config
+                    .alternative_modes
+                    .iter()
+                    .flatten()
+                    .filter_map(|m| issuer(&m.config)),
+            );
+        }
+        if issuers.len() != 1 || !Principal::valid_part(&issuers[0]) {
+            return Err("EntitlementProvider requires one unambiguous principal issuer");
+        }
+        Ok(issuers.remove(0))
+    }
+
+    /// Reuse verification keys and token cache but never a retired stage.
+    pub fn verification_policy(&self) -> Self {
+        Self {
+            auth_config: Arc::clone(&self.auth_config),
+            auth_config_flags: self.auth_config_flags,
+            entitlements: None,
+        }
+    }
+
     pub fn has_entitlements(&self) -> bool {
         self.entitlements.is_some()
     }
@@ -162,7 +225,7 @@ impl ResolvedAuthConfig {
         stage: EntitlementStage,
     ) -> Result<(Self, Vec<super::Warning>), &'static str> {
         let mut namespace = false;
-        for jwt in super::jwt_modes(&self.auth_config) {
+        for jwt in super::jwt_modes(self.auth_config()) {
             namespace |= matches!(jwt.claims_config, super::jwt::JWTClaimsConfig::Namespace(_));
             if let super::jwt::JWTClaimsConfig::Locations(map) = &jwt.claims_config
                 && map.custom_claims.keys().any(|key| {
@@ -177,7 +240,7 @@ impl ResolvedAuthConfig {
                 );
             }
         }
-        if let super::AuthConfig::V4(config) = &self.auth_config
+        if let super::AuthConfig::V4(config) = self.auth_config()
             && config
                 .session_variable_to_trace_attribute_map
                 .iter()

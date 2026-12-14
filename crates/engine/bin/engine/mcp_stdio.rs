@@ -87,7 +87,7 @@ async fn serve_lines(
     mut input: impl io::BufRead,
     mut output: impl io::Write,
 ) -> Result<()> {
-    let identity = local_identity(&state.auth_config.auth_config, role)?;
+    let identity = local_identity(state.auth_config.auth_config(), role)?;
     let fixed = if state.auth_config.has_entitlements() {
         None
     } else {

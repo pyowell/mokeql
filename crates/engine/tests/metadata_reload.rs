@@ -1390,3 +1390,100 @@ async fn rejected_write_grant_keeps_the_last_valid_catalog() {
     assert_eq!(engine.metric("mokeql_metadata_generation").await, 2);
     assert_eq!(tools(&mut socket).await, before);
 }
+
+#[path = "entitlements/fixture.rs"]
+#[allow(dead_code)]
+mod entitlement_fixture;
+
+#[tokio::test]
+async fn entitlement_reload_rebuilds_the_file_with_equal_flags_and_keeps_the_last_good_generation()
+{
+    let initial = graph();
+    let mut configured = initial.clone();
+    configured["supergraph"] = json!({"objects":[{
+        "kind":"EntitlementProvider", "version":"v1", "definition":{
+            "name":"memberships", "key":"principal.userId",
+            "source":{"file":{"path":"access.json"}},
+            "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
+        }
+    }]});
+    let auth = entitlement_fixture::jwt_config(true);
+    let (engine, _) = Engine::launch_with_log(
+        Command::new(env!("CARGO_BIN_EXE_mokeql")),
+        &initial,
+        &auth,
+        None,
+        &[("UNSTABLE_FEATURES", "entitlement-sources")],
+    )
+    .await;
+    let file = engine.files.path().join("access.json");
+    let mut socket = engine.connect().await;
+    let request = || {
+        let mut request = graphql("{ __typename }");
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", entitlement_fixture::token(1))
+                .parse()
+                .unwrap(),
+        );
+        request
+    };
+    assert_eq!(socket.request(request()).await.status(), 200);
+    let list = || {
+        let mut discovery = mcp("tools/list", json!({}));
+        discovery.headers_mut().insert(
+            "authorization",
+            request().headers()["authorization"].clone(),
+        );
+        discovery
+    };
+    let before = socket.request(list()).await;
+    assert_eq!(before.status(), 200);
+    fs::write(&file, "{}").unwrap();
+    engine.reload(&configured, 2).await;
+    assert_eq!(socket.request(request()).await.status(), 403);
+    assert_eq!(socket.request(list()).await.status(), 403);
+    fs::write(&file, r#"{"user-7":[{"region":"east"}]}"#).unwrap();
+    engine.publish(3).await;
+    assert_eq!(socket.request(request()).await.status(), 200);
+    fs::write(&file, "{}").unwrap();
+    assert_eq!(socket.request(request()).await.status(), 200);
+    engine.publish(4).await;
+    assert_eq!(socket.request(request()).await.status(), 403);
+    fs::write(&file, r#"{"private-subject":[{"region":null}]}"#).unwrap();
+    engine.signal(Signal::HUP);
+    engine.wait_for("metadata reload failed", 1).await;
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 4);
+    assert_eq!(socket.request(request()).await.status(), 403);
+    assert!(!engine.log().contains("private-subject"));
+    engine.reload(&initial, 5).await;
+    assert_eq!(socket.request(request()).await.status(), 200);
+    assert_eq!(socket.request(list()).await.body(), before.body());
+}
+
+#[tokio::test]
+async fn entitlement_metadata_cannot_silently_enable_an_uncached_production_source() {
+    let mut input = graph();
+    let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
+    fs::write(engine.files.path().join("access.json"), "{}").unwrap();
+    input["supergraph"] = json!({"objects":[{"kind":"EntitlementProvider","version":"v1","definition":{
+        "name":"regions","key":"principal.userId","source":{"file":{"path":"access.json"}},
+        "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
+    }}]});
+    engine.replace(input.to_string());
+    engine.signal(Signal::HUP);
+    timeout(WAIT, async {
+        while engine.metric("mokeql_metadata_generation").await == 1
+            && engine.metric("mokeql_metadata_reload_failures_total").await == 0
+        {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 1);
+    assert_eq!(
+        engine.metric("mokeql_metadata_reload_failures_total").await,
+        1
+    );
+}

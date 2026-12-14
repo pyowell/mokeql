@@ -4,6 +4,7 @@ mod agent_context;
 mod agent_prompt;
 mod cache_policy;
 mod document;
+pub mod entitlements;
 mod glossary;
 mod write_grants;
 
@@ -22,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Default)]
 pub struct Extensions {
     mcp: Option<McpConfig>,
+    pub provider: Option<entitlements::Provider>,
     contexts: Vec<Located<agent_context::Definition>>,
     prompts: Vec<Located<agent_prompt::Definition>>,
     policies: Vec<Located<cache_policy::Definition>>,
@@ -278,14 +280,27 @@ struct Kind {
     register: fn(&mut Extensions, &str, &str, Value) -> Result<()>,
 }
 
-const SUPERGRAPH: &[Kind] = &[Kind {
-    name: "McpConfig",
-    register: |extensions, _, _, value| {
-        ensure!(extensions.mcp.is_none(), "duplicate McpConfig");
-        extensions.mcp = Some(serde_json::from_value(value)?);
-        Ok(())
+const SUPERGRAPH: &[Kind] = &[
+    Kind {
+        name: "EntitlementProvider",
+        register: |extensions, _, _, value| {
+            ensure!(
+                extensions.provider.is_none(),
+                "duplicate EntitlementProvider"
+            );
+            extensions.provider = Some(entitlements::parse(value)?);
+            Ok(())
+        },
     },
-}];
+    Kind {
+        name: "McpConfig",
+        register: |extensions, _, _, value| {
+            ensure!(extensions.mcp.is_none(), "duplicate McpConfig");
+            extensions.mcp = Some(serde_json::from_value(value)?);
+            Ok(())
+        },
+    },
+];
 const SUBGRAPH: &[Kind] = &[
     Kind {
         name: "CachePolicy",
@@ -349,6 +364,12 @@ fn split(
         let object = item.as_object_mut().expect("registered object");
         object.remove("kind");
         let version = object.remove("version").unwrap_or_default();
+        if kind.name == "EntitlementProvider" {
+            ensure!(
+                version == "v1" && object.len() == 1 && object.contains_key("definition"),
+                "{at}: expected version v1 and definition only"
+            );
+        }
         ensure!(version == "v1", "{at}.version: unsupported {version}");
         let definition = object.remove("definition").unwrap_or_default();
         if let Some(key) = object.keys().next() {
@@ -426,7 +447,7 @@ pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
                 json["version"]
             );
         }
-        if extensions.mcp.is_some()
+        if (extensions.mcp.is_some() || extensions.provider.is_some())
             && let Some(root) = json.as_object_mut()
             && root["supergraph"]
                 .as_object()
@@ -435,10 +456,21 @@ pub fn parse(input: &str) -> Result<(open_dds::Metadata, Extensions)> {
             root.remove("supergraph");
         }
     }
-    Ok((
-        open_dds::Metadata::deserialize(json, jsonpath::JSONPath::new())?,
-        extensions,
-    ))
+    let metadata = open_dds::Metadata::deserialize(json, jsonpath::JSONPath::new())?;
+    if let Some(provider) = &extensions.provider {
+        ensure!(
+            provider.mapping.iter().all(|m| !m.collect
+                && matches!(
+                    m.scalar,
+                    open_dds::types::InbuiltType::String | open_dds::types::InbuiltType::ID
+                ))
+                || metadata
+                    .get_flags()
+                    .contains(open_dds::flags::Flag::JsonSessionVariables),
+            "EntitlementProvider collections and non-string values require json_session_variables"
+        );
+    }
+    Ok((metadata, extensions))
 }
 
 #[cfg(test)]

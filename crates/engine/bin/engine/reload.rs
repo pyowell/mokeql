@@ -314,7 +314,7 @@ mod unix {
 
     impl ProviderModes {
         fn inspect(state: &EngineState) -> Result<Self, serde_json::Error> {
-            let provider = serde_json::to_value(&state.auth_config.auth_config)?;
+            let provider = serde_json::to_value(state.auth_config.auth_config())?;
             let definition = &provider["definition"];
             let primary = &definition["mode"];
             let alternatives = definition["alternativeModes"]
@@ -346,9 +346,9 @@ mod unix {
         old: &EngineState,
         log: &SyncSender<String>,
         cache_enabled: bool,
-    ) -> Result<EngineState, &'static str> {
+    ) -> Result<(EngineState, Option<mokeql_metadata::entitlements::Provider>), &'static str> {
         let input = std::fs::read_to_string(path).map_err(|_| "read")?;
-        let (mut metadata, extensions) = mokeql_metadata::parse(&input)
+        let (mut metadata, mut extensions) = mokeql_metadata::parse(&input)
             .map_err(|err| mokeql_metadata::validation_stage(&err, "parse"))?;
         drop(input);
         if old.http_context.ndc_flights.is_some() {
@@ -362,6 +362,7 @@ mod unix {
         let check_aud = flags.contains(Flag::RequireJwtAudienceValidationIfAudClaimPresent);
         let (resolved, warnings) = metadata_resolve::resolve(metadata, configuration)
             .map_err(|_| "metadata validation")?;
+        let provider = extensions.provider.take();
         let settings = extensions
             .resolve(&resolved)
             .map_err(|err| mokeql_metadata::validation_stage(&err, "MokeQL kind validation"))?;
@@ -398,7 +399,7 @@ mod unix {
             // from the frozen provider. The startup adapter can print invalid
             // header values, so promote such warnings to errors here.
             let provider =
-                serde_json::to_string(&old.auth_config.auth_config).map_err(|_| "auth config")?;
+                serde_json::to_string(old.auth_config.auth_config()).map_err(|_| "auth config")?;
             let auth_flags = serde_json::json!({"version":"v2","flags":{
                 "allow_switching_role_in_jwt_auth":allow_switch,
                 "require_jwt_audience_validation_if_aud_claim_present":check_aud,
@@ -407,7 +408,7 @@ mod unix {
             let (_, prepared) =
                 engine::resolve_metadata(&auth_flags.to_string(), &provider, configuration)
                     .map_err(|_| "auth validation")?;
-            if prepared.auth_config != old.auth_config.auth_config {
+            if prepared.auth_config() != old.auth_config.auth_config() {
                 return Err("auth provider consistency");
             }
             if changed {
@@ -424,18 +425,21 @@ mod unix {
                 "metadata reload warning: {obsolete} obsolete session variable references in permissions, use x-mokeql-*"
             ));
         }
-        Ok(EngineState {
-            resolved_metadata,
-            graphql_state,
-            tier1,
-            jsonapi_catalog: Arc::new(jsonapi),
-            mcp_catalog: Arc::new(mcp),
-            graphql_websocket_server: Arc::new(graphql_ws::WebSocketServer::new()),
-            http_context: old.http_context.clone(),
-            auth_config,
-            auth_mode_header: old.auth_mode_header.clone(),
-            expose_internal_errors: old.expose_internal_errors,
-        })
+        Ok((
+            EngineState {
+                resolved_metadata,
+                graphql_state,
+                tier1,
+                jsonapi_catalog: Arc::new(jsonapi),
+                mcp_catalog: Arc::new(mcp),
+                graphql_websocket_server: Arc::new(graphql_ws::WebSocketServer::new()),
+                http_context: old.http_context.clone(),
+                auth_config,
+                auth_mode_header: old.auth_mode_header.clone(),
+                expose_internal_errors: old.expose_internal_errors,
+            },
+            provider,
+        ))
     }
 
     pub(super) fn install(
@@ -455,7 +459,7 @@ mod unix {
         // exact policy while it lives (at most four flag combinations).
         // A retired remote key set could predate a rotation, so never
         // promote its keys or verified tokens back into active service.
-        let policies = std::sync::Mutex::new(vec![Arc::downgrade(&state.auth_config)]);
+        let policies = std::sync::Mutex::new(vec![state.auth_config.downgrade_policy()]);
         let current = Arc::new(ArcSwapOption::from_pointee(Generation {
             number: 1,
             routes: bind(state.clone()),
@@ -466,9 +470,12 @@ mod unix {
         let log = diagnostics().map_err(|e| StartupError::ReadSchema(e.into()))?;
         let warnings = log.clone();
         let cache_enabled = server.cache;
+        let allow_provider = server
+            .unstable_features
+            .contains(&engine::internal_flags::UnstableFeature::EntitlementSources);
         let build = Arc::new(move |old: Arc<Generation>| -> Result<_, &'static str> {
             let number = old.number.checked_add(1).ok_or("generation overflow")?;
-            let mut state = candidate(
+            let (mut state, provider) = candidate(
                 &path,
                 &configuration,
                 &namespace,
@@ -480,16 +487,37 @@ mod unix {
             )?;
             if modes.fixed_keys && !Arc::ptr_eq(&state.auth_config, &old.state.auth_config) {
                 let mut live = policies.lock().map_err(|_| "auth policy")?;
-                live.retain(|p| p.strong_count() != 0);
-                if let Some(existing) = live
-                    .iter()
-                    .filter_map(std::sync::Weak::upgrade)
-                    .find(|p| p.auth_config_flags == state.auth_config.auth_config_flags)
-                {
-                    state.auth_config = existing;
+                live.retain(|p| p.upgrade().is_some());
+                if let Some(existing) = live.iter().find_map(|policy| {
+                    policy
+                        .upgrade()
+                        .filter(|p| p.auth_config_flags == state.auth_config.auth_config_flags)
+                }) {
+                    state.auth_config = Arc::new(existing);
                 } else {
-                    live.push(Arc::downgrade(&state.auth_config));
+                    live.push(state.auth_config.downgrade_policy());
                 }
+            }
+            // Reuse only verification. Bind the candidate's stage *after*
+            // choosing the policy, including when its flags are unchanged.
+            if let Some(provider) = provider {
+                if !allow_provider {
+                    return Err("experimental entitlement provider");
+                }
+                let (auth, notices) = EngineState::bind_entitlements(
+                    state.auth_config.verification_policy(),
+                    provider,
+                    &state.resolved_metadata,
+                    path.parent().unwrap_or_else(|| Path::new(".")),
+                    number,
+                )
+                .map_err(|_| "entitlement validation")?;
+                for notice in notices {
+                    let _ = warnings.try_send(notice.to_string());
+                }
+                state.auth_config = Arc::new(auth);
+            } else if state.auth_config.has_entitlements() {
+                state.auth_config = Arc::new(state.auth_config.verification_policy());
             }
             Ok(Generation {
                 number,
