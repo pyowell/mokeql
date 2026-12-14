@@ -284,3 +284,4 @@ Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B 
 - [As built: API entitlement source](0031/as-built/262-api-source.md)
 - [As built: opt-in access audit](0031/as-built/263-access-audit.md)
 - [As built: design for entitlement management and authorized test-as-user](0031/as-built/280-management-path-design.md)
+- [As built: access audit availability](0031/as-built/281-access-audit-availability.md)
