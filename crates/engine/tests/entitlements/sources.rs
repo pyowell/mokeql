@@ -78,3 +78,57 @@ pub async fn connector() -> std::net::SocketAddr {
 pub fn file_input() -> Value {
     graph(&json!({"file":{"path":"tests/entitlements/memberships.json"}}))
 }
+
+pub fn api_source() -> Value {
+    json!({"api":{"url":"https://example.invalid/memberships",
+        "bearerToken":{"valueFromEnv":"MOKEQL_TEST_262_MISSING"}}})
+}
+
+// Only the test constructor can substitute a loopback URL and fake credential.
+// Bind the parsed declaration through the same interface as startup and reload.
+pub fn api_state(input: &Value, address: std::net::SocketAddr) -> engine::EngineState {
+    use mokeql_metadata::entitlements::{Api, Source};
+    let (_, extensions) = mokeql_metadata::parse(&input.to_string()).unwrap();
+    let mut provider = extensions.provider.unwrap();
+    assert!(matches!(provider.source, Source::Api(_)));
+    provider.source = Source::Api(Api::loopback(address));
+    let mut graph = input.clone();
+    graph.as_object_mut().unwrap().remove("supergraph");
+    let (metadata, auth) = engine::resolve_metadata(
+        &graph.to_string(),
+        &auth().to_string(),
+        &metadata_resolve::configuration::Configuration::default(),
+    )
+    .unwrap();
+    let (auth, _) = engine::EngineState::bind_entitlements(
+        auth,
+        &provider,
+        &metadata,
+        std::path::Path::new("."),
+        1,
+    )
+    .unwrap();
+    engine::build_state(
+        engine_types::ExposeInternalErrors::Expose,
+        auth,
+        metadata,
+        mokeql_brand::AUTH_MODE_HEADER.into(),
+        1_000_000,
+    )
+    .unwrap()
+}
+
+pub async fn api_server() -> std::net::SocketAddr {
+    let app = axum::Router::new().route(
+        "/memberships",
+        axum::routing::post(|| async {
+            axum::Json(json!([{"issuer":"directory","userId":"user-7","id":"7"}]))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("infrastructure failure binding entitlement API");
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    address
+}

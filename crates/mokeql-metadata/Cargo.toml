@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Load MokeQL kinds alongside OpenDD metadata"
 
+[features]
+test-loopback = []
+
 [dependencies]
 jsonpath = { path = "../utils/jsonpath" }
 mcp = { path = "../mcp" }

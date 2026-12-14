@@ -382,8 +382,18 @@ async fn a_single_case_variant_subject_denies_the_whole_model_lookup() {
 }
 
 #[tokio::test]
-async fn both_sources_filter_the_same_rows_through_model_permissions() {
+async fn all_sources_filter_the_same_rows_and_deny_the_same_overflow() {
     use axum::{Json, Router, routing::post};
+    let api = in_process::serve(Router::new().route(
+        "/memberships",
+        post(|| async {
+            Json(json!([
+                {"issuer":"directory","userId":"user-7","author_id":7},
+                {"issuer":"directory","userId":"user-7","author_id":12}
+            ]))
+        }),
+    ))
+    .await;
     let address = in_process::serve(Router::new().route(
         "/query",
         post(
@@ -437,15 +447,28 @@ async fn both_sources_filter_the_same_rows_through_model_permissions() {
     for source in [
         json!({"file":{"path":"tests/entitlements/authors.json"}}),
         json!({"model":{"name":"default:Authors","userIdField":"first_name"}}),
+        sources::api_source(),
     ] {
         input["supergraph"] = graph(&source)["supergraph"].take();
         input["supergraph"]["objects"][0]["definition"]["mapping"][0] = json!({"field":"author_id","collect":true,"type":"Int","sessionVariable":"x-mokeql-projects"});
-        let (status, body) = graphql(state(&input).unwrap(), "{ AuthorMany { author_id } }").await;
+        let bind = |input: &Value| {
+            if source.get("api").is_some() {
+                sources::api_state(input, api)
+            } else {
+                state(input).unwrap()
+            }
+        };
+        let query = "{ AuthorMany { author_id } }";
+        let (status, body) = graphql(bind(&input), query).await;
         assert_eq!(status, 200);
         assert_eq!(
             body,
             json!({"data":{"AuthorMany":[{"author_id":7},{"author_id":12}]}})
         );
+        input["supergraph"]["objects"][0]["definition"]["maxEntriesPerUser"] = json!(1);
+        let (status, body) = graphql(bind(&input), query).await;
+        assert_eq!(status, 403);
+        assert!(body.to_string().contains("ENTITLEMENTS_TOO_LARGE"));
     }
 }
 
@@ -598,6 +621,7 @@ async fn a_model_argument_binds_the_mapped_connector_argument_only() {
 async fn paired_source_latency() {
     use std::time::Instant;
     let address = sources::connector().await;
+    let api = sources::api_server().await;
     let mut control = model_input(address);
     control.as_object_mut().unwrap().remove("supergraph");
     let large = in_process::serve(axum::Router::new().route(
@@ -621,9 +645,19 @@ async fn paired_source_latency() {
         ("model miss", model_input(address)),
         ("model hit", model_input(address)),
         ("large hit", model_input(large)),
+        ("api miss", graph(&sources::api_source())),
+        ("api hit", graph(&sources::api_source())),
         ("control twin", control),
     ] {
-        let app = engine::get_base_routes(state(&input).unwrap(), 4096);
+        let engine = if input
+            .pointer("/supergraph/objects/0/definition/source/api")
+            .is_some()
+        {
+            sources::api_state(&input, api)
+        } else {
+            state(&input).unwrap()
+        };
+        let app = engine::get_base_routes(engine, 4096);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("infrastructure failure binding engine");
@@ -1159,3 +1193,6 @@ async fn webhook_reauthenticates_and_distinguishes_absence_from_a_marker() {
     assert!(output.contains("mokeql_entitlement_hits_total 3\n"));
     assert!(output.contains("mokeql_entitlement_fills_total 2\n"));
 }
+
+#[path = "entitlements/api.rs"]
+mod api;

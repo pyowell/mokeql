@@ -1,4 +1,5 @@
 //! Per-generation source binding. Only the authenticated principal selects rows.
+mod api;
 mod cache;
 mod model;
 use super::{EngineState, Path, ResolvedAuthConfig, authn};
@@ -32,6 +33,10 @@ impl EngineState {
         EntitlementStage::validate_targets(targets()).map_err(anyhow::Error::msg)?;
         let issuer = auth.entitlement_issuer().map_err(anyhow::Error::msg)?;
         let (source, kind): (Box<dyn EntitlementResolver>, _) = match &provider.source {
+            Source::Api(api) => (
+                Box::new(api::Endpoint::new(api, issuer, provider, limits)?),
+                "api",
+            ),
             Source::File { path } => (
                 Box::new(FileSource::load(
                     directory,
