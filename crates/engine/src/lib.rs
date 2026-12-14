@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4)
+// MokeQL modified this upstream file: adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4), and exposes the write journal
 mod admission_control;
 mod cors;
 pub mod internal_flags;
@@ -9,6 +9,7 @@ mod routes;
 mod serve;
 mod state;
 mod types;
+pub mod write_journal;
 pub use admission_control::{AdmissionSettings, admission_layer, admission_layer_with};
 pub use cors::build_cors_layer;
 pub use mcp_route::get_mcp_route;

@@ -465,3 +465,65 @@ async fn a_token_after_its_nbf_or_without_one_is_accepted() {
         }
     }
 }
+
+#[tokio::test]
+async fn principal_survives_verification_cache_and_role_selection() {
+    let mut config = fixed_hs256("fixture");
+    config.issuer = Some("https://issuer.example".into());
+    let mut payload = claims(Some(an_hour_from_now()));
+    payload["iss"] = json!("https://issuer.example");
+    payload["sub"] = json!("opaque-subject");
+    payload[mokeql_brand::JWT_DEFAULT_NAMESPACE][mokeql_brand::JWT_ALLOWED_ROLES_CLAIM] =
+        json!(["user", "reader"]);
+    let token = hs256_token("fixture", &payload);
+    let client = reqwest::Client::new();
+    for role in ["user", "reader"] {
+        let mut request = headers(&token);
+        request.insert("x-mokeql-role", role.parse().unwrap());
+        let identity = authenticate_request(&client, &config, &request, None, MODE, false)
+            .await
+            .unwrap();
+        let principal = identity.principal().unwrap();
+        assert_eq!(principal.issuer(), "https://issuer.example");
+        assert_eq!(principal.subject(), "opaque-subject");
+        assert!(!format!("{identity:?}").contains("opaque-subject"));
+        let session = identity
+            .get_role_authorization(Some(&open_dds::permissions::Role::new(role)))
+            .unwrap()
+            .build_session(std::collections::BTreeMap::new());
+        assert_eq!(session.role.0, role);
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("opaque-subject")
+        );
+        assert!(is_cached(&config, &token));
+    }
+}
+
+#[tokio::test]
+async fn missing_or_untrusted_subject_never_falls_back_to_a_user_variable() {
+    for (issuer, subject) in [
+        (Some("one"), Value::Null),
+        (None, json!("user")),
+        (Some("one"), json!("bad\nsubject")),
+    ] {
+        let mut config = fixed_hs256("fixture");
+        config.issuer = issuer.map(str::to_owned);
+        let mut payload = claims(Some(an_hour_from_now()));
+        payload["iss"] = json!("one");
+        payload["sub"] = subject;
+        let token = hs256_token("fixture", &payload);
+        let identity = authenticate_request(
+            &reqwest::Client::new(),
+            &config,
+            &headers(&token),
+            None,
+            MODE,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(identity.principal().is_none());
+    }
+}

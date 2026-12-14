@@ -1,4 +1,5 @@
-// MokeQL modified this upstream file: tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing
+// MokeQL modified this upstream file: tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing, and keeps the verified principal separate from session variables
+mod principal;
 use axum::Extension;
 use axum::middleware::Next;
 use axum::{
@@ -7,6 +8,7 @@ use axum::{
     http::{HeaderMap, Request},
 };
 use axum_core::body::Body;
+pub use principal::{PRINCIPAL_FIELD, Principal};
 use schemars::JsonSchema;
 use std::collections::{BTreeMap, btree_map};
 use std::{
@@ -190,16 +192,25 @@ pub enum SessionVariableList {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Identity {
     // The name of the role for which role emulation is enabled
-    RoleEmulationEnabled(Role),
+    RoleEmulationEnabled(Role, Option<Principal>),
     Specific {
+        principal: Option<Principal>,
         default_role: Role,
         allowed_roles: HashMap<Role, RoleAuthorization>,
     },
 }
 
 impl Identity {
+    pub fn principal(&self) -> Option<&Principal> {
+        match self {
+            Self::RoleEmulationEnabled(_, principal) | Self::Specific { principal, .. } => {
+                principal.as_ref()
+            }
+        }
+    }
+
     pub fn admin(role: Role) -> Self {
-        Identity::RoleEmulationEnabled(role)
+        Identity::RoleEmulationEnabled(role, None)
     }
     // Builds a session
     pub fn get_role_authorization(
@@ -207,7 +218,7 @@ impl Identity {
         role: Option<&Role>,
     ) -> Result<Cow<'_, RoleAuthorization>, SessionError> {
         match self {
-            Identity::RoleEmulationEnabled(admin_role) => Ok(Cow::Owned(RoleAuthorization {
+            Identity::RoleEmulationEnabled(admin_role, _) => Ok(Cow::Owned(RoleAuthorization {
                 role: role.cloned().unwrap_or(admin_role.clone()),
                 session_variables: HashMap::new(),
                 allowed_session_variables_from_request: SessionVariableList::All,
@@ -215,6 +226,7 @@ impl Identity {
             Identity::Specific {
                 default_role,
                 allowed_roles,
+                ..
             } => {
                 match role {
                     // if the role has been specified
@@ -265,6 +277,8 @@ impl AuthenticateResponse {
 // Error when resolving a session
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
+    #[error("A principal cannot be supplied by request header")]
+    PrincipalHeader,
     // The requested role isn't allowed
     #[error("cannot be authorized as role: {0}")]
     Unauthorized(Role),
@@ -280,10 +294,14 @@ impl SessionError {
         let code = match self {
             SessionError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             SessionError::InternalRoleNotFound(_) => StatusCode::INTERNAL_SERVER_ERROR,
-            SessionError::InvalidHeaderValue { .. } => StatusCode::BAD_REQUEST,
+            SessionError::PrincipalHeader | SessionError::InvalidHeaderValue { .. } => {
+                StatusCode::BAD_REQUEST
+            }
         };
         let is_internal = match self {
-            SessionError::Unauthorized(_) | SessionError::InvalidHeaderValue { .. } => false,
+            SessionError::PrincipalHeader
+            | SessionError::Unauthorized(_)
+            | SessionError::InvalidHeaderValue { .. } => false,
             SessionError::InternalRoleNotFound(_) => true,
         };
         engine_types::MiddlewareError {
@@ -307,7 +325,7 @@ pub async fn resolve_session(
     // Emulation accepts arbitrary caller-supplied role names.
     tracing_util::audit::resolved_session(match identity {
         Identity::Specific { .. } => Some(&session.role.0),
-        Identity::RoleEmulationEnabled(_) => None,
+        Identity::RoleEmulationEnabled(..) => None,
     });
     request.extensions_mut().insert(session);
     let observe = tracing_util::audit::unclassified()
@@ -342,6 +360,9 @@ pub fn authorize_identity(
     let mut role = None;
     // traverse through the headers and collect role and session variables
     for (header_name, header_value) in headers {
+        if header_name == PRINCIPAL_FIELD {
+            return Err(SessionError::PrincipalHeader);
+        }
         let Ok(session_variable) = SessionVariableName::from_str(header_name.as_str());
         let variable_value_str = match header_value.to_str() {
             Err(e) => Err(SessionError::InvalidHeaderValue {
@@ -371,6 +392,14 @@ mod tests {
     use super::*;
 
     use pretty_assertions as pa;
+
+    #[test]
+    fn even_emulation_rejects_a_client_principal() {
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Mokeql-Principal", "spoof".parse().unwrap());
+        let identity = Identity::admin(Role::new("admin"));
+        assert!(authorize_identity(&identity, &headers).is_err());
+    }
 
     #[test]
     fn test_build_session_allow_all_session_variables() {

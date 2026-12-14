@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql
+// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql, and a trusted principal is extracted separately
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -60,6 +60,8 @@ pub enum InternalError {
         session_variables::SESSION_VARIABLE_ROLE
     )]
     RoleSessionVariableMustBeString,
+    #[error("Invalid authentication hook response")]
+    InvalidResponse,
     #[error("Invalid URL: {0}")]
     InvalidUrl(String),
 }
@@ -410,6 +412,30 @@ impl AuthHookConfigV3Body {
     }
 }
 
+#[derive(Deserialize)]
+struct HookResponse {
+    #[serde(rename = "x-mokeql-principal")]
+    principal: Option<HookPrincipal>,
+    #[serde(flatten)]
+    variables: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HookPrincipal {
+    issuer: String,
+    subject: String,
+}
+
+fn reject_principal_header(client_headers: &HeaderMap) -> Result<(), Error> {
+    if client_headers.contains_key(auth_base::PRINCIPAL_FIELD) {
+        return Err(Error::AuthenticationFailed {
+            status: reqwest::StatusCode::BAD_REQUEST,
+        });
+    }
+    Ok(())
+}
+
 async fn make_auth_hook_request(
     // HTTP client that needs to be passed to make the
     // HTTP request to the auth hook.
@@ -468,10 +494,22 @@ async fn make_auth_hook_request(
             let response_headers = response.headers().clone();
             let baggage = tracing_util::extract_baggage_from_headers(&response_headers);
 
-            let auth_hook_response: HashMap<String, serde_json::Value> =
-                response.json().await.map_err(InternalError::ReqwestError)?;
+            let response: HookResponse = response
+                .json()
+                .await
+                .map_err(|_| InternalError::InvalidResponse)?;
+            let principal = response
+                .principal
+                .map(|p| {
+                    auth_base::Principal::from_verified(&p.issuer, &p.subject)
+                        .ok_or(InternalError::InvalidResponse)
+                })
+                .transpose()?;
             let mut session_variables = HashMap::new();
-            for (k, v) in &auth_hook_response {
+            for (k, v) in &response.variables {
+                if k.trim().eq_ignore_ascii_case(auth_base::PRINCIPAL_FIELD) {
+                    return Err(InternalError::InvalidResponse.into());
+                }
                 match SessionVariableName::from_str(k) {
                     Ok(session_variable) => {
                         session_variables
@@ -497,21 +535,14 @@ async fn make_auth_hook_request(
             let mut allowed_roles = HashMap::new();
             allowed_roles.insert(role.clone(), role_authorization);
 
-            let identity = match allow_role_emulation_for {
-                Some(emulation_role) => {
-                    if role == *emulation_role {
-                        Identity::RoleEmulationEnabled(role)
-                    } else {
-                        Identity::Specific {
-                            default_role: role,
-                            allowed_roles,
-                        }
-                    }
-                }
-                None => Identity::Specific {
+            let identity = if allow_role_emulation_for == Some(&role) {
+                Identity::RoleEmulationEnabled(role, principal)
+            } else {
+                Identity::Specific {
+                    principal,
                     default_role: role,
                     allowed_roles,
-                },
+                }
             };
 
             Ok(AuthenticateResponse::with_baggage(identity, baggage))
@@ -532,6 +563,7 @@ pub async fn authenticate_request(
     client_headers: &HeaderMap,
     allow_role_emulation_for: Option<&Role>,
 ) -> Result<AuthenticateResponse, Error> {
+    reject_principal_header(client_headers)?;
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -564,6 +596,7 @@ pub async fn authenticate_request_v2(
     client_headers: &HeaderMap,
     allow_role_emulation_for: Option<&Role>,
 ) -> Result<AuthenticateResponse, Error> {
+    reject_principal_header(client_headers)?;
     let tracer = tracing_util::global_tracer();
     tracer
         .in_span_async(
@@ -792,6 +825,39 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn trusted_principal_is_separate_from_webhook_session_and_baggage() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server.mock("GET", "/")
+            .with_status(200)
+            .with_body(r#"{"x-mokeql-role":"reader","x-mokeql-principal":{"issuer":"directory","subject":"opaque-user"}}"#)
+            .create_async().await;
+        let config: AuthHookConfig =
+            serde_json::from_value(json!({"url":server.url(),"method":"Get"})).unwrap();
+        let client = reqwest::Client::new();
+        let mut spoof = HeaderMap::new();
+        spoof.insert(auth_base::PRINCIPAL_FIELD, "spoof".parse().unwrap());
+        assert!(
+            authenticate_request(&client, &config, &spoof, None)
+                .await
+                .is_err()
+        );
+        let response = authenticate_request(&client, &config, &HeaderMap::new(), None)
+            .await
+            .unwrap();
+        mock.assert_async().await;
+        let principal = response.identity.principal().unwrap();
+        assert_eq!(principal.issuer(), "directory");
+        assert_eq!(principal.subject(), "opaque-user");
+        assert!(!format!("{response:?}").contains("opaque-user"));
+        let session = auth_base::authorize_identity(&response.identity, &HeaderMap::new()).unwrap();
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("principal")
+        );
+    }
+
+    #[tokio::test]
     // This test emulates a successful authentication by the webhook using Get method
     async fn test_get_successful_webhook_auth() {
         // Request a new server from the pool
@@ -854,6 +920,7 @@ mod tests {
         assert_eq!(
             auth_response.identity,
             Identity::Specific {
+                principal: None,
                 default_role: Role::new("test-role"),
                 allowed_roles: expected_allowed_roles
             }
@@ -927,6 +994,7 @@ mod tests {
         assert_eq!(
             auth_response.identity,
             Identity::Specific {
+                principal: None,
                 default_role: Role::new("test-role"),
                 allowed_roles: expected_allowed_roles
             }
@@ -1106,6 +1174,7 @@ mod tests {
         assert_eq!(
             auth_response.identity,
             Identity::Specific {
+                principal: None,
                 default_role: Role::new("test-role"),
                 allowed_roles: expected_allowed_roles
             }
@@ -1160,10 +1229,7 @@ mod tests {
         mock.assert(); // Make sure the webhook has been called.
 
         let test_role = Role::new("test-admin-role");
-        assert_eq!(
-            auth_response.identity,
-            Identity::RoleEmulationEnabled(test_role)
-        );
+        assert_eq!(auth_response.identity, Identity::admin(test_role));
     }
 
     #[tokio::test]
@@ -1237,6 +1303,7 @@ mod tests {
         assert_eq!(
             auth_response.identity,
             Identity::Specific {
+                principal: None,
                 default_role: test_role,
                 allowed_roles: expected_allowed_roles
             }

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims
+// MokeQL modified this upstream file: tests select the role with x-mokeql-role and put their claims in the default claims namespace; the claims span is named for JWT claims, and both JWT policies carry the verified principal
 use axum::http::HeaderMap;
 use hasura_authn_core::{self as auth_base, Identity, Role, SESSION_VARIABLE_ROLE};
 use std::collections::{HashMap, HashSet};
@@ -37,7 +37,7 @@ fn build_allowed_roles(
 }
 
 /// Authenticates the request by accepting the `Authorization` header along
-/// with the `JWTSecretConfig` and returns `hasura_authn_core::Identity`
+/// with the `JWTSecretConfig` and returns `Identity`
 pub async fn authenticate_request(
     http_client: &reqwest::Client,
     jwt_config: &JWTConfig,
@@ -57,24 +57,25 @@ pub async fn authenticate_request(
                     async {
                         let authorization_token: String =
                             get_authorization_token(&jwt_config.token_location, headers)?;
-                        let hasura_claims = tracer
+                        let verified = tracer
                             .in_span_async(
                                 "decode_and_parse_jwt_claims",
                                 "Decode and parse JWT claims",
                                 SpanVisibility::Internal,
                                 || {
-                                    Box::pin(decode_and_parse_hasura_claims(
+                                    Box::pin(verify(
                                         http_client,
                                         jwt_config,
-                                        authorization_token,
-                                        audience_validation_mode,
+                                        &authorization_token,
+                                        Policy::Standard(audience_validation_mode),
                                     ))
                                 },
                             )
                             .await?;
 
                         identity(
-                            &hasura_claims,
+                            &verified.claims,
+                            verified.principal,
                             allow_role_emulation_for,
                             allow_switching_role,
                         )
@@ -129,13 +130,19 @@ pub async fn authenticate_resource(
 ) -> Result<(Identity, Option<std::sync::Arc<str>>), ResourceError> {
     let verified = verify(client, config, token, Policy::ProtectedResource(resource)).await?;
     Ok((
-        identity(&verified.claims, None, allow_switching_role)?,
+        identity(
+            &verified.claims,
+            verified.principal,
+            None,
+            allow_switching_role,
+        )?,
         verified.scope,
     ))
 }
 
 fn identity(
     claims: &HasuraClaims,
+    principal: Option<auth_base::Principal>,
     emulate: Option<&Role>,
     allow_switching_role: bool,
 ) -> Result<Identity, Error> {
@@ -145,7 +152,7 @@ fn identity(
             claim_name: SESSION_VARIABLE_ROLE.to_string(),
         })?);
         if Some(&role) == emulate {
-            return Ok(Identity::RoleEmulationEnabled(role));
+            return Ok(Identity::RoleEmulationEnabled(role, principal));
         }
         if allow_switching_role {
             if !claims.allowed_roles.contains(&role) {
@@ -155,6 +162,7 @@ fn identity(
         }
     }
     Ok(Identity::Specific {
+        principal,
         default_role,
         allowed_roles: build_allowed_roles(claims)?,
     })
@@ -164,8 +172,7 @@ fn identity(
 mod tests {
     use std::str::FromStr;
 
-    use auth_base::{RoleAuthorization, SessionVariableValue};
-    use hasura_authn_core::JsonSessionVariableValue;
+    use auth_base::{JsonSessionVariableValue, RoleAuthorization, SessionVariableValue};
     use jsonwebtoken as jwt;
     use jsonwebtoken::Algorithm;
     use jwt::{EncodingKey, encode};
@@ -273,6 +280,7 @@ mod tests {
         );
 
         Identity::Specific {
+            principal: None,
             default_role: test_role,
             allowed_roles: expected_allowed_roles,
         }
@@ -362,10 +370,7 @@ mod tests {
         )
         .await?;
 
-        assert_eq!(
-            authenticated_identity,
-            Identity::RoleEmulationEnabled(Role::new("admin"))
-        );
+        assert_eq!(authenticated_identity, Identity::admin(Role::new("admin")));
         Ok(())
     }
 

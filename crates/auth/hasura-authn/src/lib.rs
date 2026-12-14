@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3)
+// MokeQL modified this upstream file: the example JWT claims location is the default claims namespace, from mokeql-brand, and the session variable example uses x-mokeql-*; the webhook header examples send the user agent mokeql; resolving the auth config builds each JWT mode's keys and caches once (ADR 0020, section 3), and keeps the principal outside trace mappings
 use std::{fmt::Display, str::FromStr};
 
 use all_or_list::AllOrList;
@@ -729,10 +729,11 @@ fn extract_session_vars_as_baggage(
         Identity::Specific {
             default_role,
             allowed_roles,
+            ..
         } => allowed_roles
             .get(default_role)
             .map(|auth| &auth.session_variables),
-        Identity::RoleEmulationEnabled(_) => None,
+        Identity::RoleEmulationEnabled(..) => None,
     };
 
     let Some(session_vars) = session_vars else {
