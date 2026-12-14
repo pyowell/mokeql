@@ -12,3 +12,7 @@ Part of [MokeQL spec v0.8](README.md).
 - Authenticate every round, bind the verified principal independently of role and session variables, and strip caller credentials before connector dispatch. A fixed role alone cannot authorize a write. On OAuth-protected HTTP require write scope in addition to existing audience, scope and role checks.
 - Enforce a single-use dry run and per-call destructive confirmation server-side. Neither tool hints nor client-supplied flags authorize execution. Fail closed without [write audit](13-observability.md#write-audit).
 - Admin and metadata tools are never exposed over MCP.
+
+## Phase 6 entitlements
+
+**Paul, Dec 13, 2026** ([ADR 0031](../adr/0031-mandatory-entitlement-stage.md)). Tokens carry only a stable user ID for data permissions, never permission lists. JWT maps only the ID and claims needed to select a role. Every auth path must resolve entitlements immediately after authentication. With a provider, read the per-user cache and consult the configured model, API or metadata-loaded file only on a miss, expiry or new token. The stage's `x-mokeql-*` variables override all same-named inputs before existing permissions apply. With `json_session_variables`, arrays feed `_in` predicates. The proposed default denies access if resolution fails without a fresh matching entry.

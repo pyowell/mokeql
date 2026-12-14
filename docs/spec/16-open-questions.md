@@ -4,7 +4,9 @@ Part of [MokeQL spec v0.8](README.md).
 
 ## Open questions for Paul
 
-Paul answered these on Dec 5 and Dec 12, 2026. Each question is kept as v0.7 asked it, with the answer and its ticket below it. Only the NOTICE copyright holder remains open.
+Paul answered these on Dec 5 and Dec 12, 2026. Each question is kept as v0.7 asked it, with the answer and its ticket below it. Only the NOTICE copyright holder remains open from that round.
+
+For Phase 6, [ADR 0031 lists the entitlement defaults for Paul to confirm](../adr/0031-mandatory-entitlement-stage.md#for-paul-to-confirm), including failure behavior, freshness, sources, limits, the cache exception, stdio identity, token changes and UI scope.
 
 1. Which domain does MokeQL own for the JWT claims namespace and JSON Schema `$id` URLs? Both are user-visible and costly to change later.
    **Resolved (Dec 12, 2026)**. Paul chose `mokeql.com` for `claims.jwt.mokeql.com` and `https://mokeql.com/jsonschemas/metadata/` ([#33](https://github.com/pyowell/mokeql/issues/33)).

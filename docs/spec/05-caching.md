@@ -109,6 +109,10 @@ POST /v1/cache/clear?family=4a77...0b    # or ?key= / ?model=Products / no param
 x-mokeql-admin-secret: ...               # or a JWT whose role is admin
 ```
 
+### Phase 6 entitlements
+
+Resolve [entitlements](../adr/0031-mandatory-entitlement-stage.md#cache-and-permission-changes) before serving cached data. With a provider, isolate results and any future plans by verified principal as well as role, every typed session variable, forwarded headers and metadata version. This includes the resolved values automatically. Changed values after refresh force a miss. No cross-user reuse means fewer hits. Reload invalidates the per-user entitlement cache. Result caching stays opt-in and its kill switch never bypasses authorization.
+
 ### Local write invalidation
 
 For mutations through either frontend, including [Phase 6 write procedures](../adr/0030-selective-mcp-writes.md#local-cache-invalidation),

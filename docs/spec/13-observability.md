@@ -9,6 +9,10 @@ Part of [MokeQL spec v0.8](README.md).
 - Report latency, errors and rows returned. Omit role names on `/metrics` by default ([As built: opt-in role labels for result-cache counters](../adr/0020/as-built/236-metrics-role-labels.md)).
 - `query-usage-analytics` records and the optional audit log go through a bounded channel to a background writer, never on the request path.
 
+### Phase 6 entitlements
+
+Count [entitlement](../adr/0031-mandatory-entitlement-stage.md#measurement-and-audit) hits, misses, refreshes and failures and measure source latency. No role or user names on `/metrics` by default. Keep values out of telemetry. Measure opt-in access audit through the protected write journal separately from HTTP audit.
+
 ### Write audit
 
 The [optional HTTP audit](../audit.md) stays principal-free and may drop

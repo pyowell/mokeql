@@ -37,6 +37,8 @@ So the engine already keeps almost no state per session. What it lacks is the bo
 
 **The rule.** No node holds data keyed by a session's identity: not the token, the `sub`, a session id, the client address or the connection. The exceptions are data with a global bound that is keyed by the inputs a pure stage reads (section 2), or state that lives for one request (a coalescing flight, an SSE stream). Every request carries everything needed to answer it: its token, headers and body.
 
+**Proposed Phase 6 exception.** Alongside section 3's verified-token cache, [ADR 0031](0031-mandatory-entitlement-stage.md#for-paul-to-confirm) proposes a node-local, byte-bounded, short-TTL entitlement cache keyed by principal, provider, metadata version and token marker if present. Any node can refill it without affinity. It is off only when no provider is configured.
+
 **Why.** Spec 02's H5 sends each request to any node, round robin. A per-session map would have to be either copied to every node (memory × N) or made sticky (a node failure drops sessions, and load follows sessions rather than requests). Per-session memory would also grow with the session count, not with the load, which breaks H3.
 
 **How it is checked.**
