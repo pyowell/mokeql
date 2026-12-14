@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql, and a trusted principal is extracted separately
+// MokeQL modified this upstream file: the webhook returns the role as x-mokeql-role; the header examples send the user agent mokeql, and verified subjects use the configured principal issuer
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::OnceLock;
@@ -134,6 +134,9 @@ pub struct AuthHookConfig {
     pub url: Url,
     /// The HTTP method to be used to make the request to the auth hook.
     pub method: AuthHookMethod,
+    /// Exact issuer for verified webhook subjects. Omit to emit no principal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal_issuer: Option<String>,
 }
 
 impl AuthHookConfig {
@@ -201,6 +204,13 @@ impl AuthHookConfigV3 {
         )
         .unwrap()
     }
+    pub fn principal_issuer(&self) -> Option<&str> {
+        match self {
+            Self::GET(config) => config.principal_issuer.as_deref(),
+            Self::POST(config) => config.principal_issuer.as_deref(),
+        }
+    }
+
     pub fn get_url(&self) -> &str {
         match self {
             AuthHookConfigV3::GET(config) => &config.url.value,
@@ -221,6 +231,9 @@ pub struct AuthHookConfigV3GET {
     #[serde(default)]
     /// The configuration for the headers to be sent to the GET auth hook.
     pub custom_headers_config: Option<AuthHookConfigV3GETHeaders>,
+    /// Exact issuer for verified webhook subjects. Omit to emit no principal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal_issuer: Option<String>,
 }
 
 impl AuthHookConfigV3GET {
@@ -287,6 +300,9 @@ pub struct AuthHookConfigV3POST {
     #[serde(default)]
     /// The configuration for the headers to be sent to the POST auth hook.
     pub custom_headers_config: Option<AuthHookConfigV3POSTHeaders>,
+    /// Exact issuer for verified webhook subjects. Omit to emit no principal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal_issuer: Option<String>,
 }
 
 impl AuthHookConfigV3POST {
@@ -414,7 +430,7 @@ impl AuthHookConfigV3Body {
 
 #[derive(Deserialize)]
 struct HookResponse {
-    #[serde(rename = "x-mokeql-principal")]
+    #[serde(rename = "x-mokeql-principal", default, deserialize_with = "present")]
     principal: Option<HookPrincipal>,
     #[serde(flatten)]
     variables: HashMap<String, serde_json::Value>,
@@ -423,8 +439,31 @@ struct HookResponse {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HookPrincipal {
-    issuer: String,
+    #[serde(default, deserialize_with = "present")]
+    issuer: Option<String>,
     subject: String,
+}
+
+// Omission is allowed, but an explicit null is malformed.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl HookPrincipal {
+    fn verify(
+        self,
+        configured: Option<&str>,
+    ) -> Result<Option<auth_base::Principal>, InternalError> {
+        if self.issuer.is_some() && self.issuer.as_deref() != configured {
+            return Err(InternalError::InvalidResponse);
+        }
+        configured
+            .map(|issuer| {
+                auth_base::Principal::from_verified(issuer, &self.subject)
+                    .ok_or(InternalError::InvalidResponse)
+            })
+            .transpose()
+    }
 }
 
 fn reject_principal_header(client_headers: &HeaderMap) -> Result<(), Error> {
@@ -442,6 +481,7 @@ async fn make_auth_hook_request(
     http_client: &reqwest::Client,
     auth_hook_url: &Url,
     request: AuthHookRequest,
+    principal_issuer: Option<&str>,
     allow_role_emulation_for: Option<&Role>,
 ) -> Result<AuthenticateResponse, Error> {
     let tracer = tracing_util::global_tracer();
@@ -498,19 +538,16 @@ async fn make_auth_hook_request(
                 .json()
                 .await
                 .map_err(|_| InternalError::InvalidResponse)?;
-            let principal = response
-                .principal
-                .map(|p| {
-                    auth_base::Principal::from_verified(&p.issuer, &p.subject)
-                        .ok_or(InternalError::InvalidResponse)
-                })
-                .transpose()?;
+            let principal = match response.principal {
+                Some(p) => p.verify(principal_issuer)?,
+                None => None,
+            };
             let mut session_variables = HashMap::new();
             for (k, v) in &response.variables {
-                if k.trim().eq_ignore_ascii_case(auth_base::PRINCIPAL_FIELD) {
-                    return Err(InternalError::InvalidResponse.into());
-                }
                 match SessionVariableName::from_str(k) {
+                    Ok(name) if name.is_principal() => {
+                        return Err(InternalError::InvalidResponse.into());
+                    }
                     Ok(session_variable) => {
                         session_variables
                             .insert(session_variable, SessionVariableValue::Parsed(v.clone()));
@@ -578,6 +615,7 @@ pub async fn authenticate_request(
                         http_client,
                         &auth_hook_config.url,
                         headers,
+                        auth_hook_config.principal_issuer.as_deref(),
                         allow_role_emulation_for,
                     )
                 })
@@ -613,6 +651,7 @@ pub async fn authenticate_request_v2(
                                 http_client,
                                 &url,
                                 request,
+                                auth_hook_config.principal_issuer(),
                                 allow_role_emulation_for,
                             )
                             .await
@@ -825,14 +864,108 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn webhook_cannot_claim_a_jwt_issuer_without_a_configured_namespace() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server.mock("GET", "/")
+            .with_body(r#"{"x-mokeql-role":"reader","x-mokeql-principal":{"issuer":"https://jwt.example","subject":"victim"}}"#)
+            .create_async().await;
+        let config = serde_json::from_value(json!({"url":server.url(),"method":"Get"})).unwrap();
+        let result =
+            authenticate_request(&reqwest::Client::new(), &config, &HeaderMap::new(), None).await;
+        mock.assert_async().await;
+        assert!(matches!(
+            result,
+            Err(Error::Internal(InternalError::InvalidResponse))
+        ));
+    }
+
+    #[tokio::test]
+    async fn webhook_v2_uses_only_the_configured_principal_issuer() {
+        let client = reqwest::Client::new();
+        let mut server = mockito::Server::new_async().await;
+        for method in ["GET", "POST"] {
+            let mut config = json!({"method":method,"url":{"value":server.url()}});
+            let unpinned = serde_json::from_value(config.clone()).unwrap();
+            config["principalIssuer"] = json!("directory");
+            let pinned = serde_json::from_value(config).unwrap();
+            let response = json!({
+                "x-mokeql-role":"reader",
+                (auth_base::PRINCIPAL_FIELD):{"subject":"user-7"}
+            });
+            let mock = server
+                .mock(method, "/")
+                .with_body(response.to_string())
+                .expect(2)
+                .create_async()
+                .await;
+            for (hook, expected) in [(&unpinned, None), (&pinned, Some("directory"))] {
+                let result = authenticate_request_v2(&client, hook, &HeaderMap::new(), None)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    result
+                        .identity
+                        .principal()
+                        .map(|p| (p.issuer(), p.subject())),
+                    expected.map(|issuer| (issuer, "user-7"))
+                );
+            }
+            mock.assert_async().await;
+            mock.remove_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn webhook_v2_rejects_mismatched_and_malformed_principals() {
+        let client = reqwest::Client::new();
+        let mut server = mockito::Server::new_async().await;
+        let hook = serde_json::from_value(json!({
+            "method":"GET","url":{"value":server.url()},"principalIssuer":"directory"
+        }))
+        .unwrap();
+        for (name, value) in [
+            (
+                "x-mokeql-principal",
+                json!({"issuer":"https://jwt.example","subject":"victim"}),
+            ),
+            (
+                "x-mokeql-principal",
+                json!({"issuer":"Directory","subject":"victim"}),
+            ),
+            (
+                "x-mokeql-principal",
+                json!({"issuer":null,"subject":"victim"}),
+            ),
+            ("x-mokeql-principal", json!("victim")),
+            ("X-MokeQL-Principal", json!({"subject":"victim"})),
+            ("x-mo\u{212a}eql-principal", json!({"subject":"victim"})),
+        ] {
+            let mock = server
+                .mock("GET", "/")
+                .with_body(json!({"x-mokeql-role":"reader",(name):value}).to_string())
+                .create_async()
+                .await;
+            let result = authenticate_request_v2(&client, &hook, &HeaderMap::new(), None).await;
+            mock.assert_async().await;
+            mock.remove_async().await;
+            assert!(matches!(
+                result,
+                Err(Error::Internal(InternalError::InvalidResponse))
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn trusted_principal_is_separate_from_webhook_session_and_baggage() {
         let mut server = mockito::Server::new_async().await;
         let mock = server.mock("GET", "/")
             .with_status(200)
             .with_body(r#"{"x-mokeql-role":"reader","x-mokeql-principal":{"issuer":"directory","subject":"opaque-user"}}"#)
             .create_async().await;
-        let config: AuthHookConfig =
-            serde_json::from_value(json!({"url":server.url(),"method":"Get"})).unwrap();
+        let config: AuthHookConfig = serde_json::from_value(
+            json!({"url":server.url(),"method":"Get","principalIssuer":"directory"}),
+        )
+        .unwrap();
         let client = reqwest::Client::new();
         let mut spoof = HeaderMap::new();
         spoof.insert(auth_base::PRINCIPAL_FIELD, "spoof".parse().unwrap());
@@ -890,7 +1023,7 @@ mod tests {
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None)
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
                 .await
                 .unwrap();
 
@@ -964,7 +1097,7 @@ mod tests {
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None)
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
                 .await
                 .unwrap();
 
@@ -1039,7 +1172,7 @@ mod tests {
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None)
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
                 .await
                 .unwrap();
 
@@ -1092,7 +1225,7 @@ mod tests {
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None)
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
                 .await
                 .unwrap();
 
@@ -1140,7 +1273,7 @@ mod tests {
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None)
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None)
                 .await
                 .unwrap();
 
@@ -1221,6 +1354,7 @@ mod tests {
             &http_client,
             &auth_hook_config.url,
             request,
+            None,
             Some(&Role::new("test-admin-role")),
         )
         .await
@@ -1272,6 +1406,7 @@ mod tests {
             &http_client,
             &auth_hook_config.url,
             request,
+            None,
             Some(&Role::new("test-admin-role")),
         )
         .await
@@ -1342,7 +1477,7 @@ mod tests {
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None).await;
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None).await;
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1395,7 +1530,7 @@ mod tests {
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
 
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None).await;
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None).await;
 
         mock.assert(); // Make sure the webhook has been called.
 
@@ -1436,7 +1571,7 @@ mod tests {
 
         let request = get_auth_hook_request_v1(&auth_hook_config.method, &client_headers);
         let auth_response =
-            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None).await;
+            make_auth_hook_request(&http_client, &auth_hook_config.url, request, None, None).await;
 
         mock.assert();
 

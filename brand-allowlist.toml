@@ -66,7 +66,7 @@ reason = "Phase B (spec 08, Crate and module names): the crates/auth/hasura-* cr
 "crates/auth/hasura-authn-core/src/lib.rs" = 16
 "crates/auth/hasura-authn-jwt/Cargo.toml" = 3
 "crates/auth/hasura-authn-jwt/src/auth.rs" = 51
-"crates/auth/hasura-authn-jwt/src/jwt.rs" = 105
+"crates/auth/hasura-authn-jwt/src/jwt.rs" = 101
 "crates/auth/hasura-authn-noauth/Cargo.toml" = 3
 "crates/auth/hasura-authn-noauth/src/lib.rs" = 5
 "crates/auth/hasura-authn-webhook/Cargo.toml" = 3
@@ -89,14 +89,14 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/engine/benches/iai_execute.rs" = 1
 "crates/engine/bin/engine/mcp_stdio.rs" = 3
 "crates/engine/src/mcp_route.rs" = 2
-# One internal auth-core import for the verified Principal and Role (ADR 0030).
-"crates/engine/src/write_journal.rs" = 1
 "crates/engine/src/middleware.rs" = 3
 "crates/engine/src/routes.rs" = 2
 "crates/engine/src/routes/graphql.rs" = 1
 "crates/engine/src/routes/jsonapi.rs" = 2
 "crates/engine/src/state.rs" = 4
 "crates/engine/src/types.rs" = 1
+# One internal auth-core import for the verified Principal and Role (ADR 0030).
+"crates/engine/src/write_journal.rs" = 1
 # The output test (#23) imports the auth config type to generate its JSON Schema.
 "crates/engine/tests/no_upstream_brand.rs" = 1
 # The JWT verification benches (#153): a crate's benches see it only under its

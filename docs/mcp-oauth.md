@@ -16,6 +16,11 @@ catalog and the engine's existing data permissions. The role selected by
 `x-mokeql-role` or by default must be allowed by the signed claims. Extra
 scopes can narrow access to that role. They can never grant a role.
 
+The **principal** pairs the exact configured issuer with the access token's
+signed, top-level `sub`. A missing or unusable subject leaves the principal
+absent. A role or user session variable cannot supply it. MokeQL rejects
+`x-mokeql-principal` as a client header or mapped session variable.
+
 ## Enable protection
 
 By default the HTTP route keeps its existing authentication mode and publishes

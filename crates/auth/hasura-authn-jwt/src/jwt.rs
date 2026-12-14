@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3); `nbf` is validated with the `exp` leeway (#159), and verification retains the issuer-scoped subject
+// MokeQL modified this upstream file: the JWT role claims are x-mokeql-default-role and x-mokeql-allowed-roles, and the default claims namespace is MokeQL's, from mokeql-brand; schema descriptions and error messages name MokeQL claims; decoding keys are built once, JWKS is cached per URL and verified tokens are cached, bounded and short-lived (ADR 0020, section 3); `nbf` is validated with the `exp` leeway (#159), and verification retains the issuer-scoped subject and rejects the reserved principal variable
 use std::collections::HashMap;
 
 use axum::http::{HeaderMap, HeaderValue};
@@ -42,6 +42,11 @@ pub enum Error {
     DisallowedDefaultRole,
     #[error("The specified role is not present in the allowed roles")]
     DisallowedRole,
+    #[error(
+        "{} is reserved and cannot be a JWT session variable",
+        mokeql_brand::PRINCIPAL_FIELD
+    )]
+    ReservedPrincipal,
     #[error("Error while parsing the claims map entry: {claim_name} - {err}")]
     ParseClaimsMapEntryError {
         claim_name: String,
@@ -115,6 +120,7 @@ impl Error {
             | Error::ExpectedStringifiedJson
             | Error::DisallowedDefaultRole
             | Error::DisallowedRole
+            | Error::ReservedPrincipal
             | Error::ParseClaimsMapEntryError {
                 claim_name: _,
                 err: _,
@@ -142,6 +148,7 @@ impl Error {
             | Error::ExpectedStringifiedJson
             | Error::DisallowedDefaultRole
             | Error::DisallowedRole
+            | Error::ReservedPrincipal
             | Error::ParseClaimsMapEntryError {
                 claim_name: _,
                 err: _,
@@ -765,7 +772,7 @@ pub(crate) async fn verify(
         }
     }
 
-    let hasura_claims = match &jwt_config.claims_config {
+    let mapped_claims = match &jwt_config.claims_config {
         // This case can be avoided, if we can use serde's `Default` and `Flatten`
         // together, but unfortunately that is not possible at the moment.
         // https://github.com/serde-rs/serde/issues/1626
@@ -828,8 +835,20 @@ pub(crate) async fn verify(
             }
         }
     };
-    if !(hasura_claims.allowed_roles).contains(&hasura_claims.default_role) {
+    if !mapped_claims
+        .allowed_roles
+        .contains(&mapped_claims.default_role)
+    {
         return Err(Error::DisallowedDefaultRole);
+    }
+    // Reject both mapped and namespaced variables before build_allowed_roles
+    // or role emulation. Cache hits reuse this validation.
+    if mapped_claims
+        .custom_claims
+        .keys()
+        .any(SessionVariableName::is_principal)
+    {
+        return Err(Error::ReservedPrincipal);
     }
     let scope = match policy {
         Policy::Standard(_) => None,
@@ -851,7 +870,7 @@ pub(crate) async fn verify(
         jwt.len(),
         Verified {
             principal,
-            claims: hasura_claims,
+            claims: mapped_claims,
             scope,
         },
     ))

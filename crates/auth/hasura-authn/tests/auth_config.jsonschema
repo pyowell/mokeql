@@ -189,6 +189,13 @@
               "$ref": "#/definitions/AuthHookMethod"
             }
           ]
+        },
+        "principalIssuer": {
+          "description": "Exact issuer for verified webhook subjects. Omit to emit no principal.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -1070,6 +1077,13 @@
                   "type": "null"
                 }
               ]
+            },
+            "principalIssuer": {
+              "description": "Exact issuer for verified webhook subjects. Omit to emit no principal.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "additionalProperties": false
@@ -1130,6 +1144,13 @@
                 {
                   "type": "null"
                 }
+              ]
+            },
+            "principalIssuer": {
+              "description": "Exact issuer for verified webhook subjects. Omit to emit no principal.",
+              "type": [
+                "string",
+                "null"
               ]
             }
           },

@@ -1,7 +1,7 @@
 //! An authentication result, never deserialized from a request or Session.
 use std::{fmt, sync::Arc};
 
-pub const PRINCIPAL_FIELD: &str = "x-mokeql-principal";
+pub use open_dds::session_variables::PRINCIPAL_FIELD;
 
 /// Both parts participate in equality. One shared allocation on cache hits
 /// keeps the subject independent of the number of allowed roles.
@@ -15,13 +15,15 @@ struct VerifiedSubject {
 }
 
 impl Principal {
+    pub fn valid_part(part: &str) -> bool {
+        part.len() <= 512 && !part.trim().is_empty() && !part.chars().any(char::is_control)
+    }
+
     /// Only authentication adapters may supply these verified values.
     pub fn from_verified(issuer: &str, subject: &str) -> Option<Self> {
         [issuer, subject]
             .into_iter()
-            .all(|part| {
-                part.len() <= 512 && !part.trim().is_empty() && !part.chars().any(char::is_control)
-            })
+            .all(Self::valid_part)
             .then(|| {
                 Self(Arc::new(VerifiedSubject {
                     issuer: issuer.to_owned(),

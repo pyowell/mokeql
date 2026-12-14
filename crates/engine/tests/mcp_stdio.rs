@@ -113,6 +113,26 @@ fn discover_and_call_use_the_modern_catalog_and_guardrails() {
     assert_eq!(replies[3]["error"]["code"], -32602);
 }
 
+#[cfg(unix)]
+#[test]
+fn stdio_rejects_a_configured_principal_before_serving() {
+    let mut config: Value = serde_json::from_str(include_str!("mcp_stdio/user.json")).unwrap();
+    config["definition"]["mode"]["noAuth"]["sessionVariables"]["x-mokeql-principal"] =
+        json!("spoof");
+    let file = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(&file, &config).unwrap();
+    let output = command(Path::new(METADATA), file.path().to_str().unwrap(), "user")
+        .output()
+        .unwrap();
+    let code = output
+        .status
+        .code()
+        .expect("infrastructure failure: stdio child terminated by signal");
+    assert_eq!(code, 1);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("x-mokeql-principal"));
+    assert!(output.stdout.is_empty());
+}
+
 #[test]
 fn a_role_mismatch_or_nonlocal_auth_fails_before_serving() {
     for (auth, role, reason) in [

@@ -467,6 +467,33 @@ async fn a_token_after_its_nbf_or_without_one_is_accepted() {
 }
 
 #[tokio::test]
+async fn jwt_cannot_map_a_principal_into_session_variables() {
+    for key in ["x-mokeql-principal", " X-MokeQL-Principal "] {
+        let mut payload = claims(Some(an_hour_from_now()));
+        payload[mokeql_brand::JWT_DEFAULT_NAMESPACE][key] = json!("spoof");
+        let config = fixed_hs256("fixture");
+        let token = hs256_token("fixture", &payload);
+        let error = authenticate(&config, &token).await.unwrap_err();
+        assert!(error.to_string().contains("x-mokeql-principal"));
+
+        let mut mapped = fixed_hs256("fixture");
+        mapped.claims_config = serde_json::from_value(json!({"locations":{
+            "x-mokeql-default-role":{"literal":"user"},
+            "x-mokeql-allowed-roles":{"literal":["user"]},
+            (key):{"path":{"path":"/sub"}}
+        }}))
+        .unwrap();
+        let error = authenticate(
+            &mapped,
+            &hs256_token("fixture", &claims(Some(an_hour_from_now()))),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("x-mokeql-principal"));
+    }
+}
+
+#[tokio::test]
 async fn principal_survives_verification_cache_and_role_selection() {
     let mut config = fixed_hs256("fixture");
     config.issuer = Some("https://issuer.example".into());
@@ -503,15 +530,19 @@ async fn principal_survives_verification_cache_and_role_selection() {
 
 #[tokio::test]
 async fn missing_or_untrusted_subject_never_falls_back_to_a_user_variable() {
-    for (issuer, subject) in [
-        (Some("one"), Value::Null),
-        (None, json!("user")),
-        (Some("one"), json!("bad\nsubject")),
+    for (issuer, signed_issuer, subject) in [
+        (Some("one"), Some("one"), Value::Null),
+        (None, Some("one"), json!("user")),
+        (Some("one"), None, json!("user")),
+        (Some("one"), Some("one"), json!("bad\nsubject")),
     ] {
         let mut config = fixed_hs256("fixture");
         config.issuer = issuer.map(str::to_owned);
         let mut payload = claims(Some(an_hour_from_now()));
-        payload["iss"] = json!("one");
+        if let Some(iss) = signed_issuer {
+            payload["iss"] = json!(iss);
+        }
+        payload[mokeql_brand::JWT_DEFAULT_NAMESPACE]["x-mokeql-user-id"] = json!("session-only");
         payload["sub"] = subject;
         let token = hs256_token("fixture", &payload);
         let identity = authenticate_request(
@@ -525,5 +556,14 @@ async fn missing_or_untrusted_subject_never_falls_back_to_a_user_variable() {
         .await
         .unwrap();
         assert!(identity.principal().is_none());
+        let session = identity
+            .get_role_authorization(None)
+            .unwrap()
+            .build_session(Default::default());
+        let name = "x-mokeql-user-id".parse().unwrap();
+        assert_eq!(
+            session.variables.get(&name).unwrap().as_str(),
+            Some("session-only")
+        );
     }
 }

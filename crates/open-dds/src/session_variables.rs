@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the role session variable is x-mokeql-role, from mokeql-brand
+// MokeQL modified this upstream file: use mokeql-brand for x-mokeql-role and the reserved principal name
 //! Module that defines the Hasura session variables.
 
 use std::borrow::Cow;
@@ -37,6 +37,15 @@ pub struct SessionVariableReference {
 pub struct SessionVariableName(Cow<'static, str>);
 
 impl_JsonSchema_with_OpenDd_for!(SessionVariableName);
+
+pub use mokeql_brand::PRINCIPAL_FIELD;
+
+impl SessionVariableName {
+    /// Serde can supply unnormalized keys without going through FromStr.
+    pub fn is_principal(&self) -> bool {
+        self.0.trim().eq_ignore_ascii_case(PRINCIPAL_FIELD)
+    }
+}
 
 pub const SESSION_VARIABLE_ROLE: SessionVariableName =
     SessionVariableName(Cow::Borrowed(mokeql_brand::ROLE_SESSION_VARIABLE));

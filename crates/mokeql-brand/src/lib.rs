@@ -30,6 +30,9 @@ pub const PRODUCT_NAME: &str = "MokeQL";
 /// runs as.
 pub const ROLE_SESSION_VARIABLE: &str = "x-mokeql-role";
 
+/// Reserved webhook response field, never a request header or session variable.
+pub const PRINCIPAL_FIELD: &str = "x-mokeql-principal";
+
 /// The JWT claim naming the role used when a request selects none.
 pub const JWT_DEFAULT_ROLE_CLAIM: &str = "x-mokeql-default-role";
 
@@ -113,6 +116,7 @@ mod tests {
     fn names_are_lower_case_and_x_mokeql() {
         for name in [
             ROLE_SESSION_VARIABLE,
+            PRINCIPAL_FIELD,
             JWT_DEFAULT_ROLE_CLAIM,
             JWT_ALLOWED_ROLES_CLAIM,
             CONNECTOR_NAME_HEADER,
