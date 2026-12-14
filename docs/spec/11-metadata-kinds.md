@@ -10,7 +10,7 @@ Four additive kinds. Existing kinds stay as they are. Each targets objects by na
 
 | Kind | Level | Attaches to | Purpose |
 |---|---|---|---|
-| McpConfig | Supergraph | Whole server | Name, instructions, transports, tool mode, exposure, limits, mutation policy |
+| McpConfig | Supergraph | Whole server | Name, instructions, transports, tool mode, exposure, limits, per-role write allowlists |
 | AgentContext | Subgraph | Model, Command, ObjectType, Relationship | Business meaning and rules, when to use, field (column) definitions, synonyms, relationships, guardrails, outside docs; no example queries |
 | Glossary | Subgraph | Terms linked to models and fields | Shared business vocabulary |
 | AgentPrompt | Subgraph | Server prompts, role-filtered | Reusable MCP prompts |
@@ -34,13 +34,29 @@ definition:
   limits:
     defaultRowLimit: 50
     maxRowLimit: 1000
-  mutations: never            # never | allow, per role
+  roles:
+    operator:
+      writeProcedures: []     # Phase 6 only, omitted also means read-only
   response:
     structuredOnly: true      # no duplicate text block
     maxDescriptionChars: 400  # fewer tokens per tools/list
   cache:
     results: off              # opt-in per model with ttl
 ```
+
+### Phase 6 write allowlist
+
+Extend [McpConfig](../metadata/mokeql-kinds.md) only under
+`definition.roles.<role>.writeProcedures`. Each entry names one exact
+qualified procedure Command in `command`, a boolean `destructive` (defaults
+true) and a nonempty `touches` array of qualified models including indirect
+effects. No inheritance, wildcards or global allow. Exposure and OpenDD
+permissions can only narrow the list. Startup and reload reject unknown
+roles, Commands or models, functions, duplicates, conflicting effects,
+unsafe connector capabilities and grants outside permissions. Keep the last
+valid catalog on reload failure. See the [example and validation rules](../adr/0030-selective-mcp-writes.md#what-a-role-can-call).
+
+### Context, glossary and prompt examples
 
 ```yaml
 kind: AgentContext           # MokeQL kind, subgraph level

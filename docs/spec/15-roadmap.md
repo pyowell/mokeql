@@ -12,7 +12,7 @@ Part of [MokeQL spec v0.8](README.md).
 | 3. Connector path | HTTP/2 and pool tuning, spike on in-process Rust connectors, chunked parallel fan-out | Connector overhead minus DB measured and reduced |
 | 4. Metadata, commands, hardening | McpConfig, AgentContext, Glossary; commands, `mcp-stdio`, `ArcSwap` reload; OAuth, guardrails, async audit | No regression against phase 1 to 3 numbers |
 | 5. Opt-in result caching | CachePolicy, moka, stale-while-revalidate, kill switch, hit-ratio metrics | Hit-path latency and leak tests pass |
-| 6. Deterministic smart planner | Cost-based push-down or split, partial results, PlannerHint | Wins on multi-source benchmarks, no loss on single-DB ones |
+| 6. Advanced workflows | [Revised map](https://github.com/pyowell/mokeql/issues/1), working sets (separate design) and [selective MCP write procedures](../adr/0030-selective-mcp-writes.md) | Writes default off. Verify role isolation, mandatory previews, destructive confirmation, durable audit and local invalidation on both frontends. |
 | 7. Later, each benchmark-gated | CDC invalidation, offline AI analysis and learned cost model, connector-bytes passthrough, shared L2 cache, context search, AgentPrompt | Lands only with numbers showing it keeps the budgets |
 
 Paul's decisions of Dec 5, 2026 that bear on the phases ([16](16-open-questions.md)):
