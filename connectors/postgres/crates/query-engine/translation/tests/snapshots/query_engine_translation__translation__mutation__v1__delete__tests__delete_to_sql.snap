@@ -1,0 +1,9 @@
+---
+source: crates/query-engine/translation/src/translation/mutation/v1/delete.rs
+expression: pretty
+---
+DELETE FROM
+  "public"."User" AS "%0_User"
+WHERE
+  ("%0_User"."user_id" = 100) RETURNING *,
+  true AS "%check__constraint"

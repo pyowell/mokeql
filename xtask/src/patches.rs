@@ -142,7 +142,8 @@ pub fn run(mode: Mode) -> Result<(), String> {
             }
         }
     }
-    let rendered = render(&base, &notices);
+    let mut rendered = render(&base, &notices);
+    postgres_notices(root, &files, &mut rendered)?;
 
     let path = root.join(PATCH_LIST);
     let current = fs::read_to_string(&path).unwrap_or_default();
@@ -200,6 +201,86 @@ pub fn run(mode: Mode) -> Result<(), String> {
             problems.join("\n- ")
         ))
     }
+}
+
+// This is a separate source import. Keep its notices out of the engine
+// split-base comparison, including the check for spurious engine notices.
+fn postgres_notices(root: &Path, files: &[String], out: &mut String) -> Result<(), String> {
+    const PREFIX: &str = "connectors/postgres/";
+    const MANIFEST: &str = "xtask/postgres-v3.1.1";
+    const MODIFIED: &str = "Modified by MokeQL contributors:";
+    let paths: Vec<_> = files
+        .iter()
+        .filter(|p| p.starts_with(PREFIX))
+        .map(String::as_str)
+        .collect();
+    if paths.is_empty() && !root.join(MANIFEST).exists() {
+        return Ok(());
+    }
+
+    // Git blob ID and upstream path, optionally followed by " -> destination"
+    // for a rename or " -> -" for an intentional omission. No network access.
+    let manifest =
+        fs::read_to_string(root.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?;
+    let mut originals = BTreeMap::new();
+    for line in manifest.lines() {
+        let (blob, source) = line
+            .split_once(' ')
+            .ok_or_else(|| format!("invalid entry in {MANIFEST}"))?;
+        let path = source.split_once(" -> ").map_or(source, |(_, to)| to);
+        if path != "-" && originals.insert(format!("{PREFIX}{path}"), blob).is_some() {
+            return Err(format!("{MANIFEST}: duplicate path {path}"));
+        }
+    }
+
+    out.push_str("\n## Vendored Postgres connector\n\n\
+        [The v3.1.1 manifest](xtask/postgres-v3.1.1) records every upstream Git blob, \
+        marking the rename with an arrow and 77 omissions with `-> -`. \
+        These are upstream deployment, release, monitoring, benchmark and development tooling \
+        (including `static/yugabyte/start.sh`), plus `docs/` (all nine files, including \
+        `security.md` and `code-of-conduct.md`), `readme.md` and `changelog.md`. \
+        MokeQL adds `Dockerfile` and `crates/connectors/ndc-postgres/bin/leases.rs` \
+        for private, backend-bound transaction temp tables. \
+        The Rust qualification task, engine transport and service tests live outside the import.\n\n\
+        | File | Change |\n|---|---|\n");
+    // Batch file names to stay below the OS argument limit.
+    for chunk in paths.chunks(128) {
+        let mut args = vec!["hash-object", "--no-filters", "--"];
+        args.extend_from_slice(chunk);
+        let hashes = String::from_utf8(git(root, &args)?).map_err(|e| e.to_string())?;
+        for (&path, hash) in chunk.iter().zip(hashes.lines()) {
+            let Some(original) = originals.remove(path) else {
+                if matches!(
+                    path,
+                    "connectors/postgres/Dockerfile"
+                        | "connectors/postgres/crates/connectors/ndc-postgres/bin/leases.rs"
+                ) {
+                    continue;
+                }
+                return Err(format!(
+                    "{path}: unrecorded addition to the Postgres import"
+                ));
+            };
+            if hash == original {
+                continue;
+            }
+            let head = read_head(&root.join(path)).unwrap_or_default();
+            let reason = head
+                .lines()
+                .take(NOTICE_LINES)
+                .find_map(|line| line.split_once(MODIFIED))
+                .map(|(_, reason)| reason.trim_end_matches("-->").trim())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    format!("{path}: differs from v3.1.1 without a modification notice")
+                })?;
+            let _ = writeln!(out, "| `{path}` | {} |", reason.replace('|', "\\|"));
+        }
+    }
+    if let Some(path) = originals.keys().next() {
+        return Err(format!("{path}: missing from the Postgres import"));
+    }
+    Ok(())
 }
 
 /// The commit recorded in `xtask/upstream-base`: its first line that is not

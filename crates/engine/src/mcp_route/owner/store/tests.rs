@@ -634,3 +634,6 @@ fn advertisement() -> Value {
 }
 
 mod temp;
+
+#[cfg(all(unix, feature = "postgres-leases"))]
+mod postgres;

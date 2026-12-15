@@ -2,6 +2,9 @@
 //! Inspect the raw capability response only at source qualification. The
 //! standard NDC models discard extension fields during deserialization.
 
+#[cfg(all(unix, feature = "postgres-leases"))]
+mod postgres;
+
 use super::{Configuration, NdcVersion};
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -66,6 +69,12 @@ pub trait Lease: Send + Sync {
 
 pub enum Client<'a> {
     Query(&'a Configuration<'a>),
+    /// Operator-paired local endpoint, never a path from source metadata.
+    #[cfg(all(unix, feature = "postgres-leases"))]
+    Postgres {
+        base: &'a reqwest::Url,
+        directory: &'a std::path::Path,
+    },
     #[cfg(feature = "test-leases")]
     Test(Arc<dyn Connector>),
 }
@@ -77,8 +86,11 @@ pub fn qualify(sources: &[Client<'_>], version: NdcVersion, response: &Value) ->
         return None;
     }
     match sources {
-        // No qualified transport or image yet. Ordinary /query, relational
-        // mutations and a claimed extension alone cannot create a lease.
+        // The ordinary query transport alone never qualifies.
+        #[cfg(all(unix, feature = "postgres-leases"))]
+        [Client::Postgres { base, directory }] if directory.is_absolute() => {
+            Some(Qualified(Arc::new(postgres::Local::new(base, directory))))
+        }
         [Client::Query(_)] => None,
         #[cfg(feature = "test-leases")]
         [Client::Test(connector)] => Some(Qualified(connector.clone())),

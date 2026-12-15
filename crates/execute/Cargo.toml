@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2), and on coalesce for request coalescing
+# MokeQL modified this upstream file: depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2), and on coalesce for request coalescing; gate the local Postgres lease transport behind postgres-leases
 [package]
 name = "execute"
 version.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 bench = false
 
 [features]
+postgres-leases = ["tokio/fs", "tokio/io-util", "tokio/net", "tokio/sync"]
 test-leases = []
 private-preview = []
 

@@ -1,0 +1,368 @@
+{
+  "$schema": "../../../../static/query.schema.json",
+  "collection": "value_types",
+  "query": {
+    "fields": {
+      "bool": {
+        "type": "column",
+        "column": "bool",
+        "arguments": {}
+      },
+      "int2": {
+        "type": "column",
+        "column": "int2",
+        "arguments": {}
+      },
+      "int4": {
+        "type": "column",
+        "column": "int4",
+        "arguments": {}
+      },
+      "int8": {
+        "type": "column",
+        "column": "int8",
+        "arguments": {}
+      },
+      "float4": {
+        "type": "column",
+        "column": "float4",
+        "arguments": {}
+      },
+      "float8": {
+        "type": "column",
+        "column": "float8",
+        "arguments": {}
+      },
+      "numeric": {
+        "type": "column",
+        "column": "numeric",
+        "arguments": {}
+      },
+      "char": {
+        "type": "column",
+        "column": "char",
+        "arguments": {}
+      },
+      "varchar": {
+        "type": "column",
+        "column": "varchar",
+        "arguments": {}
+      },
+      "text": {
+        "type": "column",
+        "column": "text",
+        "arguments": {}
+      },
+      "date": {
+        "type": "column",
+        "column": "date",
+        "arguments": {}
+      },
+      "time": {
+        "type": "column",
+        "column": "time",
+        "arguments": {}
+      },
+      "timetz": {
+        "type": "column",
+        "column": "timetz",
+        "arguments": {}
+      },
+      "timestamp": {
+        "type": "column",
+        "column": "timestamp",
+        "arguments": {}
+      },
+      "timestamptz": {
+        "type": "column",
+        "column": "timestamptz",
+        "arguments": {}
+      },
+      "uuid": {
+        "type": "column",
+        "column": "uuid",
+        "arguments": {}
+      }
+    },
+    "predicate": {
+      "type": "and",
+      "expressions": [
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "bool",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": true
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "int2",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": 245
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "int4",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": 24555
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "int8",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": 245555555
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "float4",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": 24.555
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "float8",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": 2455.555
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "numeric",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "24.555"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "char",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "s"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "varchar",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "varchar string"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "text",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "textual text"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "date",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "2021-12-21"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "time",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "02:35:59"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "timetz",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "02:35:59-07"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "timestamp",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "2013-11-03 02:35:59"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "timestamptz",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "2013-11-03 02:35:59-07"
+          }
+        },
+        {
+          "type": "binary_comparison_operator",
+          "column": {
+            "type": "column",
+            "name": "uuid",
+            "path": []
+          },
+          "operator": "_eq",
+          "value": {
+            "type": "scalar",
+            "value": "7992fdfa-65b5-11ed-8612-6a8b11ef7372"
+          }
+        }
+      ]
+    }
+  },
+  "arguments": {
+    "bool": {
+      "type": "literal",
+      "value": true
+    },
+    "int2": {
+      "type": "literal",
+      "value": 245
+    },
+    "int4": {
+      "type": "literal",
+      "value": 24555
+    },
+    "int8": {
+      "type": "literal",
+      "value": 245555555
+    },
+    "float4": {
+      "type": "literal",
+      "value": 24.555
+    },
+    "float8": {
+      "type": "literal",
+      "value": 2455.555
+    },
+    "numeric": {
+      "type": "literal",
+      "value": 24.555
+    },
+    "char": {
+      "type": "literal",
+      "value": "s"
+    },
+    "varchar": {
+      "type": "literal",
+      "value": "varchar string"
+    },
+    "text": {
+      "type": "literal",
+      "value": "textual text"
+    },
+    "date": {
+      "type": "literal",
+      "value": "2021-12-21"
+    },
+    "time": {
+      "type": "literal",
+      "value": "02:35:59"
+    },
+    "timetz": {
+      "type": "literal",
+      "value": "02:35:59-07"
+    },
+    "timestamp": {
+      "type": "literal",
+      "value": "2013-11-03 02:35:59"
+    },
+    "timestamptz": {
+      "type": "literal",
+      "value": "2013-11-03 02:35:59-07"
+    },
+    "uuid": {
+      "type": "literal",
+      "value": "7992fdfa-65b5-11ed-8612-6a8b11ef7372"
+    }
+  },
+  "collection_relationships": {}
+}

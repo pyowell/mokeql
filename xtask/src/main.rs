@@ -98,6 +98,7 @@
 mod baseline;
 mod brand;
 mod patches;
+mod postgres;
 mod sqlserver;
 
 use std::env;
@@ -112,6 +113,7 @@ tasks:
   pr                      the patch-list and brand checks, fmt check, cargo check, clippy
                           (warnings reported), offline tests and doctests: what CI runs,
                           and what to run before pushing (.github/boat/run cargo xtask pr)
+  postgres-connector      qualify the vendored connector and single-node leases with real Postgres
   offline [nextest args]  the offline tests and doctests only
   sqlserver               build, lint and test the SQL Server connector on boat with Docker
   patches [--check]       write MOKEQL_PATCHES.md from the MokeQL notices in upstream files;
@@ -177,6 +179,8 @@ const NIGHTLY_THRESHOLD_PCT: &str = "5";
 /// with no services (2026-12-05): these, and only these, failed with
 /// "connection refused".
 const NEEDS_SERVICES: &[&str] = &[
+    // Real single-node Postgres working-set qualification (cargo xtask postgres-connector).
+    "package(engine) & test(/owner::store::tests::postgres::/)",
     // crates/engine/tests/{execution,explain,plugins,relationship,mcp_tools_call,
     // mcp_command_tools,mcp_aggregate_call,mcp_compact}.rs call connectors and plugins over HTTP.
     "package(engine) & (binary(=execution) | binary(=explain) | binary(=plugins) | binary(=relationship) \
@@ -198,6 +202,7 @@ fn main() -> ExitCode {
     let rest: Vec<String> = args.collect();
     let result = match task.as_deref() {
         Some("pr") if rest.is_empty() => pr(),
+        Some("postgres-connector") if rest.is_empty() => postgres::run(),
         Some("offline") => offline(&rest),
         Some("sqlserver") if rest.is_empty() => sqlserver::run(),
         Some("patches") if rest.is_empty() => patches::run(patches::Mode::Write),

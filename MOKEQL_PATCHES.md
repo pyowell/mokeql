@@ -60,7 +60,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/custom-connector/src/query.rs` | groups rows with equal dimensions even when they are not adjacent, as NDC groups are distinct (#99) |
 | `crates/engine-types/Cargo.toml` | depends on coalesce for the NDC flights of HttpContext |
 | `crates/engine-types/src/lib.rs` | HttpContext carries the NDC request coalescing flights |
-| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020); adds hyper and hyper-util to serve connections with a connection bound per node (ADR 0020, section 4); adds synthetic-supergraph for the mcpfs compatibility test (#107); adds coalesce for request coalescing, its leak test and the iai_coalesce bench; registers the uncovered GraphQL instruction bench and shares the result store, adds BLAKE3, UUIDs and Unix owner checks for protected journals and random keys for access audits, registers the entitlement stage instruction bench and uses the NDC query builder for model sources, and enables the synthetic entitlement API loopback only for tests and benches. Validates Unicode in operator grants with regex and opens their files with nonblocking Unix flags. Uses tokio-rustls for the private preview listener |
+| `crates/engine/Cargo.toml` | adds the iai_execute instruction-count bench for the pull-request gate, the stage-span test's dev-dependencies, jsonwebtoken for the x-mokeql role-name test, and mokeql-brand for the auth mode header default; names the binary mokeql; adds mokeql-migrate for the migrate subcommand; adds schemars and query-usage-analytics for the test that no output names the upstream brand; adds mcp for the /mcp route, and rmcp for its conformance test; checks every response its tests make against the pre-rowset-writer code (graphql-frontend's process-response-differential feature); adds tier1-cache, whose `off` feature builds the uncached variant (ADR 0015); adds the JWT crate, renamed authn-jwt, for the verified-token cache counters at /metrics (#166); adds admission for admission control on the request routes (ADR 0020); adds hyper and hyper-util to serve connections with a connection bound per node (ADR 0020, section 4); adds synthetic-supergraph for the mcpfs compatibility test (#107); adds coalesce for request coalescing, its leak test and the iai_coalesce bench; registers the uncovered GraphQL instruction bench and shares the result store, adds BLAKE3, UUIDs and Unix owner checks for protected journals and random keys for access audits, registers the entitlement stage instruction bench and uses the NDC query builder for model sources, and enables the synthetic entitlement API loopback only for tests and benches. Validates Unicode in operator grants with regex and opens their files with nonblocking Unix flags. Uses tokio-rustls for the private preview listener; gate the local Postgres lease transport behind postgres-leases |
 | `crates/engine/benches/execute.rs` | sets the new HttpContext field ndc_flights |
 | `crates/engine/bin/engine/main.rs` | the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008), with opt-in role labels on result-cache metrics (ADR 0020); resolves entitlement files relative to metadata and opts HTTP startup into private preview |
 | `crates/engine/src/cors.rs` | exposes Server-Timing, and the Retry-After and reason header of an overload 503, to cross-origin clients |
@@ -74,7 +74,7 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `crates/engine/src/state.rs` | builds the MCP catalog and optional result cache beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext; binds entitlement sources before publication and exports the private preview listener |
 | `crates/engine/src/types.rs` | adds the MCP catalog to the engine state, and the tier1 field, the tier 1 caches of this metadata version (ADR 0015) |
 | `crates/engine/tests/common.rs` | compares and writes GraphQL responses whose data is raw JSON (ADR 0014 step 1); engine tests run with NDC request coalescing on and resolve the dummy WebSocket auth configuration |
-| `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2), and on coalesce for request coalescing |
+| `crates/execute/Cargo.toml` | depends on mokeql-brand for the connector name header, and on rowset-writer for raw rows (ADR 0014 step 2), and on coalesce for request coalescing; gate the local Postgres lease transport behind postgres-leases |
 | `crates/execute/src/execute.rs` | query results are raw rows (rowset_writer::RawResponse) with the connector body kept, not typed RowSets (ADR 0014 step 2) |
 | `crates/execute/src/execute/ndc_request.rs` | adds the build_ndc_request span of the latency budget |
 | `crates/execute/src/execute/ndc_request/v02.rs` | sends the groups' limit and offset to the connector (#99) |
@@ -400,3 +400,47 @@ They live at a new path; the rule is `MOVED` in `xtask/src/patches.rs`. A moved 
 | Upstream path | Path in MokeQL | Why it moved |
 |---|---|---|
 | `changelog.md` | `UPSTREAM-CHANGELOG.md` | Upstream's changelog, kept unchanged as history under a name that says whose it is (docs/spec/08-rebranding.md, phase A, docs and examples; #22). |
+
+## Vendored Postgres connector
+
+[The v3.1.1 manifest](xtask/postgres-v3.1.1) records every upstream Git blob, marking the rename with an arrow and 77 omissions with `-> -`. These are upstream deployment, release, monitoring, benchmark and development tooling (including `static/yugabyte/start.sh`), plus `docs/` (all nine files, including `security.md` and `code-of-conduct.md`), `readme.md` and `changelog.md`. MokeQL adds `Dockerfile` and `crates/connectors/ndc-postgres/bin/leases.rs` for private, backend-bound transaction temp tables. The Rust qualification task, engine transport and service tests live outside the import.
+
+| File | Change |
+|---|---|
+| `connectors/postgres/Cargo.lock` | record direct server dependencies already pinned in this lockfile |
+| `connectors/postgres/Cargo.toml` | imported https://github.com/hasura/ndc-postgres v3.1.1 at 05d2ddd3d556404c042d7b2933cf0a0fdc803c5f on 2026-12-15 as an independent workspace (crates, static test data, toolchain, nextest settings, license and lockfile) |
+| `connectors/postgres/crates/cli/Cargo.toml` | name the configuration binary mokeql-postgres-cli |
+| `connectors/postgres/crates/cli/readme.md` | show local MokeQL commands |
+| `connectors/postgres/crates/cli/src/lib.rs` | remove obsolete plugin instructions |
+| `connectors/postgres/crates/cli/src/main.rs` | rename CLI help and the configuration context variable |
+| `connectors/postgres/crates/cli/tests/initialize_tests.rs` | require only configuration.json and schema.json, excluding all plugin metadata |
+| `connectors/postgres/crates/cli/tests/snapshots/initialize_tests__initialize_directory_with_metadata.snap` | localize legacy CLI metadata and remove the external sample connection |
+| `connectors/postgres/crates/cli/tests/snapshots/initialize_tests__initialize_directory_with_metadata_and_release_version.snap` | localize legacy CLI metadata and remove the external sample connection |
+| `connectors/postgres/crates/configuration/src/connect.rs` | disable SQLx statement and slow query logs |
+| `connectors/postgres/crates/configuration/src/lib.rs` | direct deprecated configuration warnings to the local CLI |
+| `connectors/postgres/crates/configuration/src/values/configured_value.rs` | rename values/secret.rs so boat can distinguish source from credentials |
+| `connectors/postgres/crates/configuration/src/values/mod.rs` | load the renamed configured_value module so boat can distinguish source from credentials |
+| `connectors/postgres/crates/configuration/src/values/pool_settings.rs` | remove an obsolete external pool settings link |
+| `connectors/postgres/crates/connectors/ndc-postgres/Cargo.toml` | name the server and use SDK state, CLI and lease configuration directly, generate private table names and test backend affinity |
+| `connectors/postgres/crates/connectors/ndc-postgres/bin/main.rs` | expose MokeQL options and version header and attach optional single-node leases to the SDK router |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/capabilities.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/connector.rs` | use neutral NDC references and omit raw errors from logs |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/error/record.rs` | keep error counters without logging database or request details |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/lib.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/mutation.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/mutation/explain.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/query.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/query/explain.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
+| `connectors/postgres/crates/connectors/ndc-postgres/src/schema/mod.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
+| `connectors/postgres/crates/query-engine/execution/src/helpers.rs` | omit statements, parameters and database users from ordinary telemetry |
+| `connectors/postgres/crates/query-engine/execution/src/mutation.rs` | omit statements, parameters and database users from ordinary telemetry |
+| `connectors/postgres/crates/query-engine/execution/src/query.rs` | omit statements, parameters and database users from ordinary telemetry |
+| `connectors/postgres/crates/query-engine/sql/src/sql/helpers.rs` | cite the NDC specification by name |
+| `connectors/postgres/crates/query-engine/translation/src/translation/query/filtering.rs` | remove the upstream review link |
+| `connectors/postgres/crates/tests/databases-tests/src/postgres/cli_update_tests.rs` | use the sandbox-generated PGPASSWORD for the Postgres suite |
+| `connectors/postgres/crates/tests/databases-tests/src/postgres/cli_version3_tests.rs` | use the sandbox-generated PGPASSWORD for the Postgres suite |
+| `connectors/postgres/crates/tests/databases-tests/src/postgres/cli_version4_tests.rs` | use the sandbox-generated PGPASSWORD for the Postgres suite |
+| `connectors/postgres/crates/tests/databases-tests/src/postgres/cli_version5_tests.rs` | use the sandbox-generated PGPASSWORD for the Postgres suite |
+| `connectors/postgres/crates/tests/databases-tests/src/postgres/common.rs` | use the sandbox-generated PGPASSWORD for the Postgres suite |
+| `connectors/postgres/crates/tests/databases-tests/src/postgres/configuration_tests.rs` | use the sandbox-generated PGPASSWORD for the Postgres suite |
+| `connectors/postgres/static/domain-types.sql` | remove the trailing empty line without changing the domain fixture |

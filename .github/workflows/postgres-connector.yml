@@ -1,0 +1,37 @@
+name: Postgres connector
+
+on:
+  pull_request:
+    paths:
+      - 'connectors/postgres/**'
+      - 'xtask/src/postgres.rs'
+      - 'crates/execute/src/ndc/client/leases*'
+      - 'crates/execute/src/ndc/client/leases/**'
+      - 'crates/execute/Cargo.toml'
+      - 'crates/engine/Cargo.toml'
+      - 'crates/engine/src/mcp_route/owner/store.rs'
+      - 'crates/engine/src/mcp_route/owner/store/temp.rs'
+      - 'crates/engine/src/mcp_route/owner/store/tests/postgres.rs'
+      - 'docker-compose.yaml'
+      - '.github/boat/setup'
+      - '.github/workflows/postgres-connector.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-connector-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: boat-large
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/boat/wait-for-restore
+      - run: .github/boat/setup
+      - run: cargo xtask postgres-connector

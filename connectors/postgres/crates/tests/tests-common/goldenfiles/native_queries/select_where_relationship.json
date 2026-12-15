@@ -1,0 +1,65 @@
+{
+  "$schema": "../../../../../static/query.schema.json",
+  "collection": "album_by_title",
+  "query": {
+    "fields": {
+      "title": {
+        "type": "column",
+        "column": "Title",
+        "arguments": {}
+      },
+      "AlbumId": {
+        "type": "column",
+        "column": "AlbumId",
+        "arguments": {}
+      }
+    },
+    "order_by": {
+      "elements": [
+        {
+          "order_direction": "asc",
+          "target": {
+            "type": "column",
+            "name": "AlbumId",
+            "path": []
+          }
+        }
+      ]
+    },
+    "limit": 5,
+    "predicate": {
+      "type": "exists",
+      "in_collection": {
+        "type": "related",
+        "relationship": "AlbumToArtist",
+        "arguments": {}
+      },
+      "predicate": {
+        "type": "binary_comparison_operator",
+        "column": {
+          "type": "column",
+          "name": "Name"
+        },
+        "operator": "_like",
+        "value": {
+          "type": "scalar",
+          "value": "A%"
+        }
+      }
+    }
+  },
+  "arguments": {
+    "id": { "type": "literal", "value": 500 },
+    "title": { "type": "literal", "value": "A%" }
+  },
+  "collection_relationships": {
+    "AlbumToArtist": {
+      "column_mapping": {
+        "ArtistId": ["ArtistId"]
+      },
+      "relationship_type": "object",
+      "target_collection": "artist",
+      "arguments": {}
+    }
+  }
+}

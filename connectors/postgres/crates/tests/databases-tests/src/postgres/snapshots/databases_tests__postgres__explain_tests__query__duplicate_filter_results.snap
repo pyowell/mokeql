@@ -1,0 +1,49 @@
+---
+source: crates/tests/databases-tests/src/postgres/explain_tests.rs
+expression: result.details.query
+---
+EXPLAIN
+SELECT
+  coalesce(json_agg(row_to_json("%3_universe")), '[]') AS "universe"
+FROM
+  (
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          coalesce(json_agg(row_to_json("%4_rows")), '[]') AS "rows"
+        FROM
+          (
+            SELECT
+              "%2_Artist"."Name" AS "Name"
+            FROM
+              (
+                SELECT
+                  "%0_Artist".*
+                FROM
+                  "public"."Artist" AS "%0_Artist"
+                WHERE
+                  EXISTS (
+                    SELECT
+                      1 AS "one"
+                    FROM
+                      "public"."Album" AS "%1_Album"
+                    WHERE
+                      (
+                        (
+                          "%1_Album"."Title" ~~ cast($1 as "pg_catalog"."varchar")
+                        )
+                        AND ("%0_Artist"."ArtistId" = "%1_Album"."ArtistId")
+                      )
+                  )
+                ORDER BY
+                  "%0_Artist"."ArtistId" ASC
+                LIMIT
+                  5
+              ) AS "%2_Artist"
+            ORDER BY
+              "%2_Artist"."ArtistId" ASC
+          ) AS "%4_rows"
+      ) AS "%4_rows"
+  ) AS "%3_universe"

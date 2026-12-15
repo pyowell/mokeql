@@ -1,0 +1,52 @@
+---
+source: crates/query-engine/translation/tests/tests.rs
+expression: result
+---
+BEGIN
+ISOLATION LEVEL READ COMMITTED READ WRITE;
+
+WITH "%0_NATIVE_QUERY_delete_playlist_track" AS (
+  DELETE FROM
+    public."PlaylistTrack"
+  WHERE
+    "TrackId" = 90 RETURNING *
+)
+SELECT
+  json_build_object('result', row_to_json("%5_universe"), 'type', $1) AS "universe"
+FROM
+  (
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          coalesce(json_agg(row_to_json("%6_returning")), '[]') AS "returning"
+        FROM
+          (
+            SELECT
+              "%2_delete_playlist_track"."PlaylistId" AS "playlist_id"
+            FROM
+              (
+                SELECT
+                  "%1_delete_playlist_track".*
+                FROM
+                  "%0_NATIVE_QUERY_delete_playlist_track" AS "%1_delete_playlist_track"
+              ) AS "%2_delete_playlist_track"
+          ) AS "%6_returning"
+      ) AS "%6_returning"
+      CROSS JOIN (
+        SELECT
+          COUNT(*) AS "affected_rows"
+        FROM
+          (
+            SELECT
+              "%3_delete_playlist_track".*
+            FROM
+              "%0_NATIVE_QUERY_delete_playlist_track" AS "%3_delete_playlist_track"
+          ) AS "%4_delete_playlist_track"
+      ) AS "%7_aggregates"
+  ) AS "%5_universe";
+
+COMMIT;
+
+[[(1, String("procedure"))]]

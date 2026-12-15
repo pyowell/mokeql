@@ -1,0 +1,98 @@
+{
+  "$schema": "../../../../static/query.schema.json",
+  "collection": "Artist",
+  "query": {
+    "fields": {
+      "Name": {
+        "type": "column",
+        "column": "Name",
+        "arguments": {}
+      }
+    },
+    "predicate": {
+      "type": "or",
+      "expressions": [
+        {
+          "type": "exists",
+          "in_collection": {
+            "type": "related",
+            "relationship": "Artist_Albums",
+            "arguments": {}
+          },
+          "predicate": {
+            "type": "exists",
+            "in_collection": {
+              "type": "related",
+              "relationship": "Albums_Tracks",
+              "arguments": {}
+            },
+            "predicate": {
+              "type": "binary_comparison_operator",
+              "column": {
+                "type": "column",
+                "name": "Name"
+              },
+              "operator": "_like",
+              "value": {
+                "type": "scalar",
+                "value": "%e%"
+              }
+            }
+          }
+        },
+        {
+          "type": "exists",
+          "in_collection": {
+            "type": "related",
+            "relationship": "Artist_Albums",
+            "arguments": {}
+          },
+          "predicate": {
+            "type": "binary_comparison_operator",
+            "column": {
+              "type": "column",
+              "name": "Title"
+            },
+            "operator": "_like",
+            "value": {
+              "type": "scalar",
+              "value": "%e%"
+            }
+          }
+        }
+      ]
+    },
+    "order_by": {
+      "elements": [
+        {
+          "order_direction": "asc",
+          "target": {
+            "type": "column",
+            "name": "ArtistId",
+            "path": []
+          }
+        }
+      ]
+    },
+    "limit": 5
+  },
+  "arguments": {},
+  "collection_relationships": {
+    "Artist_Albums": {
+      "arguments": {},
+      "column_mapping": {
+        "ArtistId": ["ArtistId"]
+      },
+      "relationship_type": "array",
+      "target_collection": "Album"
+    },
+    "Albums_Tracks": {
+      "arguments": {},
+      "column_mapping": {
+        "AlbumId": ["AlbumId"]
+      },
+      "relationship_type": "array",
+      "target_collection": "Track"
+    }
+  }
+}
