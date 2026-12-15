@@ -6,6 +6,8 @@ environment variable or metadata kind enables preview today. An ordinary
 JWT issuer or an [entitlement provider](metadata/entitlement-provider.md)
 alone does not supply this lookup.
 
+The [lookup defaults](adr/0031/as-built/290-trusted-issuer-lookup.md#defaults-for-paul-to-confirm) await Paul's confirmation.
+
 ## Prepare the issuer
 
 Use a dedicated read-only endpoint controlled by the same authority as

@@ -97,6 +97,29 @@ async fn denied(body: String) {
 }
 
 #[tokio::test]
+async fn canonically_equivalent_subjects_are_distinct() {
+    let nfc = "caf\u{e9}";
+    let nfd = "cafe\u{301}";
+    let mut reply = evidence();
+    reply["userId"] = json!(nfd);
+    let lookup = serve_issuer(post(move || async move { Json(reply) })).await;
+    assert!(lookup.verify(nfd, "north", deadline()).await.is_ok());
+    let result = lookup.verify(nfc, "north", deadline()).await;
+    assert_eq!(result.err(), Some(Denied));
+}
+
+#[tokio::test]
+async fn null_and_numeric_fields_never_supply_identity_evidence() {
+    for key in evidence().as_object().unwrap().keys() {
+        for bad in [Value::Null, json!(1)] {
+            let mut reply = evidence();
+            reply[key] = bad;
+            denied(reply.to_string()).await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn rejects_missing_mismatched_inactive_or_insufficient_evidence() {
     for key in evidence().as_object().unwrap().keys() {
         let mut reply = evidence();
@@ -113,6 +136,11 @@ async fn rejects_missing_mismatched_inactive_or_insufficient_evidence() {
         ("active", json!("true")),
         ("defaultRole", json!("admin")),
         ("resource", json!("other")),
+        ("scopes", json!("mokeql:read reports:read")),
+        (
+            "scopes",
+            json!(["mokeql:read", "reports:read", "offline_access"]),
+        ),
         ("scopes", json!(["reports:read"])),
         ("scopes", json!(["mokeql:read", "REPORTS:read"])),
         (

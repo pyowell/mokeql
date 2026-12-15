@@ -11,6 +11,11 @@ Check that it is the same unambiguous issuer as the provider and grant.
 Without configuration, binding allocates no client and verification denies.
 No route, middleware, journal, cache or metrics are installed here.
 
+When the entitlement source uses HTTPS, G4 must check that the issuer
+lookup uses both a different credential environment variable name and a
+different endpoint URL. G8 binds each client independently and cannot
+enforce this separation across the two configurations.
+
 Follow the [approved order](280-management-path-design.md#bind-two-independent-permission-checks).
 After grant checks and durable intent, call `verify` for the operator and
 the exact enumerated target with the same grant tenant and absolute attempt
@@ -55,3 +60,12 @@ establish what that principal could read through MokeQL.
 - Where should the separate lookup credential live? Require a read-only
   bearer token from a `MOKEQL_`-prefixed environment variable under the
   [#283 rules](283-api-source-hardening.md).
+- Require an explicit, nonempty scope list for each allowed default role
+  and the ordinary `x-mokeql-user-id` mapping. Keep preview off if either
+  is unavailable.
+- Apply the target checks to the operator too. The [#280 design](280-management-path-design.md#bind-two-independent-permission-checks)
+  requires only tenant evidence from the issuer lookup for the operator.
+  By default, `verify` also requires an active identity, an allowed default
+  role, that role's scopes and a trusted user ID for the operator.
+- Deny the identity if the reply includes `offline_access`, even when it
+  also includes every required scope.
