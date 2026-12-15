@@ -82,7 +82,18 @@ pub enum FailurePolicy {
     Deny,
 }
 
+/// Publication-time provenance, independent of resolver capabilities and
+/// metric labels. Unknown sources cannot qualify for private snapshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    File,
+    Model,
+    Api,
+    Unknown,
+}
+
 pub struct EntitlementStage {
+    pub source: SourceKind,
     pub on_failure: FailurePolicy,
     user_id: SessionVariableName,
     metadata_version: u64,
@@ -158,6 +169,7 @@ impl EntitlementStage {
     ) -> Result<Self, &'static str> {
         let names = Self::validate_targets(targets)?;
         Ok(Self {
+            source: SourceKind::Unknown,
             on_failure: FailurePolicy::default(),
             user_id: USER_ID.parse().unwrap(),
             metadata_version,
@@ -199,12 +211,18 @@ impl EntitlementStage {
 }
 
 impl ResolvedAuthConfig {
+    /// Only provider-free policies have no source.
+    pub fn entitlement_source(&self) -> Option<SourceKind> {
+        self.entitlements.as_ref().map(|stage| stage.source)
+    }
+
     /// Build once at HTTP route publication. An unsupported provider must
     /// never become provider-free.
     pub fn working_set_policy(&self) -> Option<Self> {
         let mut policy = self.verification_policy();
         if let Some(stage) = &self.entitlements {
             policy.entitlements = Some(Arc::new(EntitlementStage {
+                source: stage.source,
                 resolver: stage.resolver.working_sets()?,
                 targets: stage.targets.clone(),
                 user_id: stage.user_id.clone(),

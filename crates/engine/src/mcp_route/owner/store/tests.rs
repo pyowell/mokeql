@@ -577,9 +577,10 @@ async fn changeable_entitlements_disable_both_stores_even_on_reload() {
         json!({"api":{"url":"https://example.com","bearerToken":{"valueFromEnv":"MOKEQL_TEST_TOKEN"}}}),
     ] {
         let source: Source = serde_json::from_value(source).unwrap();
-        assert!(Store::start(1, &[1], 7, Some(limits()), Some(&source)).is_none());
+        let kind = crate::EngineState::source_kind(&source);
+        assert!(Store::start(1, &[1], 7, Some(limits()), Some(kind)).is_none());
         let (store, _) = start(limits());
-        store.invalidate(8, &[1], Some(&source));
+        store.invalidate(8, &[1], Some(kind));
         assert_eq!(store.generation(1, 8), Err(Error::Unavailable));
     }
 }

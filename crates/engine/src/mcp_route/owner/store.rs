@@ -2,9 +2,9 @@
 
 use super::super::auth_core::{Session, SessionVariableValue};
 use super::Credential;
+use crate::state::SourceKind;
 use execute::ndc::client::leases;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use mokeql_metadata::entitlements::Source;
 use serde_json::Value;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::{sync::watch, time::Instant};
@@ -14,8 +14,8 @@ pub(super) const IDLE: std::time::Duration = std::time::Duration::from_secs(15 *
 
 // Only a coordinated reload can fence changes to file grants. Today's
 // model and API providers have no before-change signal (ADR 0029).
-fn eligible(source: Option<&Source>) -> bool {
-    matches!(source, None | Some(Source::File { .. }))
+fn eligible(source: Option<SourceKind>) -> bool {
+    matches!(source, None | Some(SourceKind::File))
 }
 
 pub(super) mod cursor;
@@ -291,7 +291,7 @@ impl Store {
         members: &[u64],
         metadata: u64,
         limits: Option<Limits>,
-        source: Option<&Source>,
+        source: Option<SourceKind>,
     ) -> Option<Self> {
         Self::reserve(node, members, metadata, limits, source, 0)
     }
@@ -301,7 +301,7 @@ impl Store {
         members: &[u64],
         metadata: u64,
         limits: Option<Limits>,
-        source: Option<&Source>,
+        source: Option<SourceKind>,
         http_scratch: usize,
     ) -> Option<Self> {
         let limits = limits?;
@@ -399,7 +399,7 @@ impl Store {
 
     /// Called at successful metadata publication or a permission change
     /// (same metadata number). A failed reload leaves the store untouched.
-    pub fn invalidate(&self, metadata: u64, members: &[u64], source: Option<&Source>) {
+    pub fn invalidate(&self, metadata: u64, members: &[u64], source: Option<SourceKind>) {
         self.retire(|old| {
             if !eligible(source) || members != [old.node] {
                 return None;

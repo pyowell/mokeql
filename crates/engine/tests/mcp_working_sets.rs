@@ -12,6 +12,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request},
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use engine::owner::{Authority, Lifetime, Node, Principal, Signal};
 use serde_json::{Value, json};
 use std::{
@@ -114,6 +115,13 @@ async fn discovery_is_private_to_a_live_credential_in_both_modes_and_eras() {
                 names.ends_with(&["create_working_set", "drop_working_set"]),
                 "{list}"
             );
+            for tool in &tools[tools.len() - 2..] {
+                assert_eq!(
+                    tool["annotations"],
+                    json!({"readOnlyHint":true,"openWorldHint":false}),
+                    "{tool}"
+                );
+            }
             assert_eq!(list["result"]["resultType"].is_string(), modern);
             let (regular, base) = Client {
                 app: &ordinary,
@@ -158,6 +166,17 @@ impl Client<'_> {
     async fn call(&self, name: &str, args: Value) -> Value {
         self.private("tools/call", json!({"name":name,"arguments":args}))
             .await
+    }
+    async fn refused_create(&self, code: &str) {
+        let reply = self.call("create_working_set", create()).await;
+        let result = &reply["result"];
+        assert_eq!(result["isError"], true, "{reply}");
+        assert!(result.get("structuredContent").is_none());
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "text");
+        let text = content[0]["text"].as_str().unwrap();
+        assert_eq!(text.split_whitespace().next(), Some(code), "{reply}");
     }
     async fn read(&self, uri: &Value) -> Value {
         self.private("resources/read", json!({"uri":uri})).await
@@ -285,6 +304,17 @@ async fn cursors_and_handles_disclose_nothing_to_a_different_owner() {
         let changed = if cursor.starts_with('A') { "B" } else { "A" };
         let tampered = json!(format!("{base}?cursor={changed}{}", &cursor[1..]));
         assert_eq!(alice.read(&tampered).await, missing);
+        // Keep the version, nonce and URL encoding valid. Flip one bit
+        // in the ciphertext, then one in the authentication tag.
+        let wire = URL_SAFE_NO_PAD.decode(cursor).unwrap();
+        assert_eq!(wire.len(), 1 + 12 + 64 + 16);
+        for index in [1 + 12, wire.len() - 1] {
+            let mut forged = wire.clone();
+            forged[index] ^= 1;
+            let token = URL_SAFE_NO_PAD.encode(forged);
+            let uri = json!(format!("{base}?cursor={token}"));
+            assert_eq!(alice.read(&uri).await, missing);
+        }
         assert_eq!(
             alice.call("drop_working_set", json!({"uri":next})).await,
             drop_missing
@@ -311,10 +341,77 @@ async fn cursors_and_handles_disclose_nothing_to_a_different_owner() {
                 assert_eq!(alice.read(&gone).await["error"]["code"], -32602);
             }
         }
-        assert_eq!(
-            alice.call("create_working_set", create()).await["result"]["isError"],
-            true
-        );
+        alice
+            .refused_create("WORKING_SET_LIFETIME_UNSUPPORTED")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn create_requires_a_verified_principal_in_both_eras() {
+    let _host = HOST.lock().await;
+    let (_live, signal) = Signal::new(SystemTime::now() + Duration::from_secs(600));
+    let mut node = Node::new(7, &[7], Arc::new(Directory(signal))).unwrap();
+    let mut input = graph();
+    input["supergraph"]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let auth = include_str!("mcp_stdio/user.json");
+    let state = engine::EngineState::from_metadata(
+        &input.to_string(),
+        auth,
+        &metadata_resolve::configuration::Configuration::default(),
+        engine_types::ExposeInternalErrors::Expose,
+        mokeql_brand::AUTH_MODE_HEADER.into(),
+        1_000_000,
+    )
+    .unwrap();
+    let app = node.publish(state, &[], 8192);
+    for modern in [false, true] {
+        let client = Client {
+            app: &app,
+            modern,
+            jwt: fixture::token(1),
+        };
+        client
+            .refused_create("WORKING_SET_PRINCIPAL_REQUIRED")
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn create_distinguishes_node_capacity_from_set_size_in_both_eras() {
+    let _host = HOST.lock().await;
+    let (_live, signal) = Signal::new(SystemTime::now() + Duration::from_secs(600));
+    for too_large in [false, true] {
+        let mut node = Node::new(7, &[7], Arc::new(Directory(signal.clone()))).unwrap();
+        let mut input = populated().await;
+        let config = &mut input["supergraph"]["objects"][1]["definition"]["workingSets"];
+        // One node slot, with room in the principal quota for a second set.
+        config["nodeBytes"] = json!(300_000);
+        if too_large {
+            config["setRows"] = json!(2);
+        }
+        let app = node.publish(sources::state(&input).unwrap(), &[], 8192);
+        for modern in [false, true] {
+            let client = Client {
+                app: &app,
+                modern,
+                jwt: fixture::token(1),
+            };
+            if too_large {
+                client.refused_create("WORKING_SET_TOO_LARGE").await;
+            } else {
+                let saved = client.call("create_working_set", create()).await;
+                let uri = &saved["result"]["structuredContent"]["uri"];
+                assert!(uri.is_string(), "{saved}");
+                client.refused_create("WORKING_SET_CAPACITY").await;
+                client.page(uri).await;
+                let drop = client.call("drop_working_set", json!({"uri":uri})).await;
+                assert_eq!(drop["result"]["structuredContent"]["dropped"], true);
+            }
+        }
     }
 }
 
@@ -542,6 +639,7 @@ async fn only_single_visible_model_reads_can_be_saved() {
 
 #[tokio::test]
 async fn incomplete_policy_or_live_provider_keeps_the_ordinary_route() {
+    use fixture::entitlements::SourceKind;
     let _host = HOST.lock().await;
     let (_live, signal) = Signal::new(SystemTime::now() + Duration::from_secs(600));
     let mut node = Node::new(7, &[7], Arc::new(Directory(signal))).unwrap();
@@ -556,14 +654,21 @@ async fn incomplete_policy_or_live_provider_keeps_the_ordinary_route() {
         .unwrap()
         .push(graph()["supergraph"]["objects"][1].clone());
     let mut api = sources::state(&graph()).unwrap();
+    assert_eq!(api.auth_config.entitlement_source(), Some(SourceKind::File));
     api.auth_config = sources::api_state(
         &sources::graph(&sources::api_source()),
         sources::api_server().await,
     )
     .auth_config;
+    assert_eq!(api.auth_config.entitlement_source(), Some(SourceKind::Api));
+    let model = sources::state(&model).unwrap();
+    assert_eq!(
+        model.auth_config.entitlement_source(),
+        Some(SourceKind::Model)
+    );
     for state in [
         sources::state(&incomplete).unwrap(),
-        sources::state(&model).unwrap(),
+        model,
         sources::state(&sources::file_input()).unwrap(),
         api,
     ] {
@@ -591,6 +696,48 @@ async fn incomplete_policy_or_live_provider_keeps_the_ordinary_route() {
             .await;
             assert_eq!(list, base);
             assert_eq!(headers.get("etag"), expected.get("etag"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn store_rejects_live_sources_even_if_the_resolver_offers_direct_reads() {
+    use fixture::entitlements::{
+        EntitlementResolver, EntitlementStage, Lookup, Resolution, SourceKind,
+    };
+
+    struct Permissive;
+    impl EntitlementResolver for Permissive {
+        fn resolve(&self, _: Lookup<'_>) -> Resolution<'_> {
+            Box::pin(async { Ok([("x-mokeql-projects".parse().unwrap(), json!(["7"]))].into()) })
+        }
+
+        fn working_sets(&self) -> Option<Box<dyn EntitlementResolver>> {
+            Some(Box::new(Self))
+        }
+    }
+
+    let _host = HOST.lock().await;
+    let (_live, signal) = Signal::new(SystemTime::now() + Duration::from_secs(600));
+    for source in [SourceKind::Model, SourceKind::Api, SourceKind::Unknown] {
+        for reload in [false, true] {
+            let mut node = Node::new(7, &[7], Arc::new(Directory(signal.clone()))).unwrap();
+            let mut state = sources::state(&graph()).unwrap();
+            if reload {
+                let _initial = node.publish(state.clone(), &[], 8192);
+            }
+            let mut stage = EntitlementStage::new(1, ["x-mokeql-projects"], Permissive).unwrap();
+            stage.source = source;
+            state.auth_config = fixture::state(&sources::auth(), Some(stage)).auth_config;
+            assert!(state.auth_config.working_set_policy().is_some());
+            let app = node.publish(state, &[], 8192);
+            let client = Client {
+                app: &app,
+                modern: true,
+                jwt: fixture::token(1),
+            };
+            let (_, list) = client.send("tools/list", json!({})).await;
+            assert!(!list.to_string().contains("working_set"), "{list}");
         }
     }
 }

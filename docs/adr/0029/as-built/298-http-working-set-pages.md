@@ -37,7 +37,9 @@ every final typed variable.
 - **Status** — ADR 0029 is `accepted` while the enforcement design is
   proposed. Should that status stand? It is unchanged here.
 - **Sources and revocation** — Should database-model or API entitlement
-  sources qualify in future? Both stay ineligible for both stores. File
+  sources qualify in future? Both stay ineligible for both stores. The
+  store checks the bound provider type at reservation and reload even
+  if the resolver offers direct reads. Unknown providers fail closed. File
   changes take effect only at coordinated publication and retire every
   principal's sets. Refresh does not transfer ownership.
 - **Configuration and bounds** — `McpConfig.definition.workingSets` takes
@@ -53,7 +55,9 @@ every final typed variable.
   tags and response encoding. These estimates need measurement in E,
   especially for nested rows. They are not RSS results.
 - **Discovery** — Both HTTP eras add `create_working_set` and
-  `drop_working_set` to eligible per-model and compact lists. The
+  `drop_working_set` to eligible per-model and compact lists. Both use
+  `{"readOnlyHint":true,"openWorldHint":false}` per ADR 0016. They manage
+  private, ephemeral snapshots and never write to the source. The
   prebuilt private variant has a separate validator and zero modern
   `ttlMs`. Lists never include handles or pages. Stdio has only its
   ordinary tools, rejects unknown tools with `-32602` and returns the

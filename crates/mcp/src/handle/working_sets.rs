@@ -17,6 +17,7 @@ pub struct Discovery(BTreeMap<Role, Prebuilt>);
 impl Discovery {
     pub fn build(catalog: &Catalog) -> Option<Self> {
         let mut lists = BTreeMap::new();
+        let annotations: Value = serde_json::from_slice(crate::schema::ANNOTATIONS).ok()?;
         for name in &catalog.working_sets.as_ref()?.roles {
             let role = Role::new(name);
             let visible = catalog.role(&role);
@@ -31,12 +32,14 @@ impl Discovery {
             let tools = data["tools"].as_array_mut()?;
             tools.push(json!({
                 "name":CREATE,"description":"Save a private snapshot of one visible model query. Read its URI with resources/read.",
+                "annotations":annotations,
                 "inputSchema":{"type":"object","additionalProperties":false,"required":["tool","arguments"],
                     "properties":{"tool":{"type":"string"},"arguments":{"type":"object"},
                     "pageSize":{"type":"integer","minimum":1,"maximum":1000,"default":100}}}
             }));
             tools.push(json!({
                 "name":DROP,"description":"Release a private snapshot using its original URI.",
+                "annotations":annotations,
                 "inputSchema":{"type":"object","additionalProperties":false,"required":["uri"],
                     "properties":{"uri":{"type":"string"}}}
             }));

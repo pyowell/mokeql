@@ -71,7 +71,7 @@ impl Node {
         };
         self.version = version;
         if let Some(store) = &self.store {
-            store.invalidate(version, &[self.id], None);
+            store.invalidate(version, &[self.id], state.auth_config.entitlement_source());
         }
         let Some((private, pages)) = self.bind(state) else {
             return regular;
@@ -115,7 +115,7 @@ impl Node {
                 &[self.id],
                 self.version,
                 Some(limits),
-                None,
+                state.auth_config.entitlement_source(),
                 scratch,
             )?));
         }
