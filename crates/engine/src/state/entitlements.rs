@@ -3,6 +3,7 @@ mod api;
 mod audit;
 mod cache;
 mod model;
+pub mod release;
 use super::{EngineState, Path, ResolvedAuthConfig, authn};
 use anyhow::{Result, ensure};
 use authn::entitlements::{
@@ -13,6 +14,21 @@ use open_dds::types::InbuiltType;
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Read as _};
 
+fn limits(provider: &Provider) -> Limits {
+    Limits {
+        bytes: provider.max_bytes_per_user,
+        entries: provider.max_entries_per_user,
+    }
+}
+
+fn target_names(provider: &Provider) -> Vec<String> {
+    provider
+        .mapping
+        .iter()
+        .map(|m| m.session_variable.to_string())
+        .collect()
+}
+
 impl EngineState {
     pub fn bind_entitlements(
         auth: ResolvedAuthConfig,
@@ -21,15 +37,8 @@ impl EngineState {
         directory: &Path,
         generation: u64,
     ) -> Result<(ResolvedAuthConfig, Vec<authn::Warning>)> {
-        let limits = Limits {
-            bytes: provider.max_bytes_per_user,
-            entries: provider.max_entries_per_user,
-        };
-        let names: Vec<_> = provider
-            .mapping
-            .iter()
-            .map(|m| m.session_variable.to_string())
-            .collect();
+        let limits = limits(provider);
+        let names = target_names(provider);
         let targets = || names.iter().map(String::as_str);
         EntitlementStage::validate_targets(targets()).map_err(anyhow::Error::msg)?;
         let issuer = auth.entitlement_issuer().map_err(anyhow::Error::msg)?;
@@ -70,8 +79,10 @@ impl EngineState {
 /// Its cardinality is bounded by the file, independent of active sessions.
 struct FileSource {
     issuer: String,
-    users: BTreeMap<String, Result<Variables, Denied>>,
+    users: Grants,
 }
+
+type Grants = BTreeMap<String, Result<Variables, Denied>>;
 
 impl FileSource {
     fn load(
@@ -81,6 +92,11 @@ impl FileSource {
         mapping: &[Mapping],
         limits: Limits,
     ) -> Result<Self> {
+        let users = Self::index(&Self::read(directory, path)?, mapping, limits)?;
+        Ok(Self { issuer, users })
+    }
+
+    fn read(directory: &Path, path: &str) -> Result<Vec<u8>> {
         const FILE_LIMIT: u64 = 32 * 1024 * 1024;
         ensure!(
             !path.is_empty()
@@ -107,10 +123,14 @@ impl FileSource {
             input.len() as u64 <= FILE_LIMIT,
             "entitlement file exceeds 32 MiB"
         );
-        let Some(Value::Object(users)) = mokeql_metadata::entitlements::source_json(&input) else {
+        Ok(input)
+    }
+
+    fn index(input: &[u8], mapping: &[Mapping], limits: Limits) -> Result<Grants> {
+        let Some(Value::Object(users)) = mokeql_metadata::entitlements::source_json(input) else {
             anyhow::bail!("invalid entitlement file")
         };
-        let users = users
+        users
             .into_iter()
             .map(|(id, rows)| {
                 ensure!(!id.trim().is_empty(), "invalid entitlement subject");
@@ -124,8 +144,7 @@ impl FileSource {
                 );
                 Ok((id, values))
             })
-            .collect::<Result<_>>()?;
-        Ok(Self { issuer, users })
+            .collect()
     }
 }
 

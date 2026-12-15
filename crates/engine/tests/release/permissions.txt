@@ -1,0 +1,15 @@
+- audit enabled
+- field user default:author.author_id
+- field user default:author.first_name
+- field user default:author.last_name
+- mapping id Int[] -> x-mokeql-projects
+- model user default:Authors filter author_id _in $x-mokeql-projects
+- role user
+- tool user query_authors
++ field reader default:author.author_id
++ mapping id Int[] -> x-mokeql-teams
++ model reader default:Authors filter all
++ role reader
++ tool reader query_authors
+~ model rules default:Authors (details changed)
+~ file subjects added=0 removed=0 changed=1

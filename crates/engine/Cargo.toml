@@ -93,6 +93,8 @@ oas3 = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = "3"
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tower = { workspace = true, features = ["util"] }
@@ -137,7 +139,6 @@ rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["fs"] }
-tempfile = "3"
 tokio-tungstenite = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -1,0 +1,2 @@
++ relational user default:Notes delete
+~ model rules default:Notes (details changed)
