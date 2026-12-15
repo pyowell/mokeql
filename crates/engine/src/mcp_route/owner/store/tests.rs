@@ -21,6 +21,7 @@ fn empty(store: &Store, generation: Generation, owner: &Credential, user: &Sessi
 fn limits() -> Limits {
     Limits {
         set_rows: 3,
+        max_leases: 0,
         set_bytes: 64,
         memory_threshold: 48,
         principal_sets: 2,
@@ -32,11 +33,11 @@ fn limits() -> Limits {
 
 #[tokio::test]
 async fn only_the_sole_configured_node_can_admit_work() {
-    assert!(Store::start(1, &[1], 7, None).is_none());
+    assert!(Store::start(1, &[1], 7, None, None).is_none());
     for nodes in [&[][..], &[2], &[1, 2], &[1, 1]] {
-        assert!(Store::start(1, nodes, 7, Some(limits())).is_none());
+        assert!(Store::start(1, nodes, 7, Some(limits()), None).is_none());
     }
-    let store = Store::start(1, &[1], 7, Some(limits())).unwrap();
+    let store = Store::start(1, &[1], 7, Some(limits()), None).unwrap();
     assert!(store.generation(1, 7).is_ok());
     assert_eq!(store.generation(2, 7), Err(Error::Unavailable));
     assert_eq!(store.generation(1, 6), Err(Error::Unavailable));
@@ -59,7 +60,7 @@ fn session(role: &str) -> Session {
 }
 
 fn start(limits: Limits) -> (Store, Generation) {
-    let store = Store::start(1, &[1], 7, Some(limits)).unwrap();
+    let store = Store::start(1, &[1], 7, Some(limits), None).unwrap();
     let generation = store.generation(1, 7).unwrap();
     (store, generation)
 }
@@ -73,7 +74,7 @@ async fn complete_ordered_snapshot_is_private_to_its_creator_until_drop() {
     let user = session("user");
     let mut create = store.begin(generation, &owner, &user).unwrap();
     for id in [3, 1, 3] {
-        create.push(&json!({"id":id})).unwrap();
+        create.push(&json!({"id":id})).await.unwrap();
     }
     let handle = create.publish().unwrap();
     for (who, role) in [(&bob, "user"), (&refreshed, "user"), (&owner, "staff")] {
@@ -198,9 +199,9 @@ async fn reserve_framed_utf8_rows_before_growth_and_never_publish_a_prefix() {
     ] {
         let (store, generation) = start(limits);
         let mut create = store.begin(generation, &owner, &user).unwrap();
-        create.push(&json!(["é"])).unwrap(); // [["é"]] occupies eight UTF-8 bytes
+        create.push(&json!(["é"])).await.unwrap(); // [["é"]] occupies eight UTF-8 bytes
         let _pending = store.begin(generation, &owner, &user).unwrap();
-        assert_eq!(create.push(&row), Err(refusal));
+        assert_eq!(create.push(&row).await, Err(refusal));
         assert!(create.publish().is_err());
         store
             .begin(generation, &owner, &user)
@@ -251,7 +252,8 @@ async fn full_node_refuses_without_eviction_and_reuses_freed_capacity() {
             Some(Limits {
                 memory_threshold: 1,
                 ..limits()
-            })
+            }),
+            None
         )
         .is_none()
     );
@@ -263,7 +265,8 @@ async fn full_node_refuses_without_eviction_and_reuses_freed_capacity() {
             Some(Limits {
                 node_bytes: 1,
                 ..limits()
-            })
+            }),
+            None
         )
         .is_none()
     );
@@ -283,7 +286,7 @@ async fn reload_permission_change_restart_and_drain_fence_old_work() {
         assert!(store.read(fresh, &alice, &user, handle, all).is_err());
         assert!(other.read(fresh, &alice, &user, handle, all).is_err());
         if let Some(version) = next_metadata {
-            store.invalidate(version, &[1]);
+            store.invalidate(version, &[1], None);
             let new = store.generation(1, version).unwrap();
             assert_ne!(old, new);
             assert_eq!(
@@ -293,7 +296,7 @@ async fn reload_permission_change_restart_and_drain_fence_old_work() {
             store.begin(new, &bob, &user).unwrap().publish().unwrap();
         } else {
             store.drain();
-            store.invalidate(8, &[1]);
+            store.invalidate(8, &[1], None);
             assert!(store.generation(1, 8).is_err());
         }
         assert!(pending.publish().is_err());
@@ -479,12 +482,12 @@ async fn adding_a_second_node_permanently_disables_the_live_store() {
     let user = session("user");
     let handle = empty(&store, generation, &owner, &user);
     let pending = store.begin(generation, &owner, &user).unwrap();
-    store.invalidate(8, &[1, 2]);
+    store.invalidate(8, &[1, 2], None);
     assert_eq!(store.occupied_slots(), 0);
     assert!(pending.publish().is_err());
     assert!(store.read(generation, &owner, &user, handle, all).is_err());
     assert!(store.begin(generation, &owner, &user).is_err());
-    store.invalidate(9, &[1]);
+    store.invalidate(9, &[1], None);
     assert_eq!(store.generation(1, 9), Err(Error::Unavailable));
 }
 
@@ -501,7 +504,7 @@ async fn outstanding_pages_stay_charged_over_reload_until_delivery_finishes() {
     let handle = empty(&store, generation, &owner, &user);
     let page = store.read(generation, &owner, &user, handle, all).unwrap();
     assert_eq!(page.as_ref(), b"[]");
-    store.invalidate(8, &[1]);
+    store.invalidate(8, &[1], None);
     let fresh = store.generation(1, 8).unwrap();
     let next = store
         .begin(fresh, &owner, &user)
@@ -561,7 +564,73 @@ async fn failed_store_stays_unavailable_through_reload_and_drain() {
     }));
     assert!(panic.is_err());
     assert_eq!(store.generation(1, 7), Err(Error::Unavailable));
-    store.invalidate(8, &[1]);
+    store.invalidate(8, &[1], None);
     store.drain();
     assert_eq!(store.generation(1, 8), Err(Error::Unavailable));
 }
+
+#[tokio::test]
+async fn changeable_entitlements_disable_both_stores_even_on_reload() {
+    use mokeql_metadata::entitlements::Source;
+    for source in [
+        json!({"model":{"name":"grants"}}),
+        json!({"api":{"url":"https://example.com","bearerToken":{"valueFromEnv":"MOKEQL_TEST_TOKEN"}}}),
+    ] {
+        let source: Source = serde_json::from_value(source).unwrap();
+        assert!(Store::start(1, &[1], 7, Some(limits()), Some(&source)).is_none());
+        let (store, _) = start(limits());
+        store.invalidate(8, &[1], Some(&source));
+        assert_eq!(store.generation(1, 8), Err(Error::Unavailable));
+    }
+}
+
+#[tokio::test]
+async fn postgres_v02_refuses_spill_even_if_metadata_claims_lease_support() {
+    use execute::ndc::client::{Configuration, leases};
+    use metadata_resolve::data_connectors::NdcVersion;
+    let fixture: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/execute/common_metadata/postgres_connector_ndc_v02_schema.json"
+    )))
+    .unwrap();
+    let connector = &fixture["subgraphs"][0]["objects"][0]["definition"];
+    let capabilities = &connector["schema"]["capabilities"];
+    let url = connector["url"]["singleUrl"]["value"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let client = Configuration {
+        base_path: &url,
+        client: reqwest::Client::new(),
+        headers: std::borrow::Cow::Owned(reqwest::header::HeaderMap::new()),
+        response_size_limit: None,
+        flights: None,
+    };
+    assert!(!leases::advertised(NdcVersion::V02, capabilities));
+    for response in [capabilities, &advertisement()] {
+        let (store, generation) = start(limits());
+        let (_token, owner) = credential("alice", 1);
+        let mut create = store
+            .begin(generation, &owner, &session("user"))
+            .unwrap()
+            .with_source(leases::qualify(
+                &[leases::Client::Query(&client)],
+                NdcVersion::V02,
+                response,
+            ));
+        assert_eq!(
+            create.push(&json!("x".repeat(46))).await,
+            Err(Error::TempUnsupported)
+        );
+        assert!(create.publish().is_err());
+    }
+}
+
+fn advertisement() -> Value {
+    json!({"version":"0.2.0","capabilities":{"query":{"working_sets":{
+        "create":{}, "ordered_page":{}, "renew":{}, "drop":{}
+    }}}})
+}
+
+mod temp;

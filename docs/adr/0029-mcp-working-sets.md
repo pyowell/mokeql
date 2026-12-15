@@ -441,3 +441,4 @@ Proposals only. Filing awaits Paul's approval.
 
 - [As built: working-set owner lifetime](0029/as-built/295-owner-lifetime.md)
 - [As built: bounded owner-node working-set store](0029/as-built/296-owner-node-store.md)
+- [As built: working-set temp storage qualification](0029/as-built/297-temp-storage-qualification.md)

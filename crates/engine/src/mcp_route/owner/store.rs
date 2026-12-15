@@ -2,7 +2,9 @@
 
 use super::super::auth_core::{Session, SessionVariableValue};
 use super::Credential;
+use execute::ndc::client::leases;
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use mokeql_metadata::entitlements::Source;
 use serde_json::Value;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::{sync::watch, time::Instant};
@@ -10,13 +12,22 @@ use tokio::{sync::watch, time::Instant};
 const SLOT_OVERHEAD: usize = 4096;
 const IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+// Only a coordinated reload can fence changes to file grants. Today's
+// model and API providers have no before-change signal (ADR 0029).
+fn eligible(source: Option<&Source>) -> bool {
+    matches!(source, None | Some(Source::File { .. }))
+}
+
+mod temp;
 #[cfg(test)]
 mod tests;
+use temp::Held;
 
 pub(crate) struct Limits {
     pub set_rows: usize,
     pub set_bytes: usize,
     pub memory_threshold: usize,
+    pub max_leases: usize,
     pub principal_sets: usize,
     pub principal_rows: usize,
     pub principal_bytes: usize,
@@ -50,7 +61,7 @@ pub(crate) struct Generation {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Handle([u8; 32]);
 
-/// Delivery holds a full memory-prefix reservation until the last byte is released.
+/// Delivery holds a page reservation until the last byte is released.
 pub(crate) struct Page {
     bytes: Vec<u8>,
     _permit: tokio::sync::OwnedSemaphorePermit,
@@ -63,6 +74,8 @@ impl AsRef<[u8]> for Page {
 }
 
 pub(crate) struct Store {
+    leases: Arc<tokio::sync::Semaphore>,
+    staging: Arc<tokio::sync::Semaphore>,
     pages: Arc<tokio::sync::Semaphore>,
     state: Arc<Mutex<State>>,
     changed: watch::Sender<()>,
@@ -82,6 +95,7 @@ struct Entry {
     handle: Handle,
     owner: Credential,
     session: blake3::Hash,
+    lease: Option<Held>,
     bytes: Vec<u8>,
     len: usize,
     rows: usize,
@@ -91,6 +105,7 @@ struct Entry {
 
 pub(crate) struct Create<'a> {
     store: &'a Store,
+    source: Option<leases::Qualified>,
     generation: Generation,
     handle: Handle,
 }
@@ -128,6 +143,9 @@ impl Entry {
         if used.rows == limits.principal_rows {
             return Err(Error::Quota);
         }
+        if self.lease.is_some() {
+            return Err(Error::TempUnsupported);
+        }
         let limit = self
             .bytes
             .len()
@@ -160,6 +178,7 @@ impl State {
     fn retire_ended(&mut self) {
         self.slots.retain(|entry| {
             entry.idle.is_none_or(|at| Instant::now() < at)
+                && entry.lease.as_ref().is_none_or(Held::live)
                 && entry.owner.lifetime().while_live(|| ()).is_some()
         });
     }
@@ -245,9 +264,11 @@ impl Store {
         members: &[u64],
         metadata: u64,
         limits: Option<Limits>,
+        source: Option<&Source>,
     ) -> Option<Self> {
         let limits = limits?;
-        if members != [node]
+        if !eligible(source)
+            || members != [node]
             || limits.set_rows == 0
             || limits.principal_sets == 0
             || limits.principal_rows == 0
@@ -257,17 +278,33 @@ impl Store {
         {
             return None;
         }
-        // One prefix per set and one per concurrent page. Include the bounded
-        // principal (two 512-byte parts), lifetime signals and expiry wait.
+        // Reserve a prefix and page per slot. Each lease also covers one
+        // staging row and a prefix in flight, even across invalidation.
+        let page = if limits.max_leases == 0 {
+            limits.memory_threshold
+        } else {
+            limits.set_bytes
+        };
+        let staging = if limits.max_leases == 0 {
+            0
+        } else {
+            limits
+                .set_bytes
+                .checked_add(limits.memory_threshold)?
+                .checked_add(SLOT_OVERHEAD)?
+                .checked_mul(limits.max_leases)?
+        };
+        // Include the bounded principal, lifetime signals and expiry wait.
         let slot = limits
             .memory_threshold
-            .checked_mul(2)?
+            .checked_add(page)?
             .checked_add(size_of::<Entry>() + size_of::<Page>() + SLOT_OVERHEAD)?;
         let max_sets = limits
             .node_bytes
+            .checked_sub(staging)?
             .checked_sub(size_of::<Self>() + 1024 + limits.sort_bytes())?
             / slot;
-        if max_sets == 0 {
+        if max_sets == 0 || max_sets > tokio::sync::Semaphore::MAX_PERMITS {
             return None;
         }
         let mut slots = Vec::new();
@@ -286,6 +323,8 @@ impl Store {
             .ok()?
             .spawn(retire_idle(Arc::downgrade(&state), changes));
         Some(Self {
+            leases: Arc::new(tokio::sync::Semaphore::new(limits.max_leases)),
+            staging: Arc::new(tokio::sync::Semaphore::new(limits.max_leases)),
             pages: Arc::new(tokio::sync::Semaphore::new(max_sets)),
             state,
             changed,
@@ -307,9 +346,9 @@ impl Store {
 
     /// Called at successful metadata publication or a permission change
     /// (same metadata number). A failed reload leaves the store untouched.
-    pub fn invalidate(&self, metadata: u64, members: &[u64]) {
+    pub fn invalidate(&self, metadata: u64, members: &[u64], source: Option<&Source>) {
         self.retire(|old| {
-            if members != [old.node] {
+            if !eligible(source) || members != [old.node] {
                 return None;
             }
             Some(Generation {
@@ -404,6 +443,7 @@ impl Store {
                     handle,
                     owner: owner.clone(),
                     session,
+                    lease: None,
                     bytes,
                     len: 2,
                     rows: 0,
@@ -414,6 +454,7 @@ impl Store {
         self.changed.send_replace(());
         Ok(Create {
             store: self,
+            source: None,
             generation,
             handle,
         })
@@ -440,6 +481,14 @@ impl Store {
             })
             .ok_or(Error::NotFound)?;
         owner.lifetime().while_live(|| ()).ok_or(Error::NotFound)?;
+        if slots[index]
+            .lease
+            .as_ref()
+            .is_some_and(|lease| !lease.live())
+        {
+            self.release(slots, index);
+            return Err(Error::NotFound);
+        }
         let stored = slots[index].owner.lifetime().clone();
         stored
             .while_live(|| {
@@ -458,7 +507,7 @@ impl Store {
     /// Select a borrowed ordinal range for synchronous delivery. Do I/O first,
     /// and never re-enter the store or authority from the selector. Only the
     /// returned page may escape. Failed selection or delivery cannot renew.
-    pub fn read(
+    fn read(
         &self,
         generation: Generation,
         owner: &Credential,
@@ -473,6 +522,9 @@ impl Store {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| Error::Capacity)?;
+            if entry.lease.is_some() {
+                return Err(Error::Unavailable);
+            }
             let selected = select(&entry.bytes[..entry.len])?;
             if selected.len() > self.limits.memory_threshold {
                 return Err(Error::Capacity);
@@ -482,18 +534,13 @@ impl Store {
                 .try_reserve_exact(selected.len())
                 .map_err(|_| Error::Capacity)?;
             bytes.extend_from_slice(selected);
-            let now = Instant::now();
-            if entry.idle.is_none_or(|at| now >= at)
-                || !entry.owner.lifetime().unexpired(now)
-                || !owner.lifetime().unexpired(now)
-            {
-                return Err(Error::NotFound);
-            }
-            entry.idle = Some(now + IDLE);
-            Ok(Page {
-                bytes,
-                _permit: permit,
-            })
+            entry.commit(
+                owner,
+                Page {
+                    bytes,
+                    _permit: permit,
+                },
+            )
         })?
     }
 
@@ -516,24 +563,13 @@ impl Store {
 }
 
 impl Create<'_> {
-    pub fn push(&mut self, row: &serde_json::Value) -> Result<(), Error> {
-        let mut state = self.store.lock(self.generation)?;
-        state.retire_ended();
-        let slots = &mut state.slots;
-        let index = slots
-            .iter()
-            .position(|entry| entry.handle == self.handle)
-            .ok_or(Error::NotFound)?;
-        let used = usage(slots, &slots[index].owner);
-        if let Err(error) = slots[index].append(row, &used, &self.store.limits) {
-            self.store.release(slots, index);
-            return Err(error);
-        }
-        Ok(())
+    pub fn with_source(mut self, source: Option<leases::Qualified>) -> Self {
+        self.source = source;
+        self
     }
-
     pub fn publish(self) -> Result<Handle, Error> {
         let mut state = self.store.lock(self.generation)?;
+        state.retire_ended();
         let slots = &mut state.slots;
         let entry = slots
             .iter_mut()
@@ -553,6 +589,12 @@ impl Create<'_> {
 
 impl Drop for Create<'_> {
     fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+impl Create<'_> {
+    fn abort(&self) {
         let Ok(mut state) = self.store.lock(self.generation) else {
             return;
         };
