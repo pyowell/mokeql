@@ -717,3 +717,10 @@ reason = "The metadata converter, mokeql migrate (ADR 0011, #46): apart from thi
 "crates/mokeql-migrate/tests/fixtures/upstream/auth_config.json" = 12
 "crates/mokeql-migrate/tests/fixtures/upstream/metadata.json" = 11
 "crates/mokeql-migrate/tests/fixtures/upstream/schema_refs.json" = 3
+
+[[allow]]
+reason = "SQL Server internal Cargo sources only. The manifest records the import URL and four pinned SDK and spec dependencies. Cargo.lock repeats those four git sources."
+
+[allow.files]
+"connectors/sqlserver/Cargo.lock" = 4
+"connectors/sqlserver/Cargo.toml" = 5

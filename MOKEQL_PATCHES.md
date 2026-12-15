@@ -18,6 +18,32 @@ Phase B of the rebrand starts when this table passes about 50 files (ADR 0004).
 | `Cargo.toml` | adds the admission, coalesce, xtask, latency-harness, mcp, mokeql-brand, mokeql-cache, mokeql-metadata, mokeql-migrate, rowset-writer and tier1-cache crates to the workspace, adds foldhash for coalescing, pins iai-callgrind for the instruction-count gate, moka for tier 1 and result caches and blake3 for result keys, and turns on serde_json's raw_value feature for responses written by rowset-writer |
 | `Dockerfile` | copies the xtask workspace crate into the build; builds and runs the engine binary as mokeql |
 | `README.md` | rewritten as MokeQL's README |
+| `connectors/sqlserver/.gitignore` | rely on repository ignores and keep temporary mutation test configurations private |
+| `connectors/sqlserver/Cargo.lock` | record direct CLI dependencies already locked through the SDK, with no version changes |
+| `connectors/sqlserver/Cargo.toml` | source https://github.com/hasura/ndc-sqlserver v2.0.2 (c6f9535f96195c33a46f27aa809fc9f91a2e57d1), imported 2026-12-15 as a standalone workspace. Link the same SDK core for the CLI. Defaults for Paul to confirm — README says Apache-2.0 but no license file or manifest field shipped. Added LICENSE, possible legal review in #43 |
+| `connectors/sqlserver/README.md` | replace hosted deployment docs with the local guide, preserving attribution in NOTICE. Import all crates, Cargo files, Rust pin and required static fixtures. Omit upstream automation, environment, packaging, monitoring, benchmarks, other docs and deployment examples. Add a local Dockerfile, boat check, CLI and GraphQL tests and fixtures |
+| `connectors/sqlserver/crates/cli/Cargo.toml` | name the configuration binary mokeql-sqlserver-cli |
+| `connectors/sqlserver/crates/cli/readme.md` | point to the local mokeql-sqlserver-cli initialization and update instructions |
+| `connectors/sqlserver/crates/cli/src/lib.rs` | initialize local MokeQL metadata, image reference and update command |
+| `connectors/sqlserver/crates/cli/src/main.rs` | use MokeQL help and context settings and hide connection strings in help |
+| `connectors/sqlserver/crates/cli/src/metadata.rs` | refer to connector packaging RFC 0011 without upstream branding |
+| `connectors/sqlserver/crates/cli/tests/update_tests.rs` | use the synthetic connection supplied by the test harness |
+| `connectors/sqlserver/crates/configuration/src/lib.rs` | load the unchanged secret module from connection_secret.rs so the boat private-file guard can distinguish Rust source |
+| `connectors/sqlserver/crates/ndc-sqlserver/Cargo.toml` | rename the server binary to mokeql-sqlserver and link the pinned SDK command dependencies directly |
+| `connectors/sqlserver/crates/ndc-sqlserver/bin/cli.rs` | adapt ndc-sdk-rs v0.5.0 default_main.rs (15840777b3700112a508bb116f1131804e800c13) for MOKEQL_* settings, hide the token and reuse the SDK router |
+| `connectors/sqlserver/crates/ndc-sqlserver/bin/main.rs` | dispatch through the local SDK CLI with MokeQL environment names |
+| `connectors/sqlserver/crates/ndc-sqlserver/src/capabilities.rs` | name NDC endpoints without upstream branding |
+| `connectors/sqlserver/crates/ndc-sqlserver/src/connector.rs` | name NDC endpoints without upstream branding and correct the database name |
+| `connectors/sqlserver/crates/ndc-sqlserver/src/explain.rs` | name NDC endpoints without upstream branding |
+| `connectors/sqlserver/crates/ndc-sqlserver/src/mutation.rs` | name NDC endpoints without upstream branding |
+| `connectors/sqlserver/crates/ndc-sqlserver/src/query.rs` | name NDC endpoints without upstream branding |
+| `connectors/sqlserver/crates/ndc-sqlserver/src/schema.rs` | name NDC endpoints without upstream branding |
+| `connectors/sqlserver/crates/ndc-sqlserver/tests/common/database.rs` | use the generated test password for isolated mutation databases |
+| `connectors/sqlserver/crates/ndc-sqlserver/tests/common/fresh_deployments.rs` | display a failed SQL fixture path directly for strict clippy |
+| `connectors/sqlserver/crates/ndc-sqlserver/tests/common/helpers.rs` | construct test connections from the harness password |
+| `connectors/sqlserver/crates/ndc-sqlserver/tests/configuration_tests.rs` | use the harness connection string for the upstream test |
+| `connectors/sqlserver/crates/ndc-sqlserver/tests/ndc_tests.rs` | use the harness connection string for the upstream test |
+| `connectors/sqlserver/crates/ndc-sqlserver/tests/schema_tests.rs` | use the harness connection string for the upstream test |
 | `crates/auth/authorization-rules/src/condition.rs` | tests read the role from the x-mokeql-role session variable |
 | `crates/auth/hasura-authn-core/src/lib.rs` | tests expect x-mokeql-role and session resolution reports only authorized, non-emulated roles and observes early persisted misses for HTTP auditing, and keeps the verified principal separate from session variables and applies entitlements under role emulation and binds a private result-cache scope |
 | `crates/auth/hasura-authn-jwt/Cargo.toml` | depends on mokeql-brand for the JWT role claim names; adds the JWT verification benches (iai_jwt_verify, jwt_verify) and their dev-dependencies; depends on moka, sha2, foldhash and tokio for the verified-token and JWKS caches |

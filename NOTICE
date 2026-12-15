@@ -16,3 +16,13 @@ Third-party material bundled in this repository:
 - crates/engine/src/index.html is adapted from the GraphiQL CDN example
   (https://github.com/graphql/graphiql), Copyright (c) 2021 GraphQL
   Contributors, licensed under the MIT License.
+- connectors/sqlserver includes ndc-sqlserver v2.0.2 and adapts the command
+  line from ndc-sdk-rs v0.5.0, both from the publisher of the v3 engine
+  credited above. The connector README declares Apache-2.0. See
+  connectors/sqlserver/LICENSE and MOKEQL_PATCHES.md for the source URL,
+  modifications and missing upstream licence file.
+  The Chinook scripts credit Luis Rocha and retain their licence links.
+  Attributions in upstream materials excluded from the source import:
+  GNU gdb example output, Copyright (C) 2023 Free Software Foundation, Inc.
+  Code of Conduct adapted from Contributor Covenant version 1.4,
+  https://www.contributor-covenant.org/version/1/4/code-of-conduct.html

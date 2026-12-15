@@ -183,6 +183,28 @@ fn main_with_every_edited_upstream_file_noticed_passes_the_check() {
     assert_passes(&repo.xtask(&["patches", "--check"]));
 }
 
+#[path = "../src/patches/sqlserver.rs"]
+mod sqlserver;
+
+#[test]
+fn sqlserver_notices_are_required_only_for_the_import_and_only_at_recorded_paths() {
+    let repo = main_built_on_upstream();
+    for file in sqlserver::FILES {
+        repo.write(file, NOTICE_RS);
+    }
+    assert_passes(&repo.xtask(&["patches"]));
+    assert_passes(&repo.xtask(&["patches", "--check"]));
+
+    let path = "connectors/sqlserver/crates/cli/src/main.rs";
+    let own = "connectors/sqlserver/other.rs";
+    repo.write(path, "fn main() {}");
+    repo.write(own, NOTICE_RS);
+    assert_fails_with(
+        &repo.xtask(&["patches"]),
+        &[path, own, "not an upstream file"],
+    );
+}
+
 #[test]
 fn the_patch_list_is_generated_from_the_notices_and_says_so_at_its_top() {
     let repo = main_built_on_upstream();

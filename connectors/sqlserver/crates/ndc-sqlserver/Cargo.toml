@@ -1,0 +1,58 @@
+# MokeQL modified this upstream file: rename the server binary to mokeql-sqlserver and link the pinned SDK command dependencies directly
+[package]
+name = "ndc-sqlserver"
+version.workspace = true
+edition.workspace = true
+
+default-run = "mokeql-sqlserver"
+
+[lints]
+workspace = true
+
+[lib]
+name = "ndc_sqlserver"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mokeql-sqlserver"
+path = "bin/main.rs"
+
+[dependencies]
+ndc-sdk = { workspace = true }
+
+query-engine-execution = { path = "../query-engine/execution" }
+query-engine-metadata = {path = "../query-engine/metadata"}
+query-engine-sql = { path = "../query-engine/sql" }
+query-engine-translation = { path = "../query-engine/translation" }
+query-engine-metrics = { path = "../query-engine/metrics" }
+
+ndc-sqlserver-configuration = { path = "../configuration" }
+
+
+tiberius = { version = "0.12.2", default-features = false, features = ["rustls"] }
+async-trait = "0.1.80"
+serde = { version = "1.0.198", features = ["derive", "rc"] }
+serde_json = { version = "1.0.116", features = ["raw_value"] }
+tokio = { version = "1.42.0", features = ["full"] }
+tracing = "0.1.40"
+prometheus = "0.13.3"
+thiserror = "2.0.6"
+
+ndc-test = { workspace = true }
+ndc-models = { workspace = true }
+ndc-sdk-core = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+opentelemetry = "0.22"
+
+axum = "0.6.20"
+
+[dev-dependencies]
+axum-test-helper = "0.3.0"
+env_logger = "0.11.3"
+hyper = { version = "0.14.31", features = ["tcp"] }
+insta = { version = "1.38.0", features = ["json"] }
+reqwest = { version = "0.11.27", default-features = false, features = ["rustls-tls"] }
+similar-asserts = "1.5.0"
+tokio-util = "0.7.11"
+uuid = { version = "1.8.0", features = ["v4"]}
+anyhow = "1.0.82"
