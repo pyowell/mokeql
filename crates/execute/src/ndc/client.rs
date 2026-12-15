@@ -1,4 +1,5 @@
 // MokeQL modified this upstream file: reads the connector response body in its own span, apart from decoding it, and decodes query responses with raw leaves (ADR 0014 step 2); joins identical /query requests in flight (request coalescing)
+pub mod leases;
 use std::{borrow::Cow, fmt, sync::Arc};
 
 use bytes::Bytes;

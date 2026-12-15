@@ -106,6 +106,7 @@ uuid = { workspace = true }
 build-data = { workspace = true }
 
 [dev-dependencies]
+execute = { path = "../execute", features = ["test-leases"] }
 mokeql-metadata = { path = "../mokeql-metadata", features = ["test-loopback"] }
 coalesce = { path = "../coalesce", features = ["leak-test"] }
 custom-connector = { path = "../custom-connector" }
