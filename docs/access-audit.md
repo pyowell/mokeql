@@ -25,6 +25,11 @@ parent directories and no links. Both paths must be absolute. Protect the
 checkpoint independently, ideally on separate storage. A party that can
 rewrite both files can rewrite history. Only trusted operators should
 control these paths or read the files. Subjects and model names are sensitive.
+Give the server permission to create private files and sync both directories.
+Reserve the journal's `.sealed` suffix and the checkpoint's `.head` and
+`.head.<uuid>` suffixes for rotation. Do not pre-create these files.
+On startup the writer cleans up abandoned private head temporaries in
+the background.
 
 Remove the entire member and reload to disable. Null, unknown fields and
 incomplete configurations are errors. Startup and reload validate the
@@ -96,8 +101,15 @@ append fails. A timed-out append may complete later.
   successful verified append restores health and resets the delay. There
   are no synthetic entries or retries of a denied request. Without traffic
   the writer stays unhealthy until a request tests it.
+- **Archive stamp.** Pin the inode, committed length and Unix change time
+  (ctime). A different device number after a remount is allowed. A new
+  inode or a length outside the durable rotation state is refused. On a
+  ctime change, including one while the server was down, the writer
+  starts or stays unhealthy. It accepts a new stamp only after verifying
+  the chain against the protected digest and rechecking the file. The next
+  successful trial append restores health.
 - **Repair.** At startup or after a write fault, the writer verifies the
-  complete checkpoints in order under both file locks. It can discard
+  open segment's complete checkpoints in order under both file locks. It can discard
   one unfinished final line or one complete final line without a complete
   checkpoint. A partial checksum must match the start of that line's hash.
   The writer warns, truncates and syncs the checkpoint first, then truncates
@@ -114,16 +126,49 @@ append fails. A timed-out append may complete later.
 | Metric | Meaning |
 | --- | --- |
 | `mokeql_access_audit_state{state}` | Gauge, 1 for the current state and 0 for the other, `healthy` or `unhealthy` |
+| `mokeql_access_audit_tail_repairs_total` | Completed repairs of an uncommitted tail since opening this pair, including startup repairs. No labels. |
 | `mokeql_access_audit_transitions_total{state,reason}` | Changes to unhealthy for `write`, `timeout` or `validation`, or healthy for `verified` |
 | `mokeql_access_audit_denials_total{reason}` | Append refusals for `backoff`, `write`, `timeout`, `oversized`, `queue` or `principal_cap`. An ordinary entitlement denial that was recorded successfully does not increment this counter. |
 
+### Online rotation and retention
+
+**Defaults for Paul to confirm.** The writer seals the open segment before
+an append would exceed 4 MiB, or on opening a full segment. No signal,
+restart or log rotation tool is needed. Keep enough free space for the
+copy and monitor archive growth. No records expire automatically.
+
+In the example above, read completed segments in order from
+`access.jsonl.sealed`, then the open lines from `access.jsonl`. The
+[segment format](adr/0031/as-built/282-access-audit-rotation.md) includes
+binary framing. Keep `access.bin.head` with the independent checkpoints.
+While rotation is in progress the last segment may also be present in
+the open files. Use a consistent snapshot of all four files for analysis.
+Never copy-truncate, unlink, replace, reorder or prune live history.
+
+To retire an archive or move storage without downtime, provision a new
+empty pair with distinct paths and reload metadata with both paths changed.
+Wait for requests on the old generation to finish and both locks to be
+released. Preserve the whole retired set privately under your retention
+policy. A new pair starts a separate chain. Before upgrading an older
+installation with an unsegmented journal larger than 4 MiB, make this
+switch on the old version. An oversized open file is refused intact.
+
 ### Operator response
 
-There is no automatic rotation or expiry. Monitor file growth, available
-space and time to scan the entire history (30-second deadline). Set a
-retention period for both files and keep archives private. Stop the writer
-before rotating, preserve both files together and provision a fresh pair.
-Never truncate or replace a live file. If the writer stays unhealthy, check
-free space, permissions and storage latency. If validation fails, stop the
-writer, preserve the pair, verify complete lines against checkpoints in
-order on private copies and investigate gaps before restarting.
+Startup, same-pair reload and recovery check the protected head, latest
+frame and open pair. When older frames exist, these events also start
+a background chain pass unless one is already running. The pass reads
+the entire captured prefix without throttling. There is no periodic
+scan. Damage that leaves the stamp unchanged, including an edit within
+one clock tick, can remain undetected indefinitely without another
+pass. Reload the same pair to request verification. Reload can return
+before that pass finishes. Monitor the health metrics.
+
+Use durable local Unix storage with reliable change times. If permissions
+changed, restore mode 0600. Leave the archive intact while the writer
+checks it. Restoring an archive to another inode invalidates the head.
+
+If the writer stays unhealthy, check free space, permissions and storage
+latency. On integrity failure preserve the complete set for investigation.
+Verify the chain and open checkpoints on private copies. Never delete a
+head to force recovery or manufacture a missing checksum.

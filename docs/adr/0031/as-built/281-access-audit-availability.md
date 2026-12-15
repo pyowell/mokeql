@@ -37,14 +37,14 @@ An epoch fences queued work and late completions across failures. A late
 sync can leave a valid record but cannot restore health. A stuck syscall
 keeps both locks. No competing writer takes over.
 
-After a write or validation error the worker rechecks the history before
-appending. A live writer remembers its committed lengths and refuses
+After a write or validation error the worker rechecks the open pair and
+the archive head. A live writer remembers its committed lengths and refuses
 rollback. [Storage](../../../../crates/engine/src/write_journal/storage.rs)
 truncates and syncs a partial checksum before removing the uncommitted
 line, so another crash between those steps is recoverable. A full checksum
 must verify. The ADR 0030 writer retains its separate timeout, intent and
-receipt recovery rules. Rotation and full-history scan time remain
-[#282](https://github.com/pyowell/mokeql/issues/282).
+receipt recovery rules. [Online rotation](282-access-audit-rotation.md)
+bounds foreground scans and adds a counter for successful tail repairs.
 
 ## Verification
 

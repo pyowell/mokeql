@@ -285,5 +285,6 @@ Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B 
 - [As built: opt-in access audit](0031/as-built/263-access-audit.md)
 - [As built: design for entitlement management and authorized test-as-user](0031/as-built/280-management-path-design.md)
 - [As built: access audit availability](0031/as-built/281-access-audit-availability.md)
+- [As built: online access audit rotation](0031/as-built/282-access-audit-rotation.md)
 - [As built: API entitlement source hardening](0031/as-built/283-api-source-hardening.md)
 - [As built: validate an entitlement release and review its permission diff](0031/as-built/286-release-validate-and-diff.md)

@@ -33,6 +33,9 @@ struct Retry {
 
 #[derive(Default)]
 pub(super) struct Health {
+    pub(super) tail_repairs: u64,
+    #[cfg(test)]
+    pub(super) chain_valid: Option<bool>,
     #[cfg(test)]
     clock: Option<Instant>,
     epoch: u64,
@@ -169,6 +172,15 @@ impl Health {
     }
 
     pub(super) fn write_metrics(&self, out: &mut String) {
+        if self.tail_repairs > 0 {
+            out.push_str("# TYPE mokeql_access_audit_tail_repairs_total counter\n");
+            writeln!(
+                out,
+                "mokeql_access_audit_tail_repairs_total {}",
+                self.tail_repairs
+            )
+            .unwrap();
+        }
         out.push_str("# TYPE mokeql_access_audit_state gauge\n");
         for (state, active) in [
             ("healthy", !self.unhealthy()),

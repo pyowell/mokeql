@@ -100,7 +100,7 @@ pub(super) struct Files {
     torn: bool,
 }
 
-fn locked(path: &Path) -> io::Result<File> {
+pub(super) fn locked(path: &Path) -> io::Result<File> {
     if !path.symlink_metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -111,7 +111,7 @@ fn locked(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(unix)]
-fn verify_file(path: &Path, file: &File, length: u64) -> io::Result<()> {
+pub(super) fn verify_file(path: &Path, file: &File, length: u64) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt as _;
     let named = path.symlink_metadata()?;
     let locked = file.metadata()?;
@@ -129,7 +129,7 @@ fn verify_file(path: &Path, file: &File, length: u64) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn verify_file(_: &Path, _: &File, _: u64) -> io::Result<()> {
+pub(super) fn verify_file(_: &Path, _: &File, _: u64) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -139,17 +139,7 @@ impl Files {
         checkpoint_path: &Path,
         kind: Kind,
     ) -> io::Result<(Self, Option<Record>)> {
-        let log = locked(log_path)?;
-        let checkpoint = locked(checkpoint_path)?;
-        let mut files = Self {
-            log_path: log_path.to_owned(),
-            checkpoint_path: checkpoint_path.to_owned(),
-            log,
-            checkpoint,
-            bytes: 0,
-            checkpoints: 0,
-            torn: false,
-        };
+        let mut files = Self::lock(log_path, checkpoint_path)?;
         let pending = match kind {
             Kind::Access => {
                 files.recover_access()?;
@@ -169,16 +159,75 @@ impl Files {
         Ok((files, pending))
     }
 
+    pub(super) fn lock(log_path: &Path, checkpoint_path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            log_path: log_path.to_owned(),
+            checkpoint_path: checkpoint_path.to_owned(),
+            log: locked(log_path)?,
+            checkpoint: locked(checkpoint_path)?,
+            bytes: 0,
+            checkpoints: 0,
+            torn: false,
+        })
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Only after a durable seal. A crash between truncations leaves
+    /// either the original bytes or an empty file, never a new append.
+    pub(super) fn clear_sealed(&mut self, payload: &[u8]) -> io::Result<()> {
+        let length = self.log.metadata()?.len();
+        let checks = self.checkpoint.metadata()?.len();
+        verify_file(&self.log_path, &self.log, length)?;
+        verify_file(&self.checkpoint_path, &self.checkpoint, checks)?;
+        if length != 0 {
+            if length != payload.len() as u64 || snapshot(&self.log, length)? != payload {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        } else if checks != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if checks != 0 {
+            self.checkpoint.rewind()?;
+            let (_, _, torn, _) = Self::scan(payload, &self.checkpoint, checks, Kind::Access)?;
+            if torn {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        self.checkpoint.set_len(0)?;
+        self.checkpoint.sync_all()?;
+        self.log.set_len(0)?;
+        self.log.sync_all()?;
+        self.bytes = 0;
+        self.checkpoints = 0;
+        self.verify()
+    }
+
     /// Only the access worker may repair a tail. Keep both locks and never
     /// roll back a checkpoint already observed by this live writer.
-    pub(super) fn recover_access(&mut self) -> io::Result<()> {
+    pub(super) fn recover_access(&mut self) -> io::Result<bool> {
+        self.scan_access(true)
+    }
+
+    // A published copy intent already commits the whole open segment.
+    // No partial append is possible until rotation has completed.
+    pub(super) fn resume_seal(&mut self) -> io::Result<()> {
+        self.scan_access(false).map(|_| ())
+    }
+
+    fn scan_access(&mut self, repair: bool) -> io::Result<bool> {
         let length = self.log.metadata()?.len();
+        if length > super::access::SEGMENT_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let available = self.checkpoint.metadata()?.len();
         self.log.rewind()?;
         self.checkpoint.rewind()?;
         let (bytes, checkpoints, torn, _) =
             Self::scan(&self.log, &self.checkpoint, available, Kind::Access)?;
-        if bytes < self.bytes || checkpoints < self.checkpoints {
+        if bytes < self.bytes || checkpoints < self.checkpoints || (torn && !repair) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         verify_file(&self.log_path, &self.log, length)?;
@@ -193,32 +242,32 @@ impl Files {
         }
         self.bytes = bytes;
         self.checkpoints = checkpoints;
-        self.verify()
+        self.verify()?;
+        Ok(torn)
     }
 
-    /// Freeze the committed prefix, not the writer. Independent read handles
-    /// let a reload scan it without queuing appends behind the scan.
+    /// Copy the bounded prefix before returning to the queue. Rotation can
+    /// reuse the same inodes while the reload thread checks this snapshot.
     pub(super) fn access_validation(
         &self,
-    ) -> io::Result<impl FnOnce() -> io::Result<()> + Send + 'static> {
+    ) -> io::Result<impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static> {
         self.verify()?;
-        let log = File::open(&self.log_path)?;
-        let checkpoint = File::open(&self.checkpoint_path)?;
+        let log = snapshot(&self.log, self.bytes)?;
+        let checkpoint = snapshot(&self.checkpoint, self.checkpoints)?;
         self.verify()?;
         let (bytes, checks) = (self.bytes, self.checkpoints);
         Ok(move || {
-            let (seen, _, torn, _) =
-                Self::scan(log.take(bytes), &checkpoint, checks, Kind::Access)?;
+            let (seen, _, torn, _) = Self::scan(&log[..], &checkpoint[..], checks, Kind::Access)?;
             if torn || seen != bytes {
                 return Err(io::ErrorKind::InvalidData.into());
             }
-            Ok(())
+            Ok(log)
         })
     }
 
     fn scan(
         log: impl Read,
-        checkpoint: &File,
+        checkpoint: impl Read,
         available: u64,
         kind: Kind,
     ) -> io::Result<(u64, u64, bool, Option<Record>)> {
@@ -319,6 +368,13 @@ impl Files {
         self.checkpoints += 32;
         self.verify()
     }
+}
+
+fn snapshot(mut file: &File, len: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; usize::try_from(len).map_err(|_| io::ErrorKind::InvalidData)?];
+    file.rewind()?;
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(all(test, unix))]

@@ -1,9 +1,12 @@
 //! Durable access records share the write journal's file protections, never
 //! its locks, failure counter, receipt recovery or record format.
 mod health;
+mod segments;
+use segments::Segments;
+pub(super) const SEGMENT_BYTES: u64 = 4 * 1024 * 1024;
 use super::{
     Principal, Subject, now,
-    storage::{DEADLINE, Files, Kind, MAX_LINE},
+    storage::{DEADLINE, MAX_LINE},
 };
 use health::{Caller, Failure, Health, Work};
 use mokeql_metadata::entitlements::AccessAudit;
@@ -49,6 +52,8 @@ pub(crate) struct Record {
 }
 
 enum Request {
+    #[cfg(test)]
+    Inspect(Box<dyn FnOnce() + Send>),
     #[cfg(test)]
     Inject(Box<dyn FnOnce() -> io::Result<()> + Send>),
     Append {
@@ -115,7 +120,7 @@ impl Journal {
         let health = Arc::new(Mutex::new(Health::default()));
         let state = health.clone();
         std::thread::Builder::new().spawn(move || {
-            let Ok((files, _)) = Files::open(&log, &checkpoint, Kind::Access) else {
+            let Ok(files) = Segments::open(&log, &checkpoint, &state) else {
                 return;
             };
             if ready.send(()).is_err() {
@@ -211,11 +216,13 @@ impl Journal {
     }
 }
 
-fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Arc<Mutex<Health>>) {
+fn run(mut files: Segments, requests: mpsc::Receiver<Request>, state: &Arc<Mutex<Health>>) {
     #[cfg(test)]
     let mut fault = None;
     for request in requests {
         match request {
+            #[cfg(test)]
+            Request::Inspect(inspect) => inspect(),
             #[cfg(test)]
             Request::Inject(inject) => fault = Some(inject),
             Request::Append {
@@ -234,7 +241,7 @@ fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Arc<Mutex<He
                 }
                 let mut write = || {
                     if matches!(work, Work::Recover) {
-                        files.recover_access()?;
+                        files.recover()?;
                     }
                     #[cfg(test)]
                     if let Some(inject) = fault.take() {
@@ -257,7 +264,7 @@ fn run(mut files: Files, requests: mpsc::Receiver<Request>, state: &Arc<Mutex<He
                     let _ = ack.send(valid);
                 };
                 if state.lock().unwrap().unhealthy() {
-                    report(files.recover_access().is_ok());
+                    report(files.recover().is_ok());
                     continue;
                 }
                 let Ok(check) = files.access_validation() else {
