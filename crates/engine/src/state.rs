@@ -3,7 +3,7 @@ mod entitlements;
 use crate::{EngineState, StartupError};
 pub(crate) use authn::ResolvedAuthConfig;
 use engine_types::{ExposeInternalErrors, HttpContext};
-pub use entitlements::release;
+pub use entitlements::{issuer_lookup, release};
 use hasura_authn as authn;
 use std::fmt::Display;
 use std::path::Path;
