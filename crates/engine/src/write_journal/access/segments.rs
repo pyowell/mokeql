@@ -1,6 +1,6 @@
 //! One writer owns the open pair throughout rotation. The protected head
 //! records the next safe action before either open file can be reused.
-use super::super::storage::{Files, locked, verify_file};
+use super::super::storage::{Files, Kind, locked, verify_file};
 use super::{Failure, Health, SEGMENT_BYTES};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -197,6 +197,7 @@ pub(super) struct Segments {
     // Retire the cleanup task before releasing the pair's locks.
     temp: Arc<Mutex<PathBuf>>,
     active: Files,
+    kind: Kind,
     archive: PathBuf,
     anchor: PathBuf,
     head: Option<Head>,
@@ -208,13 +209,15 @@ impl Segments {
     pub(super) fn open(
         log: &Path,
         checkpoint: &Path,
+        kind: Kind,
         health: &Arc<Mutex<Health>>,
     ) -> io::Result<Self> {
-        let active = Files::lock(log, checkpoint)?;
+        let active = Files::lock(log, checkpoint, kind)?;
         let anchor = sibling(checkpoint, ".head");
         let mut segments = Self {
             temp: Arc::default(),
             active,
+            kind,
             archive: sibling(log, ".sealed"),
             head: Head::read(&anchor)?,
             anchor,
@@ -324,7 +327,10 @@ impl Segments {
         };
         let mut file = locked(&self.archive)?;
         let current = stamp(&self.archive, &file)?;
-        latest(&mut file, tip)?;
+        // Even an empty open pair has a schema once it has rotated.
+        let frame = latest(&mut file, tip)?;
+        self.kind
+            .validate(frame[HEADER..].split(|b| *b == b'\n').next().unwrap())?;
         let verified = self.validate_stamp(tip, current, Check::History)?;
         if verified != tip {
             self.publish(Head::Ready(verified))?;

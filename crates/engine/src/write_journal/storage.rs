@@ -84,13 +84,48 @@ impl Drop for Writer {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) enum Kind {
     Write,
+    #[default]
     Access,
+    Preview,
+}
+
+pub(super) struct Signals {
+    pub source: &'static str,
+    pub prefix: &'static str,
+    repair: &'static str,
+}
+
+impl Kind {
+    pub(super) fn signals(self) -> Signals {
+        match self {
+            Self::Access => Signals {
+                source: "access audit",
+                prefix: "mokeql_access_audit",
+                repair: "discarding uncommitted access audit tail",
+            },
+            Self::Preview => Signals {
+                source: "preview journal",
+                prefix: "mokeql_preview_journal",
+                repair: "discarding uncommitted preview tail",
+            },
+            Self::Write => unreachable!("write recovery has separate signals"),
+        }
+    }
+
+    pub(super) fn validate(self, line: &[u8]) -> serde_json::Result<()> {
+        match self {
+            Self::Access => serde_json::from_slice::<super::access::Record>(line).map(drop),
+            Self::Preview => super::access::preview::validate(line),
+            Self::Write => unreachable!("write recovery tracks pending receipts"),
+        }
+    }
 }
 
 pub(super) struct Files {
+    kind: Kind,
     log_path: PathBuf,
     checkpoint_path: PathBuf,
     log: File,
@@ -139,9 +174,9 @@ impl Files {
         checkpoint_path: &Path,
         kind: Kind,
     ) -> io::Result<(Self, Option<Record>)> {
-        let mut files = Self::lock(log_path, checkpoint_path)?;
+        let mut files = Self::lock(log_path, checkpoint_path, kind)?;
         let pending = match kind {
-            Kind::Access => {
+            Kind::Access | Kind::Preview => {
                 files.recover_access()?;
                 None
             }
@@ -159,8 +194,9 @@ impl Files {
         Ok((files, pending))
     }
 
-    pub(super) fn lock(log_path: &Path, checkpoint_path: &Path) -> io::Result<Self> {
+    pub(super) fn lock(log_path: &Path, checkpoint_path: &Path, kind: Kind) -> io::Result<Self> {
         Ok(Self {
+            kind,
             log_path: log_path.to_owned(),
             checkpoint_path: checkpoint_path.to_owned(),
             log: locked(log_path)?,
@@ -191,7 +227,7 @@ impl Files {
         }
         if checks != 0 {
             self.checkpoint.rewind()?;
-            let (_, _, torn, _) = Self::scan(payload, &self.checkpoint, checks, Kind::Access)?;
+            let (_, _, torn, _) = Self::scan(payload, &self.checkpoint, checks, self.kind)?;
             if torn {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -205,7 +241,7 @@ impl Files {
         self.verify()
     }
 
-    /// Only the access worker may repair a tail. Keep both locks and never
+    /// Only segmented audit workers may repair a tail. Keep both locks and never
     /// roll back a checkpoint already observed by this live writer.
     pub(super) fn recover_access(&mut self) -> io::Result<bool> {
         self.scan_access(true)
@@ -226,7 +262,7 @@ impl Files {
         self.log.rewind()?;
         self.checkpoint.rewind()?;
         let (bytes, checkpoints, torn, _) =
-            Self::scan(&self.log, &self.checkpoint, available, Kind::Access)?;
+            Self::scan(&self.log, &self.checkpoint, available, self.kind)?;
         if bytes < self.bytes || checkpoints < self.checkpoints || (torn && !repair) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -234,7 +270,8 @@ impl Files {
         verify_file(&self.checkpoint_path, &self.checkpoint, available)?;
         if torn {
             // Make a second crash restartable: remove a partial digest first.
-            super::access::warn("discarding uncommitted access audit tail");
+            let signals = self.kind.signals();
+            super::access::warn(signals.source, signals.repair);
             self.checkpoint.set_len(checkpoints)?;
             self.checkpoint.sync_all()?;
             self.log.set_len(bytes)?;
@@ -255,9 +292,9 @@ impl Files {
         let log = snapshot(&self.log, self.bytes)?;
         let checkpoint = snapshot(&self.checkpoint, self.checkpoints)?;
         self.verify()?;
-        let (bytes, checks) = (self.bytes, self.checkpoints);
+        let (bytes, checks, kind) = (self.bytes, self.checkpoints, self.kind);
         Ok(move || {
-            let (seen, _, torn, _) = Self::scan(&log[..], &checkpoint[..], checks, Kind::Access)?;
+            let (seen, _, torn, _) = Self::scan(&log[..], &checkpoint[..], checks, kind)?;
             if torn || seen != bytes {
                 return Err(io::ErrorKind::InvalidData.into());
             }
@@ -287,7 +324,7 @@ impl Files {
             if count == 0 {
                 break;
             }
-            if matches!(kind, Kind::Access) && available < checkpoints + 32 {
+            if matches!(kind, Kind::Access | Kind::Preview) && available < checkpoints + 32 {
                 // One serialized writer, log sync first. At most one bounded
                 // line and an exact prefix of its checksum can be in flight.
                 let partial = usize::try_from(available - checkpoints).unwrap();
@@ -295,7 +332,7 @@ impl Files {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 if line.ends_with(b"\n") {
-                    serde_json::from_slice::<super::access::Record>(&line)?;
+                    kind.validate(&line)?;
                     let mut digest = [0; 32];
                     checks.read_exact(&mut digest[..partial])?;
                     if digest[..partial] != blake3::hash(&line).as_bytes()[..partial] {
@@ -303,7 +340,7 @@ impl Files {
                     }
                 } else {
                     let start = b"{\"timestamp_ms\":";
-                    let record = serde_json::from_slice::<super::access::Record>(&line);
+                    let record = kind.validate(&line);
                     if partial != 0
                         || !(line.starts_with(start) || start.starts_with(&line))
                         || record.is_err_and(|error| !error.is_eof())
@@ -337,8 +374,8 @@ impl Files {
                         pending = record.still_open().then_some(record);
                     }
                 }
-                Kind::Access => {
-                    serde_json::from_slice::<super::access::Record>(&line)?;
+                Kind::Access | Kind::Preview => {
+                    kind.validate(&line)?;
                 }
             }
             bytes += count as u64;

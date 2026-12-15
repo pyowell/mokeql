@@ -4,6 +4,8 @@ mod audit;
 mod cache;
 pub mod issuer_lookup;
 mod model;
+#[allow(dead_code)] // G4 binds the private preview path.
+mod preview;
 pub mod release;
 use super::{EngineState, Path, ResolvedAuthConfig, authn};
 use anyhow::{Result, ensure};
