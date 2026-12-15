@@ -1,0 +1,45 @@
+---
+source: crates/query-engine/translation/tests/tests.rs
+expression: result
+---
+WITH "%1_NATIVE_QUERY_array_series" AS (
+  WITH "%7_NATIVE_QUERY_array_series" AS (
+    SELECT
+      array_agg(arr.series) AS series
+    FROM
+      (
+        SELECT
+          generate_series(1, 5) AS series
+      ) AS arr
+  )
+  SELECT
+    *
+  FROM
+    "%7_NATIVE_QUERY_array_series" AS "%8_NATIVE_QUERY_array_series"
+)
+SELECT
+  coalesce(json_agg(row_to_json("%3_universe")), '[]') AS "universe"
+FROM
+  (
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          coalesce(json_agg(row_to_json("%4_rows")), '[]') AS "rows"
+        FROM
+          (
+            SELECT
+              "%2_array_series"."series" AS "series"
+            FROM
+              (
+                SELECT
+                  "%0_array_series".*
+                FROM
+                  "%1_NATIVE_QUERY_array_series" AS "%0_array_series"
+              ) AS "%2_array_series"
+          ) AS "%4_rows"
+      ) AS "%4_rows"
+  ) AS "%3_universe";
+
+{}

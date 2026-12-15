@@ -443,3 +443,4 @@ Proposals only. Filing awaits Paul's approval.
 - [As built: bounded owner-node working-set store](0029/as-built/296-owner-node-store.md)
 - [As built: working-set temp storage qualification](0029/as-built/297-temp-storage-qualification.md)
 - [As built: SQL Server connector and its NDC 0.1 limits](0029/as-built/311-sqlserver.md)
+- [As built: vendored Postgres connector](0029/as-built/297-vendored-postgres-connector.md)

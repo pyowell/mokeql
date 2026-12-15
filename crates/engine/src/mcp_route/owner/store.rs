@@ -303,6 +303,19 @@ impl Store {
                 .checked_add(SLOT_OVERHEAD)?
                 .checked_mul(limits.max_leases)?
         };
+        // The local socket worker owns one additional prefix, row OR page
+        // until cleanup, even if its caller is cancelled. A delivered page
+        // can also wait in each reader's reply channel while the worker
+        // starts another read. Charge those copies before admitting a set.
+        #[cfg(all(unix, feature = "postgres-leases"))]
+        let (staging, page) = if limits.max_leases == 0 {
+            (staging, page)
+        } else {
+            (
+                staging.checked_add(limits.max_leases.checked_mul(limits.set_bytes)?)?,
+                page.checked_mul(2)?,
+            )
+        };
         // Include the bounded principal, lifetime signals and expiry wait.
         let slot = limits
             .memory_threshold

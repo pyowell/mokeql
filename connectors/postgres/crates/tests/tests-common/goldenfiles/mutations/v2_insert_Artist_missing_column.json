@@ -1,0 +1,55 @@
+{
+  "$schema": "../../../../../static/mutation.schema.json",
+  "operations": [
+    {
+      "type": "procedure",
+      "name": "insert_Artist",
+      "arguments": {
+        "objects": [
+          {
+            "Name": "Olympians",
+            "ArtistId": 276
+          },
+          {
+            "Name": "The Other Band"
+          }
+        ],
+        "post_check": {
+          "type": "or",
+          "expressions": []
+        }
+      },
+      "fields": {
+        "type": "object",
+        "fields": {
+          "affected_rows": {
+            "column": "affected_rows",
+            "type": "column"
+          },
+
+          "returning": {
+            "type": "column",
+            "column": "returning",
+            "fields": {
+              "type": "array",
+              "fields": {
+                "type": "object",
+                "fields": {
+                  "artist_id": {
+                    "type": "column",
+                    "column": "ArtistId"
+                  },
+                  "name": {
+                    "type": "column",
+                    "column": "Name"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "collection_relationships": {}
+}

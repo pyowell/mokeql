@@ -1,0 +1,32 @@
+{
+  "$schema": "../../../../../static/query.schema.json",
+  "collection": "artist_below_id",
+  "query": {
+    "fields": {
+      "Name": {
+        "type": "column",
+        "column": "name",
+        "arguments": {}
+      }
+    },
+    "order_by": {
+      "elements": [
+        {
+          "order_direction": "asc",
+          "target": {
+            "type": "column",
+            "name": "id",
+            "path": []
+          }
+        }
+      ]
+    }
+  },
+  "arguments": {
+    "id": {
+      "type": "literal",
+      "value": 5
+    }
+  },
+  "collection_relationships": {}
+}

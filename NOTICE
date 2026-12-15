@@ -26,3 +26,6 @@ Third-party material bundled in this repository:
   GNU gdb example output, Copyright (C) 2023 Free Software Foundation, Inc.
   Code of Conduct adapted from Contributor Covenant version 1.4,
   https://www.contributor-covenant.org/version/1/4/code-of-conduct.html
+- connectors/postgres contains a modified copy of ndc-postgres v3.1.1,
+  Copyright 2023 Hasura Inc., under the Apache License, Version 2.0.
+  See connectors/postgres/LICENSE.txt and MOKEQL_PATCHES.md.

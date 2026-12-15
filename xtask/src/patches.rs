@@ -142,7 +142,8 @@ pub fn run(mode: Mode) -> Result<(), String> {
             }
         }
     }
-    let rendered = render(&base, &notices);
+    let mut rendered = render(&base, &notices);
+    postgres_notices(root, &files, &mut rendered);
 
     let path = root.join(PATCH_LIST);
     let current = fs::read_to_string(&path).unwrap_or_default();
@@ -199,6 +200,32 @@ pub fn run(mode: Mode) -> Result<(), String> {
             problems.len(),
             problems.join("\n- ")
         ))
+    }
+}
+
+// This is a separate source import. Keep its notices out of the engine
+// split-base comparison, including the check for spurious engine notices.
+fn postgres_notices(root: &Path, files: &[String], out: &mut String) {
+    const PREFIX: &str = "connectors/postgres/";
+    const MODIFIED: &str = "Modified by MokeQL contributors:";
+    if !files.iter().any(|p| p == "connectors/postgres/Cargo.toml") {
+        return;
+    }
+    out.push_str("\n## Vendored Postgres connector\n\n\
+        The independent workspace omits upstream deployment, release and development tooling. \
+        MokeQL adds the lease server in `bin/leases.rs`, local image recipe and Rust qualification task. \
+        The engine transport and service tests live outside the import.\n\n\
+        | File | Change |\n|---|---|\n");
+    for path in files.iter().filter(|path| path.starts_with(PREFIX)) {
+        let Some(head) = read_head(&root.join(path)) else {
+            continue;
+        };
+        for line in head.lines().take(NOTICE_LINES) {
+            if let Some((_, reason)) = line.split_once(MODIFIED) {
+                let reason = reason.trim_end_matches("-->").trim().replace('|', "\\|");
+                let _ = writeln!(out, "| `{path}` | {reason} |");
+            }
+        }
     }
 }
 

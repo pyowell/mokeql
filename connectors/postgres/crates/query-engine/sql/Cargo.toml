@@ -1,0 +1,15 @@
+[package]
+name = "query-engine-sql"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ndc-models = { workspace = true }
+
+schemars = { workspace = true, features = ["smol_str03", "preserve_order"] }
+serde = { workspace = true }
+serde_json = { workspace = true }

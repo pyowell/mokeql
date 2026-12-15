@@ -25,7 +25,7 @@
 reason = "Apache-2.0 attribution: NOTICE credits the upstream engine, and a vendored script names where it comes from (spec 08, Legal and attribution). LICENSE has no match"
 
 [allow.files]
-"NOTICE" = 4
+"NOTICE" = 5
 "nix/docker-entrypoint.sh" = 2
 
 [[allow]]
@@ -724,3 +724,11 @@ reason = "SQL Server internal Cargo sources only. The manifest records the impor
 [allow.files]
 "connectors/sqlserver/Cargo.lock" = 4
 "connectors/sqlserver/Cargo.toml" = 5
+
+[[allow]]
+reason = "Apache-2.0 copyright and original repository provenance of the vendored Postgres source, plus exact upstream NDC SDK and spec Git dependency URLs."
+[allow.files]
+"connectors/postgres/LICENSE.txt" = 1
+"connectors/postgres/Cargo.toml" = 4
+"connectors/postgres/Cargo.lock" = 4
+"connectors/postgres/crates/connectors/ndc-postgres/Cargo.toml" = 1

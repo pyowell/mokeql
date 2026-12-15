@@ -1,0 +1,86 @@
+{
+  "$schema": "../../../../../static/mutation.schema.json",
+  "operations": [
+    {
+      "type": "procedure",
+      "name": "update_Artist_by_ArtistId",
+      "arguments": {
+        "key_ArtistId": 8,
+        "update_columns": {
+          "Name": { "_set": "Audiofreedom" }
+        },
+        "pre_check": null,
+        "post_check": null
+      },
+      "fields": {
+        "type": "object",
+        "fields": {
+          "affected_rows": {
+            "column": "affected_rows",
+            "type": "column"
+          },
+          "returning": {
+            "type": "column",
+            "column": "returning",
+            "fields": {
+              "type": "array",
+              "fields": {
+                "type": "object",
+                "fields": {
+                  "ArtistId": {
+                    "type": "column",
+                    "column": "ArtistId"
+                  },
+                  "Name": {
+                    "type": "column",
+                    "column": "Name"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "procedure",
+      "name": "update_Artist_by_ArtistId",
+      "arguments": {
+        "key_ArtistId": 8,
+        "update_columns": {
+          "Name": { "_set": "Audiofreedom" }
+        }
+      },
+      "fields": {
+        "type": "object",
+        "fields": {
+          "affected_rows": {
+            "column": "affected_rows",
+            "type": "column"
+          },
+          "returning": {
+            "type": "column",
+            "column": "returning",
+            "fields": {
+              "type": "array",
+              "fields": {
+                "type": "object",
+                "fields": {
+                  "ArtistId": {
+                    "type": "column",
+                    "column": "ArtistId"
+                  },
+                  "Name": {
+                    "type": "column",
+                    "column": "Name"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "collection_relationships": {}
+}

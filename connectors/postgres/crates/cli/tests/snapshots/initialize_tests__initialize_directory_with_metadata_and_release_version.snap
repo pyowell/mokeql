@@ -1,0 +1,61 @@
+---
+# Modified by MokeQL contributors: localize legacy CLI metadata and remove the external sample connection
+source: crates/cli/tests/initialize_tests.rs
+expression: contents
+---
+version: v2
+ndcSpecGeneration: v0.2
+packagingDefinition:
+  type: PrebuiltDockerImage
+  dockerImage: mokeql-postgres:v1.2.3
+supportedEnvironmentVariables:
+- name: CONNECTION_URI
+  description: The PostgreSQL connection URI
+  defaultValue: ''
+- name: CLIENT_CERT
+  description: The SSL client certificate (Optional)
+  defaultValue: ''
+- name: CLIENT_KEY
+  description: The SSL client key (Optional)
+  defaultValue: ''
+- name: ROOT_CERT
+  description: The SSL root certificate (Optional)
+  defaultValue: ''
+commands:
+  update: mokeql-postgres-cli update
+cliPlugin:
+  name: mokeql-postgres
+  version: v1.2.3
+dockerComposeWatch:
+- path: ./
+  target: /etc/connector
+  action: sync+restart
+nativeToolchainDefinition:
+  commands:
+    start:
+      type: ShellScript
+      bash: |-
+        #!/usr/bin/env bash
+        set -eu -o pipefail
+        MOKEQL_CONFIGURATION_DIRECTORY="$MOKEQL_PLUGIN_CONNECTOR_CONTEXT_PATH" "$MOKEQL_DDN_NATIVE_CONNECTOR_DIR/mokeql-postgres" serve
+      powershell: |-
+        $ErrorActionPreference = "Stop"
+        $env:MOKEQL_CONFIGURATION_DIRECTORY="$env:MOKEQL_PLUGIN_CONNECTOR_CONTEXT_PATH"; & "$env:MOKEQL_DDN_NATIVE_CONNECTOR_DIR\mokeql-postgres.exe" serve
+    update:
+      type: ShellScript
+      bash: |-
+        #!/usr/bin/env bash
+        set -eu -o pipefail
+        "$MOKEQL_DDN_NATIVE_CONNECTOR_PLUGIN_DIR/mokeql-postgres-cli" update
+      powershell: |-
+        $ErrorActionPreference = "Stop"
+        & "$env:MOKEQL_DDN_NATIVE_CONNECTOR_PLUGIN_DIR\mokeql-postgres-cli.exe" update
+    watch:
+      type: ShellScript
+      bash: |-
+        #!/usr/bin/env bash
+        echo "Watch is not supported for this connector"
+        exit 1
+      powershell: |-
+        Write-Output "Watch is not supported for this connector"
+        exit 1
