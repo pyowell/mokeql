@@ -287,4 +287,5 @@ Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B 
 - [As built: access audit availability](0031/as-built/281-access-audit-availability.md)
 - [As built: API entitlement source hardening](0031/as-built/283-api-source-hardening.md)
 - [As built: validate an entitlement release and review its permission diff](0031/as-built/286-release-validate-and-diff.md)
+- [As built: release approval, reload and emergency rollback](0031/as-built/287-release-binding-and-rollback.md)
 - [As built: trusted issuer lookup for previews](0031/as-built/290-trusted-issuer-lookup.md)

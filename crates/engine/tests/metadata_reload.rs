@@ -1893,3 +1893,108 @@ async fn access_audit_reports_only_redacted_transitions_across_reload() {
         ]
     );
 }
+
+fn approve(dir: &std::path::Path, pin: &std::path::Path) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_mokeql"))
+        .env_clear()
+        .current_dir(dir)
+        .args(["release", "diff", "metadata.json", "metadata.json"])
+        .output()
+        .expect("infrastructure failure launching reviewer");
+    assert_eq!(
+        output
+            .status
+            .code()
+            .expect("infrastructure failure: reviewer terminated by signal"),
+        0
+    );
+    let report = String::from_utf8(output.stdout).unwrap();
+    let digest = report
+        .lines()
+        .nth(1)
+        .unwrap()
+        .strip_prefix("candidate sha256 ")
+        .unwrap();
+    fs::write(pin, digest).unwrap();
+    digest.to_owned()
+}
+
+#[tokio::test]
+async fn release_approval_covers_file_only_changes_and_provider_removal() {
+    let review = tempfile::tempdir().unwrap();
+    let pin = review.path().join("approved");
+    let initial = graph();
+    fs::write(review.path().join("metadata.json"), initial.to_string()).unwrap();
+    approve(review.path(), &pin);
+    let (engine, _) = Engine::launch_with_log(
+        Command::new(env!("CARGO_BIN_EXE_mokeql")),
+        &initial,
+        &entitlement_fixture::jwt_config(true),
+        None,
+        &[("MOKEQL_APPROVED_RELEASE_FILE", pin.to_str().unwrap())],
+    )
+    .await;
+    let dir = engine.files.path();
+    let file = dir.join("access.json");
+    let mut configured = initial.clone();
+    configured["supergraph"] = json!({"objects":[{
+        "kind":"EntitlementProvider", "version":"v1", "definition":{
+            "name":"memberships", "key":"principal.userId",
+            "source":{"file":{"path":"access.json"}},
+            "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
+        }
+    }]});
+    fs::write(&file, "{}").unwrap();
+    engine.replace(configured.to_string());
+    let digest = approve(dir, &pin);
+    engine.publish(2).await;
+    let mut socket = engine.connect().await;
+    let request = || {
+        let mut request = graphql("{ __typename }");
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {}", entitlement_fixture::token(1))
+                .parse()
+                .unwrap(),
+        );
+        request
+    };
+    assert_eq!(socket.request(request()).await.status(), 403);
+    fs::write(&file, r#"{"user-7":[{"region":"private-grant"}]}"#).unwrap();
+    for failures in 1..=3 {
+        match failures {
+            1 => (),
+            2 => engine.replace(initial.to_string()),
+            _ => fs::remove_file(&pin).unwrap(),
+        }
+        engine.signal(Signal::HUP);
+        engine.wait_for("metadata reload failed", failures).await;
+        assert_eq!(engine.metric("mokeql_metadata_generation").await, 2);
+        assert_eq!(
+            engine.metric("mokeql_metadata_reload_failures_total").await,
+            failures as u64
+        );
+        assert_eq!(socket.request(request()).await.status(), 403);
+    }
+    engine.replace(configured.to_string());
+    approve(dir, &pin);
+    engine.publish(3).await;
+    assert_eq!(socket.request(request()).await.status(), 200);
+    let log = engine.log();
+    assert_eq!(
+        log.matches("failed during release approval").count(),
+        3,
+        "{log}"
+    );
+    assert!(
+        log.lines()
+            .any(|line| line.starts_with("published metadata generation 3 ")
+                && line.ends_with("release approval matched")),
+        "{log}"
+    );
+    let metrics = engine.metrics().await;
+    for private in ["private-grant", "user-7", &digest, pin.to_str().unwrap()] {
+        assert!(!log.contains(private));
+        assert!(!metrics.contains(private));
+    }
+}

@@ -356,8 +356,9 @@ mod unix {
 
     // Startup's diagnostic adapter prints source lines on resolution errors.
     // Use the same loader and constructors here, returning only a failed stage.
-    fn candidate(
-        path: &Path,
+    fn candidate<'a>(
+        path: &'a Path,
+        approval: Option<&'a Path>,
         configuration: &metadata_resolve::configuration::Configuration,
         namespace: &FlightNamespace,
         modes: &ProviderModes,
@@ -365,10 +366,20 @@ mod unix {
         old: &EngineState,
         log: &SyncSender<String>,
         cache_enabled: bool,
-    ) -> Result<(EngineState, Option<mokeql_metadata::entitlements::Provider>), &'static str> {
+    ) -> Result<(EngineState, Option<engine::release::Binding<'a>>), &'static str> {
         let input = std::fs::read_to_string(path).map_err(|_| "read")?;
-        let (mut metadata, mut extensions) = mokeql_metadata::parse(&input)
-            .map_err(|err| mokeql_metadata::validation_stage(&err, "parse"))?;
+        let (mut metadata, extensions, binding) = engine::release::Publication::new(path, approval)
+            .parse(&input)
+            .map_err(|err| {
+                mokeql_metadata::validation_stage(
+                    &err,
+                    if approval.is_some() {
+                        "release approval"
+                    } else {
+                        "parse"
+                    },
+                )
+            })?;
         drop(input);
         if old.http_context.ndc_flights.is_some() {
             namespace.isolate(&mut metadata, number);
@@ -381,7 +392,6 @@ mod unix {
         let check_aud = flags.contains(Flag::RequireJwtAudienceValidationIfAudClaimPresent);
         let (resolved, warnings) = metadata_resolve::resolve(metadata, configuration)
             .map_err(|_| "metadata validation")?;
-        let provider = extensions.provider.take();
         let settings = extensions
             .resolve(&resolved)
             .map_err(|err| mokeql_metadata::validation_stage(&err, "MokeQL kind validation"))?;
@@ -457,7 +467,7 @@ mod unix {
                 auth_mode_header: old.auth_mode_header.clone(),
                 expose_internal_errors: old.expose_internal_errors,
             },
-            provider,
+            binding,
         ))
     }
 
@@ -469,6 +479,8 @@ mod unix {
         let mut hangup =
             signal(SignalKind::hangup()).map_err(|e| StartupError::ReadSchema(e.into()))?;
         let path = server.metadata_path.clone();
+        let approval = server.approved_release_file.clone();
+        let notice = server.approval_notice();
         let configuration = metadata_resolve::configuration::Configuration {
             unstable_features: resolve_unstable_features(&server.unstable_features),
         };
@@ -491,8 +503,9 @@ mod unix {
         let cache_enabled = server.cache;
         let build = Arc::new(move |old: Arc<Generation>| -> Result<_, &'static str> {
             let number = old.number.checked_add(1).ok_or("generation overflow")?;
-            let (mut state, provider) = candidate(
+            let (mut state, binding) = candidate(
                 &path,
+                approval.as_deref(),
                 &configuration,
                 &namespace,
                 &modes,
@@ -516,15 +529,14 @@ mod unix {
             }
             // Reuse only verification. Bind the candidate's stage *after*
             // choosing the policy, including when its flags are unchanged.
-            if let Some(provider) = provider {
-                let (auth, notices) = EngineState::bind_entitlements(
-                    state.auth_config.verification_policy(),
-                    &provider,
-                    &state.resolved_metadata,
-                    path.parent().unwrap_or_else(|| Path::new(".")),
-                    number,
-                )
-                .map_err(|_| "entitlement validation")?;
+            if let Some(binding) = binding {
+                let (auth, notices) = binding
+                    .bind(
+                        state.auth_config.verification_policy(),
+                        &state.resolved_metadata,
+                        number,
+                    )
+                    .map_err(|_| "entitlement validation")?;
                 for notice in notices {
                     let _ = warnings.try_send(notice.to_string());
                 }
@@ -571,7 +583,7 @@ mod unix {
                                 stop.send_replace(());
                             }
                             let _ = log.try_send(format!(
-                                "published metadata generation {number} in {} us",
+                                "published metadata generation {number} in {} us{notice}",
                                 start.elapsed().as_micros()
                             ));
                             // Destroy an unused schema off the async path. Don't

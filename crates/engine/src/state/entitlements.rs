@@ -38,6 +38,17 @@ impl EngineState {
         directory: &Path,
         generation: u64,
     ) -> Result<(ResolvedAuthConfig, Vec<authn::Warning>)> {
+        Self::bind_source(auth, provider, metadata, directory, generation, None)
+    }
+
+    fn bind_source(
+        auth: ResolvedAuthConfig,
+        provider: &Provider,
+        metadata: &metadata_resolve::Metadata,
+        directory: &Path,
+        generation: u64,
+        grants: Option<Grants>,
+    ) -> Result<(ResolvedAuthConfig, Vec<authn::Warning>)> {
         let limits = limits(provider);
         let names = target_names(provider);
         let targets = || names.iter().map(String::as_str);
@@ -49,13 +60,10 @@ impl EngineState {
                 "api",
             ),
             Source::File { path } => (
-                Box::new(FileSource::load(
-                    directory,
-                    path,
-                    issuer,
-                    &provider.mapping,
-                    limits,
-                )?),
+                Box::new(match grants {
+                    Some(users) => FileSource { issuer, users },
+                    None => FileSource::load(directory, path, issuer, &provider.mapping, limits)?,
+                }),
                 "file",
             ),
             Source::Model(model) => (
