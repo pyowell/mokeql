@@ -38,6 +38,7 @@ pub(super) struct Health {
     pub(super) chain_valid: Option<bool>,
     #[cfg(test)]
     clock: Option<Instant>,
+    kind: super::Kind,
     epoch: u64,
     retry: Option<Retry>,
     needs_scan: bool,
@@ -47,6 +48,13 @@ pub(super) struct Health {
 }
 
 impl Health {
+    pub(super) fn new(kind: super::Kind) -> Self {
+        Self {
+            kind,
+            ..Self::default()
+        }
+    }
+
     // The frozen clock belongs to a single writer in failure-injection tests.
     #[cfg_attr(not(test), expect(clippy::unused_self))]
     fn now(&self) -> Instant {
@@ -124,7 +132,10 @@ impl Health {
         }
         if self.retry.take().is_some() {
             *self.transitions.entry("verified").or_default() += 1;
-            super::warn("healthy, verified append recovered");
+            super::warn(
+                self.kind.signals().source,
+                "healthy, verified append recovered",
+            );
         }
         Ok(())
     }
@@ -147,7 +158,7 @@ impl Health {
             (retry.delay * 2).min(MAX_RETRY)
         } else {
             *self.transitions.entry(reason).or_default() += 1;
-            super::warn("unhealthy, denying requests");
+            super::warn(self.kind.signals().source, "unhealthy, denying requests");
             FIRST_RETRY
         };
         self.retry = Some(Retry {
@@ -172,43 +183,39 @@ impl Health {
     }
 
     pub(super) fn write_metrics(&self, out: &mut String) {
+        let prefix = self.kind.signals().prefix;
         if self.tail_repairs > 0 {
-            out.push_str("# TYPE mokeql_access_audit_tail_repairs_total counter\n");
-            writeln!(
-                out,
-                "mokeql_access_audit_tail_repairs_total {}",
-                self.tail_repairs
-            )
-            .unwrap();
+            writeln!(out, "# TYPE {prefix}_tail_repairs_total counter").unwrap();
+            writeln!(out, "{prefix}_tail_repairs_total {}", self.tail_repairs).unwrap();
         }
-        out.push_str("# TYPE mokeql_access_audit_state gauge\n");
+        writeln!(out, "# TYPE {prefix}_state gauge").unwrap();
         for (state, active) in [
             ("healthy", !self.unhealthy()),
             ("unhealthy", self.unhealthy()),
         ] {
             writeln!(
                 out,
-                "mokeql_access_audit_state{{state=\"{state}\"}} {}",
+                "{prefix}_state{{state=\"{state}\"}} {}",
                 u8::from(active)
             )
             .unwrap();
         }
-        out.push_str("# TYPE mokeql_access_audit_transitions_total counter\n");
+        writeln!(out, "# TYPE {prefix}_transitions_total counter").unwrap();
         for (reason, count) in &self.transitions {
             let state = if *reason == "verified" {
                 "healthy"
             } else {
                 "unhealthy"
             };
-            writeln!(out, "mokeql_access_audit_transitions_total{{state=\"{state}\",reason=\"{reason}\"}} {count}").unwrap();
-        }
-        out.push_str("# TYPE mokeql_access_audit_denials_total counter\n");
-        for (reason, count) in &self.denials {
             writeln!(
                 out,
-                "mokeql_access_audit_denials_total{{reason=\"{reason}\"}} {count}"
+                "{prefix}_transitions_total{{state=\"{state}\",reason=\"{reason}\"}} {count}"
             )
             .unwrap();
+        }
+        writeln!(out, "# TYPE {prefix}_denials_total counter").unwrap();
+        for (reason, count) in &self.denials {
+            writeln!(out, "{prefix}_denials_total{{reason=\"{reason}\"}} {count}").unwrap();
         }
     }
 }

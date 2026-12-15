@@ -6,7 +6,7 @@ use segments::Segments;
 pub(super) const SEGMENT_BYTES: u64 = 4 * 1024 * 1024;
 use super::{
     Principal, Subject, now,
-    storage::{DEADLINE, MAX_LINE},
+    storage::{DEADLINE, Kind, MAX_LINE},
 };
 use health::{Caller, Failure, Health, Work};
 use mokeql_metadata::entitlements::AccessAudit;
@@ -89,7 +89,7 @@ impl Journal {
         let mut live = LIVE.lock().map_err(|_| unavailable())?;
         live.retain(|weak| weak.strong_count() > 0);
         let (ready, startup) = mpsc::sync_channel(1);
-        let paths = (log.clone(), checkpoint.clone());
+        let paths = (log, checkpoint);
         if let Some(journal) = live
             .iter()
             .filter_map(Weak::upgrade)
@@ -116,11 +116,21 @@ impl Journal {
             return Ok(journal);
         }
         anyhow::ensure!(live.len() < 32, "too many live access journals");
+        let journal = Self::start(paths, Kind::Access).map_err(|_| unavailable())?;
+        live.push(Arc::downgrade(&journal));
+        Ok(journal)
+    }
+
+    // Preview uses the same writer, with its own locks, schema and health.
+    // It can never borrow a live access writer through the reload registry.
+    fn start(paths: (PathBuf, PathBuf), kind: Kind) -> anyhow::Result<Arc<Self>> {
+        let (log, checkpoint) = paths.clone();
+        let (ready, startup) = mpsc::sync_channel(1);
         let (sender, requests) = mpsc::sync_channel(256);
-        let health = Arc::new(Mutex::new(Health::default()));
+        let health = Arc::new(Mutex::new(Health::new(kind)));
         let state = health.clone();
         std::thread::Builder::new().spawn(move || {
-            let Ok(files) = Segments::open(&log, &checkpoint, &state) else {
+            let Ok(files) = Segments::open(&log, &checkpoint, kind, &state) else {
                 return;
             };
             if ready.send(()).is_err() {
@@ -128,15 +138,15 @@ impl Journal {
             }
             run(files, requests, &state);
         })?;
-        startup.recv_timeout(RECOVERY).map_err(|_| unavailable())?;
-        let journal = Arc::new(Self {
+        startup
+            .recv_timeout(RECOVERY)
+            .map_err(|_| anyhow::anyhow!("journal unavailable"))?;
+        Ok(Arc::new(Self {
             paths,
             key: rand::random(),
             sender,
             health,
-        });
-        live.push(Arc::downgrade(&journal));
-        Ok(journal)
+        }))
     }
 
     pub(crate) fn write_metrics(&self, out: &mut String) {
@@ -173,12 +183,22 @@ impl Journal {
 
     pub(crate) async fn append(&self, mut record: Record, models: Vec<String>) -> io::Result<()> {
         record.models = models;
-        let mut line = serde_json::to_vec(&record)?;
+        let line = serde_json::to_vec(&record)?;
+        let caller = record.principal.map(|p| (p.issuer, p.subject));
+        self.enqueue(line, caller)?.await
+    }
+
+    // Queue synchronously so dropping an attempt can submit cancellation
+    // even during runtime shutdown. Only acknowledgement requires a task.
+    fn enqueue(
+        &self,
+        mut line: Vec<u8>,
+        caller: Caller,
+    ) -> io::Result<impl Future<Output = io::Result<()>> + '_> {
         line.push(b'\n');
         if line.len() > MAX_LINE {
             return Err(self.health.lock().unwrap().deny("oversized"));
         }
-        let caller = record.principal.map(|p| (p.issuer, p.subject));
         let (ack, reply) = oneshot::channel();
         let epoch = {
             let mut health = self.health.lock().unwrap();
@@ -202,17 +222,19 @@ impl Journal {
             health.queued();
             epoch
         };
-        match tokio::time::timeout(DEADLINE, reply).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(reason))) => Err(self.health.lock().unwrap().deny(reason)),
-            _ => {
-                let mut health = self.health.lock().unwrap();
-                if health.current(epoch) {
-                    health.fail(Failure::Timeout);
+        Ok(async move {
+            match tokio::time::timeout(DEADLINE, reply).await {
+                Ok(Ok(Ok(()))) => Ok(()),
+                Ok(Ok(Err(reason))) => Err(self.health.lock().unwrap().deny(reason)),
+                _ => {
+                    let mut health = self.health.lock().unwrap();
+                    if health.current(epoch) {
+                        health.fail(Failure::Timeout);
+                    }
+                    Err(health.deny("timeout"))
                 }
-                Err(health.deny("timeout"))
             }
-        }
+        })
     }
 }
 
@@ -287,20 +309,24 @@ fn run(mut files: Segments, requests: mpsc::Receiver<Request>, state: &Arc<Mutex
 }
 
 // A blocked diagnostic pipe must not extend an append deadline.
-pub(super) fn warn(message: &'static str) {
-    static WARNINGS: std::sync::LazyLock<mpsc::SyncSender<&'static str>> =
+pub(super) fn warn(source: &'static str, message: &'static str) {
+    static WARNINGS: std::sync::LazyLock<mpsc::SyncSender<(&'static str, &'static str)>> =
         std::sync::LazyLock::new(|| {
             let (sender, messages) = mpsc::sync_channel(64);
             let _ = std::thread::Builder::new().spawn(move || {
                 use std::io::Write as _;
-                for message in messages {
-                    let _ = writeln!(std::io::stderr(), "WARN access audit: {message}");
+                for (source, message) in messages {
+                    let _ = writeln!(std::io::stderr(), "WARN {source}: {message}");
                 }
             });
             sender
         });
-    let _ = WARNINGS.try_send(message);
+    let _ = WARNINGS.try_send((source, message));
 }
 
 #[cfg(all(test, unix))]
 mod tests;
+
+// G3 is internal until the private preview listener binds it (G4).
+#[allow(dead_code)]
+pub(crate) mod preview;

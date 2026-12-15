@@ -205,6 +205,16 @@ impl Cache {
         }
     }
 
+    /// Separate bounded flights with no stored grants or live token slots.
+    pub(super) fn for_preview(
+        source: Box<dyn EntitlementResolver>,
+        provider: &super::Provider,
+    ) -> Self {
+        let mut cache = Self::new(source, "preview", provider);
+        cache.limit = 0;
+        cache
+    }
+
     fn begin<'a>(
         &'a self,
         principal: &'a Principal,
