@@ -1,5 +1,5 @@
 //! A single publisher independent of metadata generations.
-use super::{Frontend, Policy, Principal, Review, literal, now_ms, publication};
+use super::{Frontend, Policy, Principal, Review, literal, now_ms, publication, subject};
 use std::path::Path;
 use tokio::sync::watch;
 use tokio::time::{Duration, Instant};
@@ -34,7 +34,12 @@ impl OperatorGrants {
     /// identity and the independent pin. Neither can come from the grant file.
     pub(crate) fn reload(&mut self, path: &Path, pin: &Path, reviewer: &Principal) -> Review<()> {
         self.active.send_replace(false);
-        let expected = publication::read_pin(pin).map_err(|_| "grant approval")?;
+        if reviewer.issuer() != self.issuer || !subject(reviewer.subject()) {
+            return Err("grant approval");
+        }
+        let expected = super::regular_file(pin)
+            .and_then(publication::read_pin)
+            .map_err(|_| "grant approval")?;
         let candidate = Policy::candidate(path, self.last.as_ref().map(|last| &last.policy))?;
         if expected != candidate.digest
             || candidate.grants.values().any(|grant| {

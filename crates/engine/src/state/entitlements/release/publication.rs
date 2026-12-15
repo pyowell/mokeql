@@ -115,11 +115,9 @@ impl<'a> Publication<'a> {
     }
 }
 
-pub(super) fn read_pin(pin: &Path) -> Review<String> {
+pub(super) fn read_pin(file: File) -> std::io::Result<String> {
     let mut expected = String::new();
-    File::open(pin)
-        .and_then(|file| file.take(66).read_to_string(&mut expected))
-        .map_err(|_| "approval unreadable")?;
+    file.take(66).read_to_string(&mut expected)?;
     if expected.ends_with('\n') {
         expected.pop();
     }
@@ -127,7 +125,9 @@ pub(super) fn read_pin(pin: &Path) -> Review<String> {
 }
 
 fn approved(path: &Path, input: &str, provider: Option<&Provider>, pin: &Path) -> Review<Grants> {
-    let expected = read_pin(pin)?;
+    let expected = File::open(pin)
+        .and_then(read_pin)
+        .map_err(|_| "approval unreadable")?;
     let (digest, grants) = review(path, input, provider)?;
     if expected != digest || grants.values().any(Result::is_err) {
         return Err("release rejected");

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::Read as _,
+    io::{self, Read as _},
     path::Path,
     time::SystemTime,
 };
@@ -73,7 +73,7 @@ impl Document {
                 || !ids.insert(&grant.id)
                 || !literal(&grant.id)
                 || !literal(&grant.operator.issuer)
-                || !literal(&grant.operator.subject)
+                || !subject(&grant.operator.subject)
                 || !literal(&grant.tenant)
                 || !literal(&grant.ticket)
                 || grant.targets.is_empty()
@@ -81,7 +81,7 @@ impl Document {
                 return Err("grants invalid");
             }
             for target in &grant.targets {
-                if !literal(target)
+                if !subject(target)
                     || target == &grant.operator.subject
                     || !targets.insert((&grant.operator, grant.frontend, target))
                 {
@@ -94,11 +94,25 @@ impl Document {
 }
 
 fn literal(value: &str) -> bool {
+    static INVISIBLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{Cf}\p{Default_Ignorable_Code_Point}]")
+            .expect("Unicode character classes")
+    });
     Principal::valid_part(value)
         && !value.chars().any(char::is_whitespace)
+        && !INVISIBLE.is_match(value)
         && !value.contains([
             '*', '?', '[', ']', '{', '}', '(', ')', '^', '$', '+', '|', '\\', '%',
         ])
+}
+
+// A single provider separator is part of the signed subject. It never
+// selects alternatives, and matching always compares the complete string.
+fn subject(value: &str) -> bool {
+    match value.split_once('|') {
+        Some((provider, id)) => Principal::valid_part(value) && literal(provider) && literal(id),
+        None => literal(value),
+    }
 }
 
 fn now_ms() -> Review<u64> {
@@ -114,6 +128,26 @@ struct Policy {
     grants: BTreeMap<String, Grant>,
 }
 
+// A FIFO can block in open itself. On Unix use nonblocking open and
+// inspect the same descriptor we read, even if the path is replaced.
+fn regular_file(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 impl Policy {
     fn load(path: &Path) -> Review<Self> {
         let name = path
@@ -121,7 +155,7 @@ impl Policy {
             .and_then(|n| n.to_str())
             .ok_or("grant path")?;
         let mut bytes = Vec::new();
-        File::open(path)
+        regular_file(path)
             .and_then(|file| file.take(65_537).read_to_end(&mut bytes))
             .map_err(|_| "grants unreadable")?;
         if bytes.len() > 65_536 {
@@ -151,12 +185,13 @@ impl Policy {
     }
 
     fn candidate(path: &Path, base: Option<&Self>) -> Review<Self> {
+        const MAX_LIFETIME_MS: u64 = 24 * 60 * 60 * 1_000;
         let policy = Self::load(path)?;
         let now = now_ms()?;
         if policy
             .grants
             .values()
-            .any(|grant| grant.expires_at_ms <= now)
+            .any(|grant| !(1..=MAX_LIFETIME_MS).contains(&grant.expires_at_ms.saturating_sub(now)))
         {
             return Err("grants invalid");
         }

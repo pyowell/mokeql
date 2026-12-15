@@ -13,7 +13,9 @@ write permission or right to see data outside the operator's own access.
 
 Keep one immutable UTF-8 JSON file per revision in private deployment
 storage outside the metadata release. Give the engine read-only access.
-For example, `grants.json` could contain
+Use regular files for the grants and the approval pin. This example
+shows `grants.json` for a review at 2029-12-31 12:00 UTC. Replace the
+example expiry with a timestamp within the next 24 hours.
 
 ```json
 {
@@ -32,17 +34,13 @@ For example, `grants.json` could contain
 }
 ```
 
-- Use one issuer and tenant per file. Use `graphql` or `mcp` for each
-  grant. Each target is a subject under the operator's
+- Use `graphql` or `mcp` for each grant. Each target is a subject under the operator's
   exact issuer and tenant. Use the signed subject, never an email alias,
   display name or Session variable. Case, issuer trailing slashes and
   Unicode composition matter. The engine never trims or normalizes.
-  Use 1–512 UTF-8 bytes for each identity part, tenant, ID and ticket.
-  Whitespace, controls and the pattern characters `* ? [ ] { } ( ) ^ $ + | \ %`
-  are forbidden.
 - Every field is required. Unknown fields, duplicate keys, other versions
-  and trailing input fail. The entire file including whitespace must fit
-  in 65,536 bytes.
+  and trailing input fail. Check the [proposed limits](#defaults-for-paul-to-confirm)
+  before staging a file.
 - Enumerate at least one distinct target per grant. The operator cannot
   be a target of that grant. For the same operator and frontend, a target
   can appear only once. Use a fresh ID for every edit. Keep the private
@@ -58,9 +56,10 @@ mokeql release grant-diff approved/grants.json candidate/grants.json
 
 The command validates both files and prints the base and candidate SHA-256
 digests, then counts added and removed grants and their target entries.
-A replacement counts as removal and addition. Review the private source
-diff too, including every operator, target, expiry and ticket. Even an edit
-to whitespace or the basename changes the digest. The directory can change.
+A replacement counts as removal and addition. **Review requires the private
+source diff.** Only that diff identifies each operator, target, expiry
+and ticket. Even an edit to whitespace or the basename changes the digest.
+The directory can change.
 Use the same [digest framing as a release](adr/0031/as-built/286-release-validate-and-diff.md#defaults-for-paul-to-confirm)
 with just this one file. Protect the output and the private diff.
 
@@ -68,8 +67,11 @@ with just this one file. Protect the output and the private diff.
 
 1. Serialize deployments, verify the active base and require independent
    approval of the complete candidate. Match the issuer and tenant to
-   the deployment. The reviewer cannot be any operator in the candidate.
-   Reload enforces both checks. Offline review has no deployment settings
+   the deployment. The reviewer's verified issuer must exactly match
+   the pinned issuer, even for a removal. For a pin of `directory`,
+   `directory/`, `Directory` and other namespaces all fail. The reviewer's
+   subject must differ from every operator subject in the candidate.
+   Reload enforces these checks. Offline review has no deployment settings
    or authenticated reviewer. Record the actor, authenticated
    reviewer, base, candidate digest, time and validation results privately.
    Supply the reviewer principal from that protected review process.
@@ -87,13 +89,34 @@ with just this one file. Protect the output and the private diff.
    leave the current grant file and its approval in place. On restart load
    that pair independently. Restoring an older grant file with the current
    pin fails. Restoring both old inputs can replay a previous approval.
-   Protect the deployer and require fresh review to reinstate access.
+   The deployer must verify the current approved revision against protected
+   history on every restart and require fresh review to reinstate access.
+   The engine has no durable replay history. An old pair can still pass
+   while its grants are unexpired.
 
 ## Defaults for Paul to confirm
 
-- **Require expiry and a ticket?** Require a future UTC Unix millisecond
-  timestamp and a ticket reference. Carry both into the protected attempt
-  record. Expired grants can be removed from the base during review.
+- **File scope and size.** Use one pinned issuer and one expected tenant
+  per file. Limit the file to 65,536 bytes including whitespace.
+- **Character policy.** Use 1–512 UTF-8 bytes per identity part, tenant,
+  grant ID and ticket. Reject whitespace, controls, Unicode format and
+  default-ignorable characters (including zero-width and bidi controls),
+  and `* ? [ ] { } ( ) ^ $ + | \ %`. Subjects alone may contain a single
+  literal `|` between a provider and ID, as in `auth0|abc123`. Both
+  parts must be nonempty. Match the whole subject exactly.
+- **Review output.** Keep the diff to digests and aggregate counts.
+  Reviewers need the private source diff to assess individual changes.
+- **Require expiry and a ticket?** Require both. Set `expiresAtMs` to UTC
+  Unix milliseconds strictly in the future and at most 24 hours from
+  validation. Review and publication both check this limit. Restarting
+  never extends the timestamp. Carry expiry and ticket into the protected
+  attempt record.
+- **Expired grants.** A running publisher denies the expired grant.
+  **One expired grant rejects the entire candidate on restart or reload,**
+  including otherwise valid grants. Remove expired grants before restarting
+  or reloading. Offline review accepts an expired base for this purpose.
+- **Failed reload.** Even a rejected replacement cancels pending attempts
+  and denies new ones until a reviewed file loads successfully.
 - **Reload separately?** Yes. A grant change cancels pending previews
   without retiring ordinary entitlement caches and WebSockets. Metadata
   reload and SIGHUP do not load operator grants.

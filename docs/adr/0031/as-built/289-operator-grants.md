@@ -28,8 +28,9 @@ issuer and expected tenant outside the metadata generation.
 - Serialize changes with admission. Pass the authenticated reviewer from
   the trusted deployment channel and the independent grant pin to
   `OperatorGrants::reload`. It cancels old attempts before file I/O and
-  stays closed on failure. It rejects a reviewer who is any operator in
-  the candidate. As with G2, the deployment process authenticates approval,
+  stays closed on failure. It requires an exact reviewer issuer match
+  against the deployment pin, even for an empty file, and rejects any
+  operator in the candidate as reviewer. The deployment process authenticates approval,
   verifies the base and prevents replay of an old file and its old pin.
 - Call `begin` afresh for the verified operator, frontend and target on
   every attempt. Copy `evidence()` into the protected intent with the
@@ -52,7 +53,16 @@ the current pin fails.
 
 - Should expiry and a ticket be mandatory? Require both and include them
   in attempt evidence. G4 must pass them to the protected journal. Check
-  UTC time and cap the grant lifetime with a monotonic deadline.
+  UTC time and cap the grant lifetime with a monotonic deadline. Allow
+  at most 24 hours from validation to expiry. An unexpired file and pin
+  can be replayed after restart unless the deployer checks revision history.
+- Should a rejected reload preserve the old grants? Cancel pending attempts
+  and deny new attempts until a successful reload. Reject the whole file
+  on reload or restart if even one grant has expired.
+- Use one issuer and tenant per file and cap it at 65,536 bytes. Keep
+  review output to digests and counts. Require a private source diff.
+  The [character policy](../../../operator-grants.md#defaults-for-paul-to-confirm)
+  permits literal provider-prefixed subjects and rejects invisible formatting.
 - Should grant reload follow the metadata version? Keep it separate so
   revocation leaves ordinary entitlement caches and WebSockets alone.
 - How should a single-tenant issuer prove tenant membership? Require an
