@@ -2,6 +2,7 @@
 mod api;
 mod audit;
 mod cache;
+pub mod issuer_lookup;
 mod model;
 pub mod release;
 use super::{EngineState, Path, ResolvedAuthConfig, authn};

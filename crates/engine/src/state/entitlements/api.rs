@@ -47,29 +47,17 @@ fn lookup_host(name: Name) -> Resolving {
     })
 }
 
-pub(super) struct Endpoint {
+/// Both authorities accept only an issuer and subject. Each binding has
+/// its own fixed destination, sensitive credential and connection pool.
+pub(super) struct PrincipalClient {
     issuer: String,
     client: Client,
     url: Url,
     credential: HeaderValue,
-    mapping: Vec<Mapping>,
-    fields: BTreeSet<String>,
-    limits: Limits,
-    timeout: Duration,
 }
 
-impl Endpoint {
-    pub(super) fn new(
-        api: &Api,
-        issuer: String,
-        provider: &Provider,
-        limits: Limits,
-    ) -> Result<Self> {
-        let fields: BTreeSet<_> = provider.mapping.iter().map(|m| m.field.clone()).collect();
-        ensure!(
-            !fields.contains("issuer") && !fields.contains("userId"),
-            "reserved entitlement API identity field"
-        );
+impl PrincipalClient {
+    pub(super) fn new(api: &Api, issuer: String) -> Result<Self> {
         let token = api.bearer_token()?;
         ensure!(
             !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()),
@@ -97,11 +85,31 @@ impl Endpoint {
             client,
             url: api.url().0.clone(),
             credential,
-            mapping: provider.mapping.clone(),
-            fields,
-            limits,
-            timeout: Duration::from_millis(provider.timeout_ms.into()),
         })
+    }
+
+    pub(super) fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    pub(super) async fn lookup<T>(
+        &self,
+        subject: &str,
+        limit: usize,
+        deadline: Instant,
+        decode: impl FnOnce(&[u8]) -> Result<T, Denied>,
+    ) -> Result<T, Denied> {
+        // Suppress transport events even before DNS.
+        let read = self.read(subject, limit).with_subscriber(Dispatch::none());
+        let bytes = timeout_at(deadline, read)
+            .await
+            .map_err(|_| Denied::Timeout)??;
+        let answer = decode(&bytes);
+        // A synchronous parse can finish without yielding to the timeout.
+        if Instant::now() >= deadline {
+            return Err(Denied::Timeout);
+        }
+        answer
     }
 
     fn request(&self, subject: &str) -> reqwest::RequestBuilder {
@@ -111,12 +119,67 @@ impl Endpoint {
             .json(&serde_json::json!({"issuer":self.issuer,"userId":subject}))
     }
 
+    async fn read(&self, subject: &str, limit: usize) -> Result<Vec<u8>, Denied> {
+        let mut response = self
+            .request(subject)
+            .send()
+            .await
+            .map_err(|_| Denied::Unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(Denied::Unavailable);
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > limit as u64)
+        {
+            return Err(Denied::TooLarge);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| Denied::Unavailable)? {
+            if chunk.len() > limit - bytes.len() {
+                return Err(Denied::TooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+}
+
+pub(super) struct Endpoint {
+    http: PrincipalClient,
+    mapping: Vec<Mapping>,
+    fields: BTreeSet<String>,
+    limits: Limits,
+    timeout: Duration,
+}
+
+impl Endpoint {
+    pub(super) fn new(
+        api: &Api,
+        issuer: String,
+        provider: &Provider,
+        limits: Limits,
+    ) -> Result<Self> {
+        let fields: BTreeSet<_> = provider.mapping.iter().map(|m| m.field.clone()).collect();
+        ensure!(
+            !fields.contains("issuer") && !fields.contains("userId"),
+            "reserved entitlement API identity field"
+        );
+        Ok(Self {
+            http: PrincipalClient::new(api, issuer)?,
+            mapping: provider.mapping.clone(),
+            fields,
+            limits,
+            timeout: Duration::from_millis(provider.timeout_ms.into()),
+        })
+    }
+
     // Only release review distinguishes an unknown subject from other denials.
     // Ignore the body entirely, including on an unexpected success.
     pub(super) async fn probe_missing(&self, subject: &str) -> Result<bool, Denied> {
         let deadline = Instant::now() + self.timeout;
-        let send = async { self.request(subject).send().await }.with_subscriber(Dispatch::none());
-        let response = timeout_at(deadline, send)
+        let send = async { self.http.request(subject).send().await };
+        let response = timeout_at(deadline, send.with_subscriber(Dispatch::none()))
             .await
             .map_err(|_| Denied::Timeout)?
             .map_err(|_| Denied::Unavailable)?;
@@ -130,29 +193,8 @@ impl Endpoint {
         }
     }
 
-    async fn read(&self, subject: &str) -> Result<Variables, Denied> {
-        let mut response = self
-            .request(subject)
-            .send()
-            .await
-            .map_err(|_| Denied::Unavailable)?;
-        if response.status() != StatusCode::OK {
-            return Err(Denied::Unavailable);
-        }
-        if response
-            .content_length()
-            .is_some_and(|len| len > self.limits.bytes as u64)
-        {
-            return Err(Denied::TooLarge);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Denied::Unavailable)? {
-            if chunk.len() > self.limits.bytes - bytes.len() {
-                return Err(Denied::TooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let Some(Value::Array(rows)) = source_json(&bytes) else {
+    fn decode(&self, subject: &str, bytes: &[u8]) -> Result<Variables, Denied> {
+        let Some(Value::Array(rows)) = source_json(bytes) else {
             return Err(Denied::Malformed);
         };
         if rows.len().saturating_mul(self.mapping.len()) > self.limits.entries {
@@ -160,7 +202,7 @@ impl Endpoint {
         }
         for row in &rows {
             let object = row.as_object().ok_or(Denied::Malformed)?;
-            if row["issuer"] != self.issuer || row["userId"] != subject {
+            if row["issuer"] != self.http.issuer() || row["userId"] != subject {
                 return Err(Denied::Invalid);
             }
             if object.keys().any(|key| {
@@ -176,24 +218,18 @@ impl Endpoint {
 impl EntitlementResolver for Endpoint {
     fn resolve<'a>(&'a self, lookup: Lookup<'a>) -> Resolution<'a> {
         Box::pin(async move {
-            if lookup.principal.issuer() != self.issuer {
+            if lookup.principal.issuer() != self.http.issuer() {
                 return Err(Denied::Invalid);
             }
-            let deadline = Instant::now() + self.timeout;
-            // reqwest logs the URI before DNS even for a blocked answer.
-            // Suppress transport events only while polling this lookup.
-            let read = self
-                .read(lookup.principal.subject())
-                .with_subscriber(Dispatch::none());
-            let answer = timeout_at(deadline, read)
+            let subject = lookup.principal.subject();
+            self.http
+                .lookup(
+                    subject,
+                    self.limits.bytes,
+                    Instant::now() + self.timeout,
+                    |bytes| self.decode(subject, bytes),
+                )
                 .await
-                .map_err(|_| Denied::Timeout)?;
-            // A synchronous parse and mapping can finish in the final poll
-            // without yielding to the timeout. Never publish a late result.
-            if Instant::now() >= deadline {
-                return Err(Denied::Timeout);
-            }
-            answer
         })
     }
 }
