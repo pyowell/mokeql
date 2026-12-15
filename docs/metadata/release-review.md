@@ -140,9 +140,10 @@ ordinary startup and reload skip the digest check.
 
 ## Emergency rollback
 
-Block traffic and terminate old connections and processes first. Disable
-automatic restart of the bad revision. Record the decision in UTC Unix
-milliseconds. Restore the prior approved metadata and dependencies, repeat
+Record the decision immediately in UTC Unix milliseconds. The clock
+includes isolation. Block traffic, disable automatic restart of the bad
+revision and terminate old connections and processes. Restore the prior
+approved metadata and dependencies, repeat
 review and validation, and install the independently approved prior digest.
 Start a fresh HTTP process with the same startup settings and both rollback
 options, for example

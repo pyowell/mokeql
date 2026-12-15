@@ -2,6 +2,9 @@
 //! change between requests.
 #![cfg(unix)]
 
+#[path = "release/approval.rs"]
+mod approval;
+
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::process::ExitStatusExt as _;
@@ -1909,12 +1912,7 @@ fn approve(dir: &std::path::Path, pin: &std::path::Path) -> String {
         0
     );
     let report = String::from_utf8(output.stdout).unwrap();
-    let digest = report
-        .lines()
-        .nth(1)
-        .unwrap()
-        .strip_prefix("candidate sha256 ")
-        .unwrap();
+    let digest = approval::digest(&report);
     fs::write(pin, digest).unwrap();
     digest.to_owned()
 }
@@ -1997,4 +1995,33 @@ async fn release_approval_covers_file_only_changes_and_provider_removal() {
         assert!(!log.contains(private));
         assert!(!metrics.contains(private));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn release_approval_checks_the_open_buffer_even_when_the_path_now_matches() {
+    let review = tempfile::tempdir().unwrap();
+    let pin = review.path().join("approved");
+    let initial = graph();
+    fs::write(review.path().join("metadata.json"), initial.to_string()).unwrap();
+    approve(review.path(), &pin);
+    let (mut engine, _) = Engine::launch_with_log(
+        Command::new(env!("CARGO_BIN_EXE_mokeql")),
+        &initial,
+        &noauth("editor"),
+        None,
+        &[("MOKEQL_APPROVED_RELEASE_FILE", pin.to_str().unwrap())],
+    )
+    .await;
+    let mut socket = engine.connect().await;
+    let before = tools(&mut socket).await;
+    let writer = engine.hold_read().await;
+    engine.replace(initial.to_string());
+    let mut unreviewed = initial;
+    configure(&mut unreviewed, &json!({"compactThreshold":1}));
+    serde_json::to_writer(writer, &unreviewed).unwrap();
+    engine.wait_for("failed during release approval", 1).await;
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 1);
+    assert_eq!(tools(&mut socket).await, before);
+    engine.publish(2).await;
 }

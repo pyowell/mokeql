@@ -1,5 +1,9 @@
 //! Exercise the same command a reviewer runs, with synthetic releases.
 #![cfg(unix)]
+
+#[path = "release/approval.rs"]
+mod approval;
+
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -564,12 +568,7 @@ fn stdio_checks_the_reviewed_metadata_bytes_even_without_a_provider() {
     )
     .unwrap();
     let report = run(&dir, &["diff", "metadata.json", "metadata.json"], 0);
-    let digest = report
-        .lines()
-        .nth(1)
-        .unwrap()
-        .strip_prefix("candidate sha256 ")
-        .unwrap();
+    let digest = approval::digest(&report);
     let pin = dir.path().join("approved");
     std::fs::write(&pin, format!("{digest}\n")).unwrap();
     let start = |code| {
@@ -652,12 +651,7 @@ fn restore(dir: &tempfile::TempDir, decision: u128) -> (std::process::Child, std
 fn restored_release() -> tempfile::TempDir {
     let dir = candidate();
     let report = validate(&dir, 0);
-    let digest = report
-        .lines()
-        .next()
-        .unwrap()
-        .strip_prefix("candidate sha256 ")
-        .unwrap();
+    let digest = approval::digest(&report);
     std::fs::write(dir.path().join("approved"), digest).unwrap();
     let path = dir.path().join("access.json");
     let previous = std::fs::read(&path).unwrap();
@@ -700,15 +694,31 @@ async fn rollback_publishes_the_approved_release_after_probing_the_restored_gran
         }
     })
     .await;
-    child.kill().unwrap();
-    child.wait().unwrap();
+    // A signal during either request must not be reported as an HTTP failure.
+    let status = if let Some(status) = child.try_wait().unwrap() {
+        status
+    } else {
+        use rustix::process::{Pid, Signal, kill_process};
+        let _ = kill_process(Pid::from_child(&child), Signal::TERM);
+        child.wait().unwrap()
+    };
+    assert_eq!(
+        status
+            .code()
+            .expect("infrastructure failure: rollback terminated by signal"),
+        0
+    );
     let (allowed, denied) = ready.unwrap().unwrap();
     assert_eq!(allowed, 200);
     assert_eq!(denied, 403);
 }
 
 fn isolated(dir: &tempfile::TempDir, decision: u128, reason: &str) {
-    let (mut child, address) = restore(dir, decision);
+    let (child, address) = restore(dir, decision);
+    assert_isolated(child, address, reason);
+}
+
+fn assert_isolated(mut child: std::process::Child, address: std::net::SocketAddr, reason: &str) {
     let start = std::time::Instant::now();
     while child.try_wait().unwrap().is_none() {
         if std::net::TcpStream::connect(address).is_ok() || start.elapsed().as_secs() >= 10 {
@@ -754,4 +764,49 @@ fn rollback_rejects_expired_and_future_decisions_even_with_passing_probes() {
     let dir = restored_release();
     isolated(&dir, decision_ms() - 300_000, "rollback deadline");
     isolated(&dir, decision_ms() + 300_000, "rollback deadline");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rollback_cannot_publish_if_valid_probes_finish_after_the_deadline() {
+    use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+    use std::io::Write as _;
+    use std::time::Duration;
+
+    let dir = restored_release();
+    let path = dir.path().join("probes.json");
+    let cases = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR)
+        .expect("infrastructure failure creating probe pipe");
+    let decision = decision_ms() - 295_000;
+    let (mut child, address) = restore(&dir, decision);
+    // A writer can open only after the engine has accepted the decision,
+    // matched approval and started reading the probe specification.
+    let mut writer = loop {
+        match open(&path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+            Ok(fd) => break std::fs::File::from(fd),
+            Err(rustix::io::Errno::NXIO) => {
+                if let Some(status) = child.try_wait().unwrap() {
+                    let code = status
+                        .code()
+                        .expect("infrastructure failure: rollback terminated by signal");
+                    panic!("exited before reading probes, status {code}");
+                }
+                if decision_ms() >= decision + 300_000 {
+                    let _ = child.kill();
+                    child.wait().unwrap();
+                    panic!("infrastructure failure: rollback did not reach probe pipe in time");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("infrastructure failure opening probe pipe: {error}"),
+        }
+    };
+    std::thread::sleep(Duration::from_millis(
+        u64::try_from((decision + 300_001).saturating_sub(decision_ms())).unwrap(),
+    ));
+    writer.write_all(&cases).unwrap();
+    drop(writer);
+    assert_isolated(child, address, "rollback deadline");
 }
