@@ -13,6 +13,95 @@ async fn projects(engine: &engine::EngineState, request: &axum::http::HeaderMap)
 }
 
 #[test]
+fn api_token_reference_requires_a_case_sensitive_prefix_without_echoing_input() {
+    for name in [
+        "OTHER_TEST_TOKEN",
+        "mokeql_TEST_TOKEN",
+        "X_MOKEQL_TEST_TOKEN",
+    ] {
+        let mut source = sources::api_source();
+        source["api"]["bearerToken"]["valueFromEnv"] = json!(name);
+        let error = state(&graph(&source))
+            .err()
+            .expect("unsafe credential reference");
+        let message = format!("{error:#}");
+        assert!(message.contains("MOKEQL_"), "{message}");
+        assert!(!message.contains(name));
+        assert!(!message.contains("example.invalid"));
+        assert!(mokeql_metadata::validation_stage(&error, "parse").contains("MOKEQL_"));
+    }
+}
+
+#[test]
+fn api_literal_destinations_obey_the_private_address_policy_at_load() {
+    let parse = |host: &str, opt_in: Option<Value>| {
+        let mut source = sources::api_source();
+        source["api"]["url"] = json!(format!("https://{host}/memberships"));
+        if let Some(value) = opt_in {
+            source["api"]["allowPrivateAddresses"] = value;
+        }
+        mokeql_metadata::parse(&graph(&source).to_string())
+    };
+    for host in [
+        "0.0.0.0",
+        "127.42.0.1",
+        "127.1",
+        "169.254.1.2",
+        "169.254.169.254",
+        "100.64.0.0",
+        "100.100.100.200",
+        "100.127.255.255",
+        "224.0.0.1",
+        "255.255.255.255",
+        "[::]",
+        "[::1]",
+        "[fe80::1]",
+        "[febf::1]",
+        "[ff02::1]",
+        "[fd00:ec2::254]",
+        "[fd00:ec2::23]",
+        "[fd20:ce::254]",
+        "[::ffff:169.254.169.254]",
+        "[::127.0.0.1]",
+        "[::ffff:100.64.0.1]",
+        "[::224.0.0.1]",
+        "[::ffff:255.255.255.255]",
+        "[::ffff:0.0.0.0]",
+    ] {
+        for opt_in in [None, Some(json!(true))] {
+            let error = parse(host, opt_in).expect_err(host);
+            assert!(error.to_string().contains("destination"), "{error}");
+            assert!(!format!("{error:?}").contains(host));
+        }
+    }
+    for host in [
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.254",
+        "192.168.1.1",
+        "[fc00::1]",
+        "[fdff::1]",
+        "[::ffff:10.0.0.1]",
+        "[::192.168.1.1]",
+    ] {
+        assert!(parse(host, None).is_err(), "{host}");
+        assert!(parse(host, Some(json!(false))).is_err(), "{host}");
+        parse(host, Some(json!(true))).unwrap();
+    }
+    for host in [
+        "100.63.255.255",
+        "100.128.0.0",
+        "172.32.0.1",
+        "[2001:db8::1]",
+    ] {
+        parse(host, None).unwrap();
+    }
+    for bad in [json!(null), json!("true"), json!(1)] {
+        assert!(parse("example.invalid", Some(bad)).is_err());
+    }
+}
+
+#[test]
 fn api_credentials_are_required_and_the_endpoint_is_fixed_https() {
     let source = sources::api_source();
     mokeql_metadata::parse(&graph(&source).to_string()).unwrap();
@@ -38,12 +127,62 @@ fn api_credentials_are_required_and_the_endpoint_is_fixed_https() {
         Value::Null,
         json!({"value":"private"}),
         json!({"valueFromEnv":""}),
-        json!({"valueFromEnv":"TOKEN","forward":"private"}),
+        json!({"valueFromEnv":"MOKEQL_TOKEN","forward":"private"}),
     ] {
         let mut bad = source.clone();
         bad["api"]["bearerToken"] = token;
         assert!(mokeql_metadata::parse(&graph(&bad).to_string()).is_err());
         invalid(&bad);
+    }
+}
+
+#[tokio::test]
+async fn api_denied_dns_lookup_redacts_the_destination_even_with_debug_logging() {
+    const NAME: &str = "MOKEQL_TEST_283_BEARER";
+    if std::env::var_os(NAME).is_some() {
+        tracing_util::initialize_tracing(
+            None,
+            "test".into(),
+            None,
+            tracing_util::PropagateBaggage::Disable,
+            tracing_util::ExportTracesStdout::Disable,
+        )
+        .unwrap();
+        let mut source = sources::api_source();
+        source["api"]["url"] = json!("https://localhost/memberships");
+        source["api"]["bearerToken"]["valueFromEnv"] = json!(NAME);
+        let (status, body) = response(state(&graph(&source)).unwrap()).await;
+        assert_eq!(status, 403);
+        assert_eq!(
+            body["errors"][0]["message"],
+            "Entitlement resolution denied"
+        );
+        tracing::debug!(target: "reqwest", "denied response {body}");
+        return;
+    }
+    // Exercise the engine's log bridge in isolation from other tests.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "api::api_denied_dns_lookup_redacts_the_destination_even_with_debug_logging",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env(NAME, "synthetic-service")
+        .env("RUST_LOG", "reqwest=debug,hyper_util=debug")
+        .output()
+        .expect("infrastructure failure launching the DNS test");
+    assert_eq!(
+        output
+            .status
+            .code()
+            .expect("infrastructure failure: signal"),
+        0
+    );
+    let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert!(text.contains("denied response"), "{text}");
+    for private in ["localhost", "127.0.0.1", "::1", NAME, "synthetic-service"] {
+        assert!(!text.contains(private), "{text}");
     }
 }
 

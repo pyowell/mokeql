@@ -5,6 +5,7 @@ use metadata_resolve::http::SerializableUrl;
 use open_dds::{session_variables::SessionVariableName, types::InbuiltType};
 use serde::Deserialize;
 use serde_json::Value;
+use std::net::{IpAddr, Ipv4Addr};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,6 +50,53 @@ pub struct Api {
     url: SerializableUrl,
     #[serde(deserialize_with = "super::object")]
     bearer_token: BearerToken,
+    #[serde(default, rename = "allowPrivateAddresses")]
+    pub destinations: DestinationPolicy,
+}
+
+/// The same rules apply to the fixed URL and each socket address from DNS.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(transparent)]
+pub struct DestinationPolicy {
+    allow_private: bool,
+}
+
+impl DestinationPolicy {
+    pub fn allows(self, address: IpAddr) -> bool {
+        match address {
+            IpAddr::V4(ip) => self.allows_v4(ip),
+            IpAddr::V6(ip) => {
+                // Check ::1 before to_ipv4, which also recognizes compatible
+                // addresses and would turn loopback into 0.0.0.1.
+                if ip.is_loopback() || ip.is_unspecified() {
+                    return false;
+                }
+                if let Some(v4) = ip.to_ipv4() {
+                    return self.allows_v4(v4);
+                }
+                // AWS reserves fd00:ec2::/32. Google Cloud metadata also
+                // lives in ULA space. See docs/adr/0031/as-built/283-api-source-hardening.md.
+                !ip.is_unicast_link_local()
+                    && !ip.is_multicast()
+                    && !matches!(
+                        ip.segments(),
+                        [0xfd00, 0xec2, ..] | [0xfd20, 0xce, 0, 0, 0, 0, 0, 0x254]
+                    )
+                    && (self.allow_private || !ip.is_unique_local())
+            }
+        }
+    }
+
+    fn allows_v4(self, ip: Ipv4Addr) -> bool {
+        !ip.is_unspecified()
+            && !ip.is_loopback()
+            && !ip.is_link_local()
+            && !ip.is_broadcast()
+            && !ip.is_multicast()
+            // Shared space (RFC 6598) includes Alibaba Cloud metadata.
+            && !matches!(ip.octets(), [100, 64..=127, ..])
+            && (self.allow_private || !ip.is_private())
+    }
 }
 
 impl std::fmt::Debug for Api {
@@ -60,20 +108,10 @@ impl std::fmt::Debug for Api {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum BearerToken {
-    ValueFromEnv(#[serde(deserialize_with = "env_name")] String),
+    ValueFromEnv(String),
     #[cfg(feature = "test-loopback")]
     #[serde(skip)]
     Fixture,
-}
-
-fn env_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let name = String::deserialize(d)?;
-    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-        return Err(serde::de::Error::custom(
-            "invalid entitlement credential reference",
-        ));
-    }
-    Ok(name)
 }
 
 fn endpoint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SerializableUrl, D::Error> {
@@ -93,11 +131,45 @@ fn endpoint<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SerializableUrl, D
 }
 
 impl Api {
+    fn validate(&self) -> Result<()> {
+        match &self.bearer_token {
+            BearerToken::ValueFromEnv(name) => ensure!(
+                name.starts_with("MOKEQL_")
+                    && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                super::validation_error(
+                    "entitlement API credential validation (valueFromEnv must start with MOKEQL_)",
+                    "use only ASCII letters, digits and underscores".into()
+                )
+            ),
+            #[cfg(feature = "test-loopback")]
+            BearerToken::Fixture => return Ok(()),
+        }
+        // The connector skips its resolver for literal IPs. Check the
+        // canonical URL host, including abbreviated IPv4 and bracketed IPv6.
+        if self.url.0.domain().is_none() {
+            let ip = self
+                .url
+                .0
+                .host_str()
+                .and_then(|host| host.trim_matches(['[', ']']).parse().ok());
+            ensure!(
+                ip.is_some_and(|ip| self.destinations.allows(ip)),
+                super::validation_error(
+                    "entitlement API destination validation",
+                    "address blocked by policy".into()
+                )
+            );
+        }
+        Ok(())
+    }
+
     pub fn url(&self) -> &SerializableUrl {
         &self.url
     }
 
     pub fn bearer_token(&self) -> Result<String> {
+        // Also guard callers that deserialize Api directly.
+        self.validate()?;
         match &self.bearer_token {
             BearerToken::ValueFromEnv(name) => std::env::var(name)
                 .map_err(|_| anyhow::anyhow!("missing entitlement API credential")),
@@ -114,6 +186,7 @@ impl Api {
         Self {
             url: SerializableUrl::new(&format!("http://{address}/memberships")).unwrap(),
             bearer_token: BearerToken::Fixture,
+            destinations: DestinationPolicy::default(),
         }
     }
 }
@@ -203,7 +276,8 @@ pub(super) fn parse(value: Value) -> Result<Provider> {
         provider.max_bytes_per_user > 0 && provider.max_entries_per_user > 0,
         "entitlement limits must be positive"
     );
-    if matches!(provider.source, Source::Api(_)) {
+    if let Source::Api(api) = &provider.source {
+        api.validate()?;
         ensure!(
             provider.max_bytes_per_user <= default_bytes()
                 && provider.max_entries_per_user <= default_entries(),

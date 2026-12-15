@@ -1485,6 +1485,59 @@ async fn entitlement_reload_rebuilds_the_file_with_equal_flags_and_keeps_the_las
 }
 
 #[tokio::test]
+async fn entitlement_api_reload_rejects_unsafe_changes_without_disclosing_input() {
+    let mut input = graph();
+    let (engine, _) = Engine::launch_with_log(
+        Command::new(env!("CARGO_BIN_EXE_mokeql")),
+        &input,
+        &entitlement_fixture::jwt_config(true),
+        None,
+        &[
+            ("OTHER_TEST_TOKEN", "synthetic-other"),
+            ("MOKEQL_TEST_TOKEN", "synthetic-api"),
+        ],
+    )
+    .await;
+    input["supergraph"] = json!({"objects":[{"kind":"EntitlementProvider","version":"v1","definition":{
+        "name":"regions","key":"principal.userId","source":{"api":{
+            "url":"https://provider.invalid/",
+            "bearerToken":{"valueFromEnv":"OTHER_TEST_TOKEN"}
+        }},
+        "mapping":[{"field":"region","type":"String","sessionVariable":"x-mokeql-region"}]
+    }}]});
+    let api = "/supergraph/objects/0/definition/source/api";
+    engine.replace(input.to_string());
+    engine.signal(Signal::HUP);
+    engine
+        .wait_for("valueFromEnv must start with MOKEQL_", 1)
+        .await;
+    assert_eq!(engine.metric("mokeql_metadata_generation").await, 1);
+
+    let source = input.pointer_mut(api).unwrap();
+    source["bearerToken"]["valueFromEnv"] = json!("MOKEQL_TEST_TOKEN");
+    source["url"] = json!("https://10.0.0.1/");
+    for (i, setting) in [json!(false), json!("true")].into_iter().enumerate() {
+        input.pointer_mut(api).unwrap()["allowPrivateAddresses"] = setting;
+        engine.replace(input.to_string());
+        engine.signal(Signal::HUP);
+        engine.wait_for("metadata reload failed", i + 2).await;
+        assert_eq!(engine.metric("mokeql_metadata_generation").await, 1);
+    }
+    input.pointer_mut(api).unwrap()["allowPrivateAddresses"] = json!(true);
+    engine.reload(&input, 2).await;
+    for private in [
+        "OTHER_TEST_TOKEN",
+        "MOKEQL_TEST_TOKEN",
+        "synthetic-other",
+        "synthetic-api",
+        "provider.invalid",
+        "10.0.0.1",
+    ] {
+        assert!(!engine.log().contains(private));
+    }
+}
+
+#[tokio::test]
 async fn entitlement_metadata_enables_the_cache_without_a_flag() {
     let mut input = graph();
     let engine = Engine::with_auth(&input, &entitlement_fixture::jwt_config(true)).await;
