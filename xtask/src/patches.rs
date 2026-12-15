@@ -26,6 +26,7 @@ mod domain_names;
 mod old_session_variables;
 mod plugin_auth_header;
 mod role_names;
+mod sqlserver;
 mod titles;
 
 /// The decision this module implements.
@@ -132,6 +133,15 @@ pub fn run(mode: Mode) -> Result<(), String> {
     let base = read_base(root)?;
     let files = repository_files(root)?;
     let (notices, mut problems) = find_notices(root, &files);
+    if root.join("connectors/sqlserver").is_dir() {
+        for &file in sqlserver::FILES {
+            if !notices.contains_key(file) {
+                problems.push(format!(
+                    "`{file}`: missing SQL Server import or modification notice"
+                ));
+            }
+        }
+    }
     let rendered = render(&base, &notices);
 
     let path = root.join(PATCH_LIST);
@@ -389,7 +399,10 @@ fn upstream_problems(
     let (moved, moved_to) = moved_problems(root, base, &upstream, notices)?;
     problems.extend(moved);
     for file in notices.keys() {
-        if !upstream.contains(file) && !moved_to.contains(file.as_str()) {
+        if !upstream.contains(file)
+            && !moved_to.contains(file.as_str())
+            && !sqlserver::FILES.contains(&file.as_str())
+        {
             problems.push(format!(
                 "`{file}` carries the MokeQL notice but is not an upstream file at {base}: \
                  remove the notice (only upstream files carry it)"

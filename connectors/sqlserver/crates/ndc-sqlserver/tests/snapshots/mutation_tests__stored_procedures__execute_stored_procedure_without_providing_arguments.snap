@@ -1,0 +1,8 @@
+---
+source: crates/ndc-sqlserver/tests/mutation_tests.rs
+expression: result
+---
+{
+  "message": "Argument 'CustomerId' not found.",
+  "details": null
+}

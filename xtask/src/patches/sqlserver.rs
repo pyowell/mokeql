@@ -1,0 +1,31 @@
+//! Edited files imported from separate repositories (#311). The engine split
+//! cannot identify them. Require each notice even on a history-free boat copy.
+//! The pins are in the notices on Cargo.toml and bin/cli.rs.
+pub(super) const FILES: &[&str] = &[
+    "connectors/sqlserver/.gitignore",
+    "connectors/sqlserver/Cargo.lock",
+    "connectors/sqlserver/Cargo.toml",
+    "connectors/sqlserver/README.md",
+    "connectors/sqlserver/crates/cli/Cargo.toml",
+    "connectors/sqlserver/crates/cli/readme.md",
+    "connectors/sqlserver/crates/cli/src/lib.rs",
+    "connectors/sqlserver/crates/cli/src/main.rs",
+    "connectors/sqlserver/crates/cli/src/metadata.rs",
+    "connectors/sqlserver/crates/cli/tests/update_tests.rs",
+    "connectors/sqlserver/crates/configuration/src/lib.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/Cargo.toml",
+    "connectors/sqlserver/crates/ndc-sqlserver/bin/cli.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/bin/main.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/src/capabilities.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/src/connector.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/src/explain.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/src/mutation.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/src/query.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/src/schema.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/tests/common/database.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/tests/common/fresh_deployments.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/tests/common/helpers.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/tests/configuration_tests.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/tests/ndc_tests.rs",
+    "connectors/sqlserver/crates/ndc-sqlserver/tests/schema_tests.rs",
+];
