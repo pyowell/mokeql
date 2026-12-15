@@ -12,8 +12,8 @@
 - Use a separate file pair with the [write journal's protections](../../0030/as-built/258-principal-and-journal.md).
   This keeps high-volume reads out of write recovery and preserves the
   write schema, failure counter, mandatory policy and file locks.
-- Fail closed on journal failure. Leave rotation and retention to the
-  operator. There is no automatic expiry.
+- Fail closed on journal failure. [Online rotation](282-access-audit-rotation.md)
+  is automatic. Retention stays with the operator.
 
 ## Where the decision is recorded
 
@@ -22,7 +22,8 @@ Binding selects the ordinary cache or an
 The ordinary cache specializes its observer to a no-op. The access-only
 HTTP middleware is installed at route construction. Neither result cache
 entries nor Sessions carry audit state. The existing metric exporter
-serves both configurations. No new labels or counters are emitted.
+serves both configurations. See [availability](281-access-audit-availability.md)
+for the audited writer's health metrics.
 
 A denial goes straight to the journal. In particular, a lookup that
 begins after retirement records `reload`. As in [ticket C](261-entitlement-cache.md),
@@ -46,8 +47,9 @@ A stage outcome is independent of later session, operation or connector errors.
 The [access writer](../../../../crates/engine/src/write_journal/access.rs)
 uses a bounded queue and acknowledges each request after both syncs.
 A weak registry allows overlapping generations to revalidate the same
-locked file pair. Reload scans the committed prefix on separate read
-handles, then checks the live locks, lengths and failure latch again.
+locked file pair. Reload checks a snapshot of the open segment and the
+latest seal, then rechecks the live files. [Recovery](281-access-audit-availability.md)
+uses backoff and a verified trial append.
 The registry permits at most 32 live pairs.
 A random key per live writer makes guessing low-cardinality entitlement
 sets from archived digests harder. Digests can still correlate equal grants
