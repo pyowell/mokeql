@@ -325,12 +325,7 @@ impl Fixture {
             }
         }));
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut grants = OperatorGrants::new("issuer", "north").unwrap();
-        let contents = json!({"version":"v1","grants":(["mcp","graphql"].map(|frontend|json!({
-            "operator":{"issuer":"issuer","subject":"operator"},"frontend":frontend,"tenant":"north",
-            "id":frontend,"ticket":"OPS-42","targets":["reader","other","slow"],"expiresAtMs":(jsonwebtoken::get_current_timestamp()+3600)*1000
-        })))});
-        replace(&mut grants, &dir, &contents);
+        let grants = reviewed_grants(dir.path());
         #[cfg(feature = "private-preview")]
         let release_digest = generation.digest.clone();
         let gateway = Gateway::new(
@@ -361,9 +356,19 @@ impl Fixture {
     }
 }
 
-fn replace(grants: &mut OperatorGrants, dir: &tempfile::TempDir, contents: &Value) {
-    let path = dir.path().join("grants");
-    let pin = dir.path().join("pin");
+fn reviewed_grants(dir: &std::path::Path) -> OperatorGrants {
+    let mut grants = OperatorGrants::new("issuer", "north").unwrap();
+    let contents = json!({"version":"v1","grants":(["mcp","graphql"].map(|frontend|json!({
+        "operator":{"issuer":"issuer","subject":"operator"},"frontend":frontend,"tenant":"north",
+        "id":frontend,"ticket":"OPS-42","targets":["reader","other","slow"],"expiresAtMs":(jsonwebtoken::get_current_timestamp()+3600)*1000
+    })))});
+    replace(&mut grants, dir, &contents);
+    grants
+}
+
+fn replace(grants: &mut OperatorGrants, dir: &std::path::Path, contents: &Value) {
+    let path = dir.join("grants");
+    let pin = dir.join("pin");
     let bytes = contents.to_string();
     fs::write(&path, &bytes).unwrap();
 
@@ -547,7 +552,7 @@ fn pending_reads_are_fenced_by_grant_removal_and_metadata_retirement() {
             if revoke {
                 replace(
                     &mut f.gateway.grants.lock().unwrap(),
-                    &f.dir,
+                    f.dir.path(),
                     &json!({"version":"v1","grants":[]}),
                 );
             } else {

@@ -1,9 +1,8 @@
 # Review operator grants
 
-**Preview is off.** The offline command below cannot publish a file or run
-a preview. No server option, metadata kind, HTTP route or MCP tool enables
-test-as-user. The reload procedure describes the internal interface for
-[#291](https://github.com/pyowell/mokeql/issues/291).
+**Preview is off by default.** Test-as-user requires the
+[private preview listener](preview-listener.md). The offline command
+below cannot publish a file or run a preview.
 
 An operator grant permits one authenticated principal to request a preview
 for specific subjects on one frontend. It conveys no role, entitlement,

@@ -38,8 +38,39 @@ async fn enroll(graph: Value, fingerprint: [u8; 32]) -> (Fixture, crate::EngineS
     )
 }
 
+fn stage_release(dir: &std::path::Path, mut graph: Value, audit: Option<Value>) -> String {
+    let mut provider = json!({
+        "kind":"EntitlementProvider","version":"v1","definition":{
+        "name":"directory","key":"principal.userId","source":{"file":{"path":"members"}},
+        "mapping":[{"field":"id","type":"String","collect":true,"sessionVariable":"x-mokeql-projects"}]
+    }});
+    if let Some(audit) = audit {
+        provider["definition"]["accessAudit"] = audit;
+    }
+    graph["supergraph"]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(provider);
+    let members = br#"{"operator":[{"id":"7"},{"id":"9"}],"reader":[{"id":"9"},{"id":"12"}]}"#;
+    fs::write(dir.join("members"), members).unwrap();
+    let input = graph.to_string();
+    fs::write(dir.join("graph.json"), &input).unwrap();
+    let mut hash = Sha256::new();
+    for part in [
+        b"graph.json".as_slice(),
+        input.as_bytes(),
+        b"members",
+        members,
+    ] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    fs::write(dir.join("release"), format!("{:x}", hash.finalize())).unwrap();
+    input
+}
+
 fn load_release(
-    mut graph: Value,
+    graph: Value,
 ) -> (
     Generation,
     crate::EngineState,
@@ -51,27 +82,8 @@ fn load_release(
     let pin = dir.path().join("release");
     let [access, checks, preview, checkpoint] =
         std::array::from_fn(|_| NamedTempFile::new().unwrap());
-    graph["supergraph"]["objects"].as_array_mut().unwrap().push(json!({
-        "kind":"EntitlementProvider","version":"v1","definition":{
-        "name":"directory","key":"principal.userId","source":{"file":{"path":"members"}},
-        "mapping":[{"field":"id","type":"String","collect":true,"sessionVariable":"x-mokeql-projects"}],
-        "accessAudit":{"journal":access.path(),"checkpoint":checks.path()}
-    }}));
-    let members = br#"{"operator":[{"id":"7"},{"id":"9"}],"reader":[{"id":"9"},{"id":"12"}]}"#;
-    fs::write(dir.path().join("members"), members).unwrap();
-    let input = graph.to_string();
-    fs::write(&path, &input).unwrap();
-    let mut hash = Sha256::new();
-    for part in [
-        b"graph.json".as_slice(),
-        input.as_bytes(),
-        b"members",
-        members,
-    ] {
-        hash.update((part.len() as u64).to_be_bytes());
-        hash.update(part);
-    }
-    fs::write(&pin, format!("{:x}", hash.finalize())).unwrap();
+    let audit = json!({"journal":access.path(),"checkpoint":checks.path()});
+    let input = stage_release(dir.path(), graph, Some(audit));
     let mut slot = None;
     let state = crate::EngineState::from_metadata_at(
         &input,
@@ -612,5 +624,50 @@ async fn stricter_role_limit_is_sent_and_excess_or_unselected_data_is_withheld()
             );
             assert!(!serde_json::to_string(&audit).unwrap().contains("private"));
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[path = "../../../../../../../scripts/preview-verification.rs"]
+mod verification;
+
+#[tokio::test]
+async fn a_lifecycle_plugin_disables_both_preview_reads_before_dispatch() {
+    for mut hook in [
+        json!({"pre":"parse",
+            "config":{"request":{"headers":{},"session":{},"rawRequest":{"query":{},"variables":{}}}}}),
+        json!({"pre":"ndcRequest","connectors":["db"],
+            "config":{"request":{"headers":{},"session":{},"ndcRequest":{}}}}),
+        json!({"pre":"ndcResponse","connectors":["db"],
+            "config":{"request":{"headers":{},"session":{},"ndcRequest":{},"ndcResponse":{}}}}),
+    ] {
+        hook["name"] = json!("observe");
+        hook["url"] = json!({"value":"http://127.0.0.1:1/"});
+        check_disabled(hook).await;
+    }
+}
+
+async fn check_disabled(hook: Value) {
+    let mut input = graph(false);
+    input["subgraphs"][0]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind":"LifecyclePluginHook","version":"v1","definition":hook
+        }));
+    let (f, _) = published(input).await;
+    for (path, body) in [
+        ("/mcp", json!({"target":"reader","method":"tools/list"})),
+        (
+            "/graphql",
+            json!({"target":"reader","query":"{notes {id}}"}),
+        ),
+    ] {
+        assert_eq!(request(&f, path, body, "2026-07-28").await.0, 403);
+        let records = lines(&f.preview);
+        let last = records.last().unwrap();
+        assert_eq!(last["outcome"], "denied");
+        assert_eq!(last["reason"], "policy");
+        assert!(!records.iter().any(|line| line["phase"] == "models"));
     }
 }
