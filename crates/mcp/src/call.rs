@@ -42,6 +42,7 @@ use crate::jsonrpc::{Era, Meta, StrSeed, result_head};
 use crate::tools::CompiledTool;
 
 pub(crate) mod cache;
+pub(crate) mod snapshot;
 
 /// `tools/call`'s body, read in one pass.
 pub(crate) struct CallBody<'a> {

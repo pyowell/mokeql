@@ -146,6 +146,30 @@ fn write_rows(
     }
 }
 
+/// Project one model row with the same shape and remote joins as a complete
+/// response. Snapshot staging can release the projected row after each append.
+pub fn write_response_row(
+    out: &mut Vec<u8>,
+    response: &RawResponse,
+    root: &RootShape,
+    index: usize,
+) -> Result<(), WriteError> {
+    let RootShape::Rows {
+        shape,
+        cardinality: Cardinality::Many,
+    } = root
+    else {
+        return Err(WriteError::bad("expected model rows"));
+    };
+    let row = response
+        .rowsets()
+        .first()
+        .and_then(|s| s.rows.as_ref())
+        .and_then(|rows| rows.get(index))
+        .ok_or_else(|| WriteError::bad("missing row"))?;
+    write_object(out, response.body(), row, shape, None, response.joins())
+}
+
 fn write_object(
     out: &mut Vec<u8>,
     body: &[u8],

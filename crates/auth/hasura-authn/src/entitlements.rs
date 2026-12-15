@@ -52,6 +52,12 @@ pub type Resolution<'a> = Pin<Box<dyn Future<Output = Result<Variables, Denied>>
 pub trait EntitlementResolver: Send + Sync {
     fn resolve<'a>(&'a self, lookup: Lookup<'a>) -> Resolution<'a>;
 
+    /// Only an immutable, publication-fenced source can supply an independent
+    /// resolver without grant caching or shared fills (ADR 0029).
+    fn working_sets(&self) -> Option<Box<dyn EntitlementResolver>> {
+        None
+    }
+
     fn audits_access(&self) -> bool {
         false
     }
@@ -193,6 +199,22 @@ impl EntitlementStage {
 }
 
 impl ResolvedAuthConfig {
+    /// Build once at HTTP route publication. An unsupported provider must
+    /// never become provider-free.
+    pub fn working_set_policy(&self) -> Option<Self> {
+        let mut policy = self.verification_policy();
+        if let Some(stage) = &self.entitlements {
+            policy.entitlements = Some(Arc::new(EntitlementStage {
+                resolver: stage.resolver.working_sets()?,
+                targets: stage.targets.clone(),
+                user_id: stage.user_id.clone(),
+                metadata_version: stage.metadata_version,
+                on_failure: stage.on_failure,
+            }));
+        }
+        Some(policy)
+    }
+
     /// The private listener verifies the resource token before intent.
     /// Only after acknowledgement may it enter the ordinary audited stage.
     pub async fn resolve_preview_operator(

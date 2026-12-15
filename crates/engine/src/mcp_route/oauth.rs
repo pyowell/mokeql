@@ -50,7 +50,7 @@ pub(super) fn routes<const OWNER: bool>(
         metadata,
         role_scopes,
     });
-    let protected = crate::routes::scope_results(state, method)
+    let protected = method
         .route_layer(from_fn_with_state(context.clone(), check_session_scope))
         .route_layer(from_fn_with_state(
             WithMiddlewareErrorConverter::new((), |_| denied()),

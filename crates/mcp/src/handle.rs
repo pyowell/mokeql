@@ -32,6 +32,7 @@ use crate::tools::CompiledTool;
 mod access;
 mod legacy;
 pub(crate) mod stdio;
+pub mod working_sets;
 
 /// The MCP headers' names, lowercase as `HeaderMap` holds them.
 pub(crate) const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";

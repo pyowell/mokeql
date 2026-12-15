@@ -143,6 +143,7 @@ impl WriteGrant {
 /// What `Catalog::new` builds with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpSettings {
+    pub working_sets: Option<Arc<WorkingSets>>,
     /// Compiled once, before cloning the defaults for role overrides.
     pub prompts: Arc<prompts::Prompts>,
     /// Resolved once, shared by all role overrides.
@@ -179,6 +180,7 @@ impl McpSettings {
 impl Default for McpSettings {
     fn default() -> Self {
         Self {
+            working_sets: None,
             prompts: Arc::default(),
             context: Arc::default(),
             excluded_models: BTreeSet::new(),
@@ -192,4 +194,20 @@ impl Default for McpSettings {
             max_description_chars: Self::DEFAULT_MAX_DESCRIPTION_CHARS,
         }
     }
+}
+
+/// No sizing defaults until ADR 0029 E. An incomplete policy is inert.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkingSets {
+    #[serde(default)]
+    pub roles: BTreeSet<String>,
+    pub set_rows: Option<usize>,
+    pub set_bytes: Option<usize>,
+    pub memory_threshold: Option<usize>,
+    pub max_leases: Option<usize>,
+    pub principal_sets: Option<usize>,
+    pub principal_rows: Option<usize>,
+    pub principal_bytes: Option<usize>,
+    pub node_bytes: Option<usize>,
 }

@@ -100,7 +100,7 @@ pub struct Attempt<'a> {
     pub confirmation: Confirmation,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Subject {
     issuer: String,
     subject: String,

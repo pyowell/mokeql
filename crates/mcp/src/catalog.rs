@@ -28,6 +28,7 @@ use crate::visibility::{role_view, selectable_models};
 /// and no per-request state.
 #[derive(Debug)]
 pub struct Catalog {
+    pub working_sets: Option<std::sync::Arc<crate::WorkingSets>>,
     roles: BTreeMap<Role, RoleCatalog>,
     /// One per generation. Only a decoded tool call consults it.
     pub(crate) results: Option<std::sync::Arc<crate::ResultCache>>,
@@ -256,6 +257,7 @@ impl Catalog {
             })
             .collect();
         let catalog = Catalog {
+            working_sets: settings.working_sets.clone(),
             roles,
             results: None,
             unknown_role: RoleCatalog::new(
@@ -534,7 +536,11 @@ impl Prebuilt {
         Self::hashed_result(members, settings, hasher)
     }
 
-    fn hashed_result(members: &[(&str, Vec<u8>)], settings: &McpSettings, hasher: Sha256) -> Self {
+    pub(crate) fn hashed_result(
+        members: &[(&str, Vec<u8>)],
+        settings: &McpSettings,
+        hasher: Sha256,
+    ) -> Self {
         let size: usize = members.iter().map(|(_, value)| value.len() + 32).sum();
         let mut body = Vec::with_capacity(size + 192);
         body.extend_from_slice(RESULT_TYPE);

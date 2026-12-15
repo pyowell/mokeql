@@ -15,6 +15,17 @@ pub async fn handle_stdio(
     session: &Session,
     line: &[u8],
 ) -> Option<Bytes> {
+    handle_stdio_line::<false>(catalog, engine, session, line).await
+}
+
+/// Select the refusal wording once at startup. Neither variant dispatches
+/// private operations or includes them in the stdio catalog.
+pub async fn handle_stdio_line<const PRIVATE_ERRORS: bool>(
+    catalog: &Catalog,
+    engine: EngineContext<'_>,
+    session: &Session,
+    line: &[u8],
+) -> Option<Bytes> {
     // With no headers this checks just the JSON-RPC envelope, including
     // notification and id rules. Modern metadata is checked below.
     let (request, arguments) = match read_request::<_, true>(&McpHeaders::default(), line, envelope)
@@ -26,6 +37,22 @@ pub async fn handle_stdio(
         Ok(era) => era,
         Err(error) => return Some(error_bytes(Some(request.id), &error).into()),
     };
+    if PRIVATE_ERRORS
+        && request.method == "resources/read"
+        && request
+            .params
+            .uri
+            .as_deref()
+            .is_some_and(|uri| uri.starts_with(super::working_sets::PREFIX))
+    {
+        return Some(
+            error_bytes(
+                Some(request.id),
+                &RpcError::new(INVALID_PARAMS, super::working_sets::MISSING),
+            )
+            .into(),
+        );
+    }
     let response = if request.method == "tools/call" {
         legacy::call_response(
             catalog,

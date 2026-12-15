@@ -39,7 +39,7 @@ pub fn get_mcp_route(
     cors_allow_origin: &[String],
     request_body_limit: usize,
 ) -> Router {
-    mount::<false>(
+    mount::<false, false>(
         state,
         cors_allow_origin,
         request_body_limit,
@@ -47,7 +47,7 @@ pub fn get_mcp_route(
     )
 }
 
-fn mount<const OWNER: bool>(
+fn mount<const OWNER: bool, const PRIVATE: bool>(
     state: EngineState,
     cors_allow_origin: &[String],
     request_body_limit: usize,
@@ -57,10 +57,17 @@ fn mount<const OWNER: bool>(
     // Layered on the POST method router only, so GET and DELETE get axum's 405
     // before any of them (a `Router::route_layer` would wrap the 405 too). The
     // last added runs first: Origin, then authentication, then the session.
+    // Private requests resolve their model tags through the owner store and
+    // acknowledge the journal there. They never enter the shared cache layer.
+    let method = if PRIVATE {
+        method
+    } else {
+        crate::routes::scope_results(&state, method)
+    };
     let (router, post_mcp) = oauth::routes::<OWNER>(&state, method.clone()).unwrap_or_else(|| {
         (
             Router::new(),
-            crate::routes::scope_results(&state, method)
+            method
                 .route_layer(from_fn_with_state(with_mcp_errors(()), resolve_session))
                 .route_layer(from_fn_with_state(
                     with_mcp_errors(state.clone()),
