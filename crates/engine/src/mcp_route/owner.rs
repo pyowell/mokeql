@@ -86,11 +86,13 @@ impl Lifetime {
             .as_ref()
             .filter(|(_, session)| !session.live.same_channel(&self.token.live))
             .map(|(_, session)| session.live.borrow());
-        (*live
-            && session.as_deref().copied().unwrap_or(true)
-            && Instant::now() < self.deadline
-            && SystemTime::now() < self.expires())
-        .then(commit)
+        (*live && session.as_deref().copied().unwrap_or(true) && self.unexpired(Instant::now()))
+            .then(commit)
+    }
+
+    // Recheck time inside a commit without recursively acquiring the watch locks.
+    fn unexpired(&self, now: Instant) -> bool {
+        now < self.deadline && SystemTime::now() < self.expires()
     }
 
     /// Sticky even when the event preceded registration.
@@ -244,3 +246,7 @@ impl Token {
         })
     }
 }
+
+// Internal until the HTTP tools arrive in ticket D.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod store;
