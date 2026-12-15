@@ -12,7 +12,7 @@ mod types;
 pub mod write_journal;
 pub use admission_control::{AdmissionSettings, admission_layer, admission_layer_with};
 pub use cors::build_cors_layer;
-pub use mcp_route::get_mcp_route;
+pub use mcp_route::{get_mcp_route, owner};
 pub use middleware::{
     authentication_middleware, explain_request_tracing_middleware,
     graphql_request_tracing_middleware, plugins_middleware,
