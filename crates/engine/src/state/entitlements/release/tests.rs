@@ -4,12 +4,10 @@ use axum::{Json, Router, http::StatusCode, routing::post};
 use mokeql_metadata::entitlements::Api;
 use serde_json::{Value, json};
 
-#[tokio::test]
-async fn api_probes_require_exact_rows_and_a_real_not_found_response() {
-    let dir = tempfile::tempdir().unwrap();
-    let metadata = dir.path().join("metadata.json");
-    let auth = dir.path().join("auth.json");
-    let probes = dir.path().join("probes.json");
+pub(super) fn review_files(dir: &Path, source: &Value) -> (PathBuf, PathBuf, PathBuf) {
+    let metadata = dir.join("metadata.json");
+    let auth = dir.join("auth.json");
+    let probes = dir.join("probes.json");
     let mut config: Value = serde_json::from_str(include_str!(
         "../../../../tests/mokeql_names/auth_config.json"
     ))
@@ -27,9 +25,19 @@ async fn api_probes_require_exact_rows_and_a_real_not_found_response() {
     graph["supergraph"] = json!({"objects":[{"kind":"EntitlementProvider","version":"v1","definition":{
         "name":"membership","key":"principal.userId",
         "mapping":[{"field":"id","type":"String","collect":true,"sessionVariable":"x-mokeql-projects"}],
-        "source":{"api":{"url":"https://example.invalid/","bearerToken":{"valueFromEnv":"MOKEQL_UNSET"}}}
+        "source":source
     }}]});
     fs::write(&metadata, graph.to_string()).unwrap();
+    (metadata, auth, probes)
+}
+
+#[tokio::test]
+async fn api_probes_require_exact_rows_and_a_real_not_found_response() {
+    let dir = tempfile::tempdir().unwrap();
+    let (metadata, auth, probes) = review_files(
+        dir.path(),
+        &json!({"api":{"url":"https://example.invalid/","bearerToken":{"valueFromEnv":"MOKEQL_UNSET"}}}),
+    );
     let row = json!({"issuer":"directory","userId":"sample","id":"private"});
     let ok = StatusCode::OK;
     let missing = StatusCode::NOT_FOUND;
