@@ -517,6 +517,13 @@ mod unix {
         // A retired remote key set could predate a rotation, so never
         // promote its keys or verified tokens back into active service.
         let policies = std::sync::Mutex::new(vec![state.auth_config.downgrade_policy()]);
+        #[cfg(feature = "private-preview")]
+        let preview = preview.map(|(path, mut prepared)| {
+            if let Some(generation) = &mut prepared {
+                generation.attach(&state);
+            }
+            (path, prepared)
+        });
         let current = Arc::new(ArcSwapOption::from_pointee(Generation {
             number: 1,
             routes: bind(state.clone()),
@@ -572,6 +579,10 @@ mod unix {
                     state.auth_config = Arc::new(auth);
                 } else if state.auth_config.has_entitlements() {
                     state.auth_config = Arc::new(state.auth_config.verification_policy());
+                }
+                #[cfg(feature = "private-preview")]
+                if let Some(generation) = &mut prepared {
+                    generation.attach(&state);
                 }
                 Ok((
                     Generation {

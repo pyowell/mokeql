@@ -9,10 +9,10 @@ Stdio and the public router have no preview path. The earlier journal,
 grant and lookup guides describe their contracts before this listener
 existed. Use this guide for activation.
 
-**G4 verifies access only.** A valid request reaches both Sessions and a
-protected policy denial. G5 will supply the read plans and CLI. A 403 by
-itself cannot distinguish successful setup from a failed check. Verify the
-protected records before considering a node ready.
+A preview returns only what the operator and the verified target can
+both read. Use one scalar model query or one tool list per request.
+A 403 alone cannot distinguish a policy refusal from a configuration
+failure. Check the protected records before considering a node ready.
 
 ## Prepare the deployment
 
@@ -80,6 +80,10 @@ Relative input paths resolve from the process working directory.
   "certificates": {
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": "support"
   },
+  "readOnly": {
+    "releaseDigest": "<reviewed release SHA-256 in lowercase hex>",
+    "models": ["sales:Orders"]
+  },
   "grants": "grants.json",
   "grantPin": "reviewed-grants.sha256",
   "lookup": "issuer-lookup.json",
@@ -92,14 +96,75 @@ Check for `private preview listener ready`. A missing dependency, TLS
 configuration failure or busy socket leaves preview unavailable. Correct
 the configuration and restart. The public socket binds independently.
 
-With a verified client and a bearer token, POST only
-`{"target":"reader-a"}` to `/graphql` or `/mcp`. Send no Origin,
-forwarded identity, session headers, query string or extra fields.
-Look for intent, verified pair, target lookup and denied outcome under
-one attempt ID. The journal now includes `certificate_sha256` as 32
-bytes, `ticket` and `expires_at_ms`. Only operator entitlement decisions
-belong in access audit. Confirm that missing or revoked certificates
-cannot reach HTTP and unauthorized subjects cannot reach intent.
+## Run one preview
+
+Review `readOnly.models` independently for every release. Each exact
+`subgraph:model` entry attests that the connector's query endpoint,
+collection, comparison operators and static credentials are read-only.
+Restrict the database account to those reads. Exclude functions, views
+with side effects and untrusted connectors. Keep network paths private
+and encrypted. Leave the list empty or absent to deny all GraphQL data.
+Set `readOnly.releaseDigest` to the exact independently reviewed release
+digest. A reload with a different digest denies GraphQL previews even
+when model names are unchanged. Review the new authority, update the
+protected settings and restart to enable those reads. Discovery needs
+no connector approval.
+
+Send a private POST with the enrolled client certificate and the scoped
+bearer token. Omit Origin, forwarding and session headers, query strings,
+validators and additional JSON members. The request files below are the
+entire bodies for the two paths.
+
+For `/graphql`, save a request like this in `read.json`.
+
+```json
+{"target":"reader-a","query":"query { orders(limit: 5) { id status } }"}
+```
+
+Choose one list root and built-in scalar fields visible to both roles.
+The only optional argument is the schema's row limit. The connector
+applies both row predicates before the smallest of the requested limit,
+25 and each role's default and maximum. Both roles must have the model's
+query tool or compact query access. A required client filter, plugin,
+relationship predicate, preset, alias, fragment, directive, variable,
+nested field, aggregate, Command, mutation or subscription denies the read.
+
+For `/mcp`, save this request in `list.json`.
+
+```json
+{"target":"reader-a","method":"tools/list"}
+```
+
+This is a private discovery request. The listener reads the active
+per-role catalogs, including compact mode, and omits conflicting tool
+definitions and Commands. No tool can be called. A listed tool says
+nothing about matching rows. For modern discovery send
+`MCP-Protocol-Version: 2026-07-28` and `Mcp-Method: tools/list`.
+For legacy discovery use `2025-11-25` or omit both headers.
+
+Use a feature-enabled CLI with a dedicated server CA, a PEM containing
+the client chain and key, and a protected file containing just the bearer
+token. Keep the request files, credentials and output private.
+
+```sh
+mokeql preview --endpoint https://preview.example/graphql --ca server-ca.pem \
+  --identity client.pem --token-file operator.token --request read.json
+
+mokeql preview --endpoint https://preview.example/mcp --ca server-ca.pem \
+  --identity client.pem --token-file operator.token --request list.json \
+  --protocol-version 2025-11-25
+```
+
+The CLI prints `Preview, intersection of operator and target` and the JSON
+result. Modern discovery is the CLI default. It reports a generic error
+on failure and exits nonzero. Replies are private and no-store. A body
+containing only a target still ends in a protected denial.
+
+Check for intent, verified pair, target lookup, models and success under
+one attempt ID. Discovery has an empty model list. The journal includes
+`certificate_sha256`, `ticket` and `expires_at_ms`. Only the operator
+entitlement decision belongs in access audit. Confirm missing or revoked
+certificates cannot reach HTTP and unauthorized subjects cannot reach intent.
 
 ## Reload and revoke
 
@@ -126,3 +191,5 @@ an incomplete attempt. Unset the preview setting and restart to disable.
 
 The [as-built note](adr/0031/as-built/291-preview-listener.md) lists the
 open decisions on binding, audience, admission, limits, TLS and signals.
+The [read preview note](adr/0031/as-built/292-read-previews.md#defaults-for-paul-to-confirm)
+covers read-only authority, request and output formats, limits and privacy.

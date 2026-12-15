@@ -293,3 +293,4 @@ Build tickets filed: [A #259](https://github.com/pyowell/mokeql/issues/259), [B 
 - [As built: reviewed operator grants and revocation](0031/as-built/289-operator-grants.md)
 - [As built: trusted issuer lookup for previews](0031/as-built/290-trusted-issuer-lookup.md)
 - [As built: private preview listener and two Sessions](0031/as-built/291-preview-listener.md)
+- [As built: read-only test-as-user previews](0031/as-built/292-read-previews.md)

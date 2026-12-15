@@ -85,6 +85,17 @@ pub(super) async fn acquire(base: &reqwest::Url) -> Permit {
     }
 }
 
+/// Preview cannot queue between its authority check and request handoff.
+#[cfg(feature = "private-preview")]
+pub fn try_preview_permit(base: &reqwest::Url) -> Option<impl Send + use<>> {
+    let connector = Connector::for_url(base);
+    let slot = connector.slots.clone().try_acquire_owned().ok()?;
+    Some(Permit {
+        _slot: slot,
+        _connector: connector,
+    })
+}
+
 impl Permit {
     /// Release at EOF even if the caller keeps the exhausted stream alive.
     pub(super) fn until_eof<S: futures::Stream + Unpin>(

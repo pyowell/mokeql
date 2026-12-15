@@ -46,7 +46,7 @@ impl Tls {
     }
 }
 
-use super::gateway::{Gateway, unavailable};
+use super::gateway::{Gateway, plan};
 use sha2::{Digest as _, Sha256};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -128,7 +128,7 @@ async fn serve_connection(
             let gateway = gateway.clone();
             async move {
                 let response = gateway
-                    .handle(fingerprint, request.map(axum::body::Body::new), unavailable)
+                    .handle(fingerprint, request.map(axum::body::Body::new), plan)
                     .await;
                 Ok::<_, std::convert::Infallible>(response)
             }

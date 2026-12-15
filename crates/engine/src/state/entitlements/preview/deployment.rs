@@ -28,6 +28,9 @@ pub(super) struct Config {
     issuer: String,
     reviewer: Reviewer,
     grants: PathBuf,
+    #[cfg(feature = "private-preview")]
+    #[serde(default)]
+    read_only: Option<super::gateway::ReadOnly>,
     grant_pin: PathBuf,
     lookup: PathBuf,
     journal: PathBuf,
@@ -47,7 +50,7 @@ fn loopback() -> SocketAddr {
     ([127, 0, 0, 1], 9443).into()
 }
 
-fn read(path: &Path) -> anyhow::Result<Vec<u8>> {
+pub(super) fn read(path: &Path) -> anyhow::Result<Vec<u8>> {
     let mut bytes = vec![];
     regular_file(path)?
         .take(MAX_BYTES as u64 + 1)
@@ -99,6 +102,8 @@ impl Config {
             journal,
             grants,
             certificates,
+            #[cfg(feature = "private-preview")]
+            self.read_only.clone(),
         )?);
         let listener = transport::Listener::bind(self.address, &self.tls)?;
         let changes = signal(SignalKind::user_defined1())?;

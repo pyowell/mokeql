@@ -68,6 +68,8 @@ mod handle;
 mod jsonrpc;
 mod names;
 mod origin;
+#[cfg(feature = "private-preview")]
+mod preview;
 mod schema;
 mod settings;
 mod tools;
