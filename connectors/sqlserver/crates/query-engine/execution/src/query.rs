@@ -1,3 +1,4 @@
+// Modified by MokeQL contributors: omit generated SQL, parameters and variables from query and explain logs
 //! Execute a Query execution plan against the database.
 
 use bytes::{BufMut, Bytes, BytesMut};
@@ -17,15 +18,6 @@ pub async fn mssql_execute_query_plan(
     metrics: &metrics::Metrics,
     plan: sql::execution_plan::QueryExecutionPlan,
 ) -> Result<Bytes, Error> {
-    let query = plan.query();
-
-    tracing::info!(
-        "\nGenerated SQL: {}\nWith params: {:?}\nAnd variables: {:?}",
-        query.sql,
-        &query.params,
-        &plan.variables,
-    );
-
     let acquisition_timer = metrics.time_connection_acquisition_wait();
     let connection_result = mssql_pool
         .get()
@@ -156,12 +148,6 @@ pub async fn explain(
     plan: sql::execution_plan::QueryExecutionPlan,
 ) -> Result<(String, String), Error> {
     let query = plan.query();
-
-    tracing::info!(
-        generated_sql = query.sql,
-        params = ?&query.params,
-        variables = ?&plan.variables,
-    );
 
     let query_text = get_query_text(&query, plan.variables)?;
 

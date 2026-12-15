@@ -21,21 +21,34 @@ verification does not establish production readiness or authorize release.
   on 2026-12-15. [The generated patches](../../../../MOKEQL_PATCHES.md)
   give the source URL, edits and import selection. All upstream crates,
   tests, snapshots and required SQL and configuration fixtures are included.
+  The [manifest](../../../../xtask/sqlserver-v2.0.2) lists 379 Git blobs,
+  one rename and 66 omissions. The same checker used for Postgres compares
+  the imported files and generates a separate table from the
+  `Modified by MokeQL contributors:` notices, including the SDK CLI.
   The SDK CLI is adapted from `ndc-sdk-rs` v0.5.0 at
   `15840777b3700112a508bb116f1131804e800c13` to change the environment
   names while keeping the SDK router and commands.
 - The upstream README declares Apache-2.0 but links to a missing
   `LICENSE.txt`. The tag has no licence file or Cargo licence fields.
-  Supply the complete [Apache-2.0 text](../../../../connectors/sqlserver/LICENSE)
-  and retain attribution in [NOTICE](../../../../NOTICE) and the fixtures.
+  Supply the complete [Apache-2.0 text](../../../../connectors/sqlserver/LICENSE.txt)
+  under the name used in that link and by the Postgres import.
+  Retain attribution in [NOTICE](../../../../NOTICE) and the fixtures.
   Paul should confirm whether this suffices or needs legal review under #43.
 - Keep the upstream Rust 1.88 workspace and lockfile in
   `connectors/sqlserver/`, independent of the engine workspace. A single
-  [boat job](../../../../.github/workflows/sqlserver.yml) runs for same-repo
-  PRs changing that tree, its Rust harness or its workflow. Its
-  [check](../../../../xtask/src/sqlserver.rs) uses
+  [boat job](../../../../.github/workflows/sqlserver-connector.yml) runs for same-repo
+  PRs changing that tree, its Rust harness, boat setup or its workflow.
+  The task, workflow and guide use `sqlserver-connector` to match Postgres.
+  The [check](../../../../xtask/src/sqlserver.rs) uses
   `mcr.microsoft.com/mssql/server:2022-CU18-ubuntu-22.04` on loopback
-  with a fresh password. No SQL Server dependency enters engine checks.
+  with a fresh password. The test maps port 64003 to SQL Server port 1433
+  and uses loopback ports 18080 for the connector and 13000 for the engine.
+  Each GraphQL run writes to its own temporary Chinook database.
+  No SQL Server dependency enters engine checks.
+- Build the local image with `rust:1.88.0-bookworm` and run on
+  `debian:bookworm-slim` as UID and GID 65532. Omit request bodies,
+  SQL, parameters and variables from info logs and retain error categories
+  without logging raw error text.
 - Name the binaries `mokeql-sqlserver` and `mokeql-sqlserver-cli`.
   Retain `CONNECTION_URI`, standard OpenTelemetry settings and `RUST_LOG`.
   Use `MOKEQL_CONFIGURATION_DIRECTORY`, `MOKEQL_CONNECTOR_HOST`,
@@ -52,5 +65,5 @@ verification does not establish production readiness or authorize release.
   albums by `x-mokeql-artist-id` across direct reads, relationships and
   counts, and reads back a native mutation through a fresh query.
 
-See the [deployer guide](../../../connectors/sqlserver.md) for the local
+See the [deployer guide](../../../sqlserver-connector.md) for the local
 image build and the exact boat command. No image is published.

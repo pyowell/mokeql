@@ -9,7 +9,7 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/mokeql-sqlserver /src/target/release/mokeql-sqlserver-cli /usr/local/bin/
-COPY connectors/sqlserver/LICENSE NOTICE MOKEQL_PATCHES.md /usr/share/doc/mokeql-sqlserver/
+COPY connectors/sqlserver/LICENSE.txt NOTICE MOKEQL_PATCHES.md /usr/share/doc/mokeql-sqlserver/
 USER 65532:65532
 ENV MOKEQL_CONFIGURATION_DIRECTORY=/etc/connector
 ENTRYPOINT ["mokeql-sqlserver"]

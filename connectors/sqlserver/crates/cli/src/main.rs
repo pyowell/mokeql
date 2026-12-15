@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: use MokeQL help and context settings and hide connection strings in help
+// Modified by MokeQL contributors: use MokeQL help and context settings and hide connection strings in help
 //! Configure the MokeQL SQL Server connector.
 
 use std::env;

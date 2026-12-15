@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: name NDC endpoints without upstream branding
+// Modified by MokeQL contributors: name NDC endpoints without upstream branding and omit request bodies and arguments from logs
 //! Implement the `/query` endpoint to run a query against SQLServer.
 //! See the Native Data Connector Specification for details.
 use crate::error::convert;
@@ -21,9 +21,6 @@ pub async fn query(
     state: &configuration::State,
     query_request: models::QueryRequest,
 ) -> Result<JsonResponse<models::QueryResponse>, connector::ErrorResponse> {
-    tracing::info!("{}", serde_json::to_string(&query_request).unwrap());
-    tracing::info!("{:?}", query_request);
-
     let timer = state.metrics.time_query_total();
     let result = async move {
         // Plan the query

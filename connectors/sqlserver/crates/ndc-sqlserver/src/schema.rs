@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: name NDC endpoints without upstream branding
+// Modified by MokeQL contributors: name NDC endpoints without upstream branding
 //! Implement the `/schema` endpoint to return the connector's schema.
 //! See the Native Data Connector Specification for details.
 

@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: name the configuration binary mokeql-sqlserver-cli
+# Modified by MokeQL contributors: name the configuration binary mokeql-sqlserver-cli
 [package]
 name = "ndc-sqlserver-cli"
 version.workspace = true

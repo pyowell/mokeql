@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: use the harness connection string for the upstream test
+// Modified by MokeQL contributors: use the harness connection string for the upstream test
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};

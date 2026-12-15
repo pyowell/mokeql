@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: name NDC endpoints without upstream branding
+// Modified by MokeQL contributors: name NDC endpoints without upstream branding and omit request bodies and arguments from logs
 //! Implement the `/explain` endpoint to return a query execution plan.
 //! See the Native Data Connector Specification for details.
 
@@ -26,11 +26,6 @@ pub async fn explain(
     query_request: models::QueryRequest,
 ) -> Result<models::ExplainResponse, connector::ErrorResponse> {
     async move {
-        tracing::info!(
-            query_request_json = serde_json::to_string(&query_request).unwrap(),
-            query_request = ?query_request
-        );
-
         // Compile the query.
         let plan = async {
             plan_query(configuration, state, query_request).map_err(|err| {

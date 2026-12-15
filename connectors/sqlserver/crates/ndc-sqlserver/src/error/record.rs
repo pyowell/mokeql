@@ -1,3 +1,4 @@
+// Modified by MokeQL contributors: omit translation error details that may contain request data from logs
 //! Record information about errors in traces and metrics.
 
 use query_engine_metrics::metrics;
@@ -22,7 +23,7 @@ pub fn translation_error(
     metrics: &metrics::Metrics,
 ) {
     use query_engine_translation::translation::error::*;
-    tracing::error!("{}", error);
+    tracing::error!("Translation error");
     match error {
         Error::CapabilityNotSupported(_) => {
             metrics.error_metrics.record_unsupported_capability();

@@ -3,6 +3,6 @@
 !MOKEQL_PATCHES.md
 !connectors/sqlserver/Cargo.toml
 !connectors/sqlserver/Cargo.lock
-!connectors/sqlserver/LICENSE
+!connectors/sqlserver/LICENSE.txt
 !connectors/sqlserver/crates/**
 !connectors/sqlserver/static/introspect_stored_procedures.sql

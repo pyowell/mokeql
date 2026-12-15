@@ -115,7 +115,7 @@ tasks:
                           and what to run before pushing (.github/boat/run cargo xtask pr)
   postgres-connector      qualify the vendored connector and single-node leases with real Postgres
   offline [nextest args]  the offline tests and doctests only
-  sqlserver               build, lint and test the SQL Server connector on boat with Docker
+  sqlserver-connector     build, lint and test the SQL Server connector on boat with Docker
   patches [--check]       write MOKEQL_PATCHES.md from the MokeQL notices in upstream files;
                           --check writes nothing and fails when it is stale or a file that
                           differs from upstream lacks the notice
@@ -204,7 +204,7 @@ fn main() -> ExitCode {
         Some("pr") if rest.is_empty() => pr(),
         Some("postgres-connector") if rest.is_empty() => postgres::run(),
         Some("offline") => offline(&rest),
-        Some("sqlserver") if rest.is_empty() => sqlserver::run(),
+        Some("sqlserver-connector") if rest.is_empty() => sqlserver::run(),
         Some("patches") if rest.is_empty() => patches::run(patches::Mode::Write),
         Some("patches") if rest == ["--check"] => patches::run(patches::Mode::Check),
         Some("brand-check") if rest.is_empty() => brand::run(),

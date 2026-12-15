@@ -183,26 +183,66 @@ fn main_with_every_edited_upstream_file_noticed_passes_the_check() {
     assert_passes(&repo.xtask(&["patches", "--check"]));
 }
 
-#[path = "../src/patches/sqlserver.rs"]
-mod sqlserver;
-
 #[test]
 fn sqlserver_notices_are_required_only_for_the_import_and_only_at_recorded_paths() {
     let repo = main_built_on_upstream();
-    for file in sqlserver::FILES {
-        repo.write(file, NOTICE_RS);
+    let path = "connectors/sqlserver/crates/cli/src/main.rs";
+    let sdk = "connectors/sqlserver/crates/ndc-sqlserver/bin/cli.rs";
+    let notice = "// Modified by MokeQL contributors: rename command\nfn main() {}\n";
+    repo.write(path, "fn main() {}");
+    repo.write(sdk, notice);
+    let license = "connectors/sqlserver/LICENSE.txt";
+    for file in [
+        license,
+        "connectors/sqlserver/Dockerfile",
+        "connectors/sqlserver/Dockerfile.dockerignore",
+        "connectors/sqlserver/crates/cli/tests/command.rs",
+        "connectors/sqlserver/crates/ndc-sqlserver/tests/command.rs",
+        "connectors/sqlserver/crates/ndc-sqlserver/tests/engine/auth.json",
+        "connectors/sqlserver/crates/ndc-sqlserver/tests/engine/metadata.json",
+        "connectors/sqlserver/crates/ndc-sqlserver/tests/mokeql.rs",
+    ] {
+        repo.write(file, "");
     }
+    let original = repo.git(&["hash-object", path]);
+    repo.write(
+        "xtask/sqlserver-v2.0.2",
+        &format!("{original} crates/cli/src/main.rs\n"),
+    );
     assert_passes(&repo.xtask(&["patches"]));
     assert_passes(&repo.xtask(&["patches", "--check"]));
 
-    let path = "connectors/sqlserver/crates/cli/src/main.rs";
-    let own = "connectors/sqlserver/other.rs";
-    repo.write(path, "fn main() {}");
-    repo.write(own, NOTICE_RS);
+    repo.write(path, "fn main() { run() }");
+    assert_fails_with(&repo.xtask(&["patches", "--check"]), &[path, "notice"]);
+    repo.write(path, notice);
     assert_fails_with(
-        &repo.xtask(&["patches"]),
-        &[path, own, "not an upstream file"],
+        &repo.xtask(&["patches", "--check"]),
+        &["MOKEQL_PATCHES.md is stale"],
     );
+    assert_passes(&repo.xtask(&["patches"]));
+    let list = repo.read("MOKEQL_PATCHES.md");
+    let section = list
+        .split_once("## Vendored SQL Server connector")
+        .unwrap()
+        .1;
+    assert!(section.contains(path) && section.contains(sdk));
+    assert_passes(&repo.xtask(&["patches", "--check"]));
+
+    let own = "connectors/sqlserver/other.rs";
+    repo.write(own, notice);
+    assert_fails_with(
+        &repo.xtask(&["patches", "--check"]),
+        &[own, "unrecorded addition"],
+    );
+    fs::remove_file(repo.dir.join(own)).unwrap();
+    repo.write(sdk, NOTICE_RS);
+    assert_fails_with(&repo.xtask(&["patches", "--check"]), &[sdk, "notice"]);
+    repo.write(sdk, notice);
+    fs::remove_file(repo.dir.join(license)).unwrap();
+    assert_fails_with(&repo.xtask(&["patches", "--check"]), &[license, "missing"]);
+    repo.write(license, "");
+    fs::remove_file(repo.dir.join(path)).unwrap();
+    assert_fails_with(&repo.xtask(&["patches", "--check"]), &[path, "missing"]);
 }
 
 #[test]
@@ -523,6 +563,11 @@ fn this_repository_passes_the_check() {
 #[test]
 fn postgres_import_requires_a_notice_for_a_changed_blob() {
     let repo = main_built_on_upstream();
+    repo.write("connectors/postgres/Dockerfile", "");
+    repo.write(
+        "connectors/postgres/crates/connectors/ndc-postgres/bin/leases.rs",
+        "",
+    );
     let source = "connectors/postgres/Cargo.toml";
     repo.write(source, "[workspace]\n");
     let original = repo.git(&["hash-object", source]);

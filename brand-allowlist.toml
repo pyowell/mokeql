@@ -22,10 +22,10 @@
 # crates/engine/tests/no_upstream_brand.rs.
 
 [[allow]]
-reason = "Apache-2.0 attribution: NOTICE credits the upstream engine, and a vendored script names where it comes from (spec 08, Legal and attribution). LICENSE has no match"
+reason = "Apache-2.0 attribution: NOTICE credits the upstream engine and connectors and links both SQL Server sources, and a vendored script names where it comes from (spec 08, Legal and attribution). LICENSE has no match"
 
 [allow.files]
-"NOTICE" = 5
+"NOTICE" = 8
 "nix/docker-entrypoint.sh" = 2
 
 [[allow]]

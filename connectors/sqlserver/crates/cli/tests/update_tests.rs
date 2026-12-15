@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: use the synthetic connection supplied by the test harness
+// Modified by MokeQL contributors: use the synthetic connection supplied by the test harness
 mod common;
 
 use tokio::fs;

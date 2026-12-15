@@ -3,7 +3,7 @@
 Build from a checkout on a Linux Docker host. The connector is a separate
 process. The engine needs its URL, schema and capabilities in OpenDD.
 There is no published image for this import.
-Review the [open maintenance concerns](../adr/0024-defer-sql-server-verification.md)
+Review the [open maintenance concerns](adr/0024-defer-sql-server-verification.md)
 before considering production use. The pinned version is for qualification.
 
 ## Build an untagged image
@@ -50,8 +50,9 @@ This example runs the engine on the Docker host. Set a nonempty random
 `MOKEQL_SERVICE_TOKEN_SECRET` in the deployment environment and configure
 the same bearer token on the engine's connector link. Keep the connector
 on a private network. The unconfigured SDK allows unauthenticated requests.
-The example uses the current UID to read the mounted directory and limits
-logging because upstream info logs include queries and arguments.
+The example uses the current UID to read the mounted directory and sets
+`RUST_LOG=warn`. The connector omits request bodies, generated SQL and
+arguments from its info logs. Treat database and driver logs as sensitive.
 
 ```sh
 : "${CONNECTION_URI:?required}" "${MOKEQL_SERVICE_TOKEN_SECRET:?required}"
@@ -72,16 +73,16 @@ connector's private network address instead of loopback.
 
 Define scalar representations, object mappings, models and role permissions.
 Expose only the native procedures you intend to authorize via Commands.
-The [test metadata](../../connectors/sqlserver/crates/ndc-sqlserver/tests/engine/metadata.json)
-and [live link setup](../../connectors/sqlserver/crates/ndc-sqlserver/tests/mokeql.rs)
+The [test metadata](../connectors/sqlserver/crates/ndc-sqlserver/tests/engine/metadata.json)
+and [live link setup](../connectors/sqlserver/crates/ndc-sqlserver/tests/mokeql.rs)
 show the pieces. The test's fixed identity and sample database are for tests
 only. Restart with updated configuration and refresh the link after changes.
 
 ## Verify on boat
 
 Run `.github/boat/starts-left` first. From the repository root run
-`.github/boat/run cargo xtask sqlserver`. This runs format, strict
+`.github/boat/run cargo xtask sqlserver-connector`. This runs format, strict
 Clippy, builds, the upstream suite and GraphQL compatibility tests.
 Only the harness accepts the SQL Server Developer image EULA, using a
 disposable database and generated credentials. See the
-[import record](../adr/0029/as-built/311-sqlserver.md) for pins and defaults.
+[import record](adr/0029/as-built/311-sqlserver.md) for pins and defaults.

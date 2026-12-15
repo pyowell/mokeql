@@ -1,4 +1,4 @@
-# MokeQL modified this upstream file: rename the server binary to mokeql-sqlserver and link the pinned SDK command dependencies directly
+# Modified by MokeQL contributors: rename the server binary to mokeql-sqlserver and link the pinned SDK command dependencies directly
 [package]
 name = "ndc-sqlserver"
 version.workspace = true

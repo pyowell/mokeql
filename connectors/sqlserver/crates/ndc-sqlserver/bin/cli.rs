@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: adapt ndc-sdk-rs v0.5.0 default_main.rs (15840777b3700112a508bb116f1131804e800c13) for MOKEQL_* settings, hide the token and reuse the SDK router
+// Modified by MokeQL contributors: adapt ndc-sdk-rs v0.5.0 default_main.rs (15840777b3700112a508bb116f1131804e800c13) for MOKEQL_* settings, hide the token and reuse the SDK router
 use std::path::PathBuf;
 use std::{io, net};
 

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: construct test connections from the harness password
+// Modified by MokeQL contributors: construct test connections from the harness password
 //! Common functions used across test cases.
 
 use std::collections::HashMap;
