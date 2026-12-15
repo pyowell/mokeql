@@ -633,13 +633,28 @@ mod verification;
 
 #[tokio::test]
 async fn a_lifecycle_plugin_disables_both_preview_reads_before_dispatch() {
+    for mut hook in [
+        json!({"pre":"parse",
+            "config":{"request":{"headers":{},"session":{},"rawRequest":{"query":{},"variables":{}}}}}),
+        json!({"pre":"ndcRequest","connectors":["db"],
+            "config":{"request":{"headers":{},"session":{},"ndcRequest":{}}}}),
+        json!({"pre":"ndcResponse","connectors":["db"],
+            "config":{"request":{"headers":{},"session":{},"ndcRequest":{},"ndcResponse":{}}}}),
+    ] {
+        hook["name"] = json!("observe");
+        hook["url"] = json!({"value":"http://127.0.0.1:1/"});
+        check_disabled(hook).await;
+    }
+}
+
+async fn check_disabled(hook: Value) {
     let mut input = graph(false);
-    input["subgraphs"][0]["objects"].as_array_mut().unwrap().push(json!({
-        "kind":"LifecyclePluginHook","version":"v1","definition":{
-            "name":"observe","url":{"value":"http://127.0.0.1:1/"},"pre":"parse",
-            "config":{"request":{"headers":{},"session":{},"rawRequest":{"query":{},"variables":{}}}}
-        }
-    }));
+    input["subgraphs"][0]["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind":"LifecyclePluginHook","version":"v1","definition":hook
+        }));
     let (f, _) = published(input).await;
     for (path, body) in [
         ("/mcp", json!({"target":"reader","method":"tools/list"})),
