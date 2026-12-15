@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: refer to connector packaging RFC 0011 without upstream branding
+// Modified by MokeQL contributors: refer to connector packaging RFC 0011 without upstream branding
 //! Structures that represent the connector metadata definition.
 //!
 //! See connector packaging RFC 0011.

@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: load the unchanged secret module from connection_secret.rs so the boat private-file guard can distinguish Rust source
+// Modified by MokeQL contributors: load the unchanged secret module from connection_secret.rs so the boat private-file guard can distinguish Rust source
 mod configuration;
 pub mod environment;
 mod error;

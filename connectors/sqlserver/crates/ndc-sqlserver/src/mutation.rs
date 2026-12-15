@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: name NDC endpoints without upstream branding
+// Modified by MokeQL contributors: name NDC endpoints without upstream branding and omit request bodies and arguments from logs
 //! Implement the `/mutation` endpoint to run a mutation statement against SQL Server.
 //! See the Native Data Connector Specification for details.
 
@@ -25,10 +25,6 @@ pub async fn mutation(
     let timer = state.metrics.time_mutation_total();
 
     let result = async move {
-        tracing::info!(
-            request_json = serde_json::to_string(&request).unwrap(),
-            request = ?request
-        );
         let plan = async {
             plan_mutation(configuration, state, request).map_err(|err| {
                 record::translation_error(&err, &state.metrics);

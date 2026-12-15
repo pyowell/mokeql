@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: name NDC endpoints without upstream branding
+// Modified by MokeQL contributors: name NDC endpoints without upstream branding
 //! `/capabilities` endpoint for the connector.
 
 use ndc_sdk::models;

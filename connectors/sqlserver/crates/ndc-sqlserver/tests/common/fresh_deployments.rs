@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: display a failed SQL fixture path directly for strict clippy
+// Modified by MokeQL contributors: display a failed SQL fixture path directly for strict clippy
 use crate::common::configuration;
 use crate::common::database;
 use std::fs;

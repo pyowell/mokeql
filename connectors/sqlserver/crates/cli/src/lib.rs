@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: initialize local MokeQL metadata, image reference and update command
+// Modified by MokeQL contributors: initialize local MokeQL metadata, image reference and update command
 mod metadata;
 
 use std::fs;

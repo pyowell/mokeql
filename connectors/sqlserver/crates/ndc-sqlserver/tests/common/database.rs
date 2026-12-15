@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: use the generated test password for isolated mutation databases
+// Modified by MokeQL contributors: use the generated test password for isolated mutation databases
 //! Functions used to create and teardown test databases. Use via helpers in `mod.rs` rather
 //! than directly.
 

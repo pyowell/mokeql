@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: dispatch through the local SDK CLI with MokeQL environment names
+// Modified by MokeQL contributors: dispatch through the local SDK CLI with MokeQL environment names
 mod cli;
 
 use std::process::ExitCode;

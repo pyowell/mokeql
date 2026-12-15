@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: name NDC endpoints without upstream branding and correct the database name
+// Modified by MokeQL contributors: name NDC endpoints without upstream branding, correct the database name and log error categories without payloads
 //! This defines a `Connector` implementation for SQL Server.
 //!
 //! The routes are defined here.
@@ -176,17 +176,15 @@ impl connector::Connector for SQLServer {
         configuration: &Self::Configuration,
     ) -> Result<JsonResponse<models::SchemaResponse>> {
         schema::get_schema(configuration)
-            .map_err(|err| {
+            .inspect_err(|_| {
                 tracing::error!(
                     meta.signal_type = "log",
                     event.domain = "ndc",
                     event.name = "Schema error",
                     name = "Schema error",
-                    body = %err,
                     error = true,
                     "Schema error",
                 );
-                err
             })
             .map(Into::into)
     }
@@ -225,17 +223,15 @@ impl connector::Connector for SQLServer {
     ) -> Result<JsonResponse<models::MutationResponse>> {
         mutation::mutation(configuration, state, request)
             .await
-            .map_err(|err| {
+            .inspect_err(|_| {
                 tracing::error!(
                     meta.signal_type = "log",
                     event.domain = "ndc",
                     event.name = "Mutation error",
                     name = "Mutation error",
-                    body = %err,
                     error = true,
                     "Mutation error",
                 );
-                err
             })
     }
 
@@ -250,17 +246,15 @@ impl connector::Connector for SQLServer {
     ) -> Result<JsonResponse<models::QueryResponse>> {
         query::query(configuration, state, query_request)
             .await
-            .map_err(|err| {
+            .inspect_err(|_| {
                 tracing::error!(
                     meta.signal_type = "log",
                     event.domain = "ndc",
                     event.name = "Query error",
                     name = "Query error",
-                    body = %err,
                     error = true,
                     "Query error",
                 );
-                err
             })
     }
 }

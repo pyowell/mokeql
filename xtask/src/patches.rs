@@ -26,7 +26,6 @@ mod domain_names;
 mod old_session_variables;
 mod plugin_auth_header;
 mod role_names;
-mod sqlserver;
 mod titles;
 
 /// The decision this module implements.
@@ -133,17 +132,10 @@ pub fn run(mode: Mode) -> Result<(), String> {
     let base = read_base(root)?;
     let files = repository_files(root)?;
     let (notices, mut problems) = find_notices(root, &files);
-    if root.join("connectors/sqlserver").is_dir() {
-        for &file in sqlserver::FILES {
-            if !notices.contains_key(file) {
-                problems.push(format!(
-                    "`{file}`: missing SQL Server import or modification notice"
-                ));
-            }
-        }
-    }
     let mut rendered = render(&base, &notices);
-    postgres_notices(root, &files, &mut rendered)?;
+    for import in [POSTGRES, SQLSERVER] {
+        connector_notices(root, &files, &mut rendered, &import)?;
+    }
 
     let path = root.join(PATCH_LIST);
     let current = fs::read_to_string(&path).unwrap_or_default();
@@ -203,37 +195,24 @@ pub fn run(mode: Mode) -> Result<(), String> {
     }
 }
 
-// This is a separate source import. Keep its notices out of the engine
-// split-base comparison, including the check for spurious engine notices.
-fn postgres_notices(root: &Path, files: &[String], out: &mut String) -> Result<(), String> {
-    const PREFIX: &str = "connectors/postgres/";
-    const MANIFEST: &str = "xtask/postgres-v3.1.1";
-    const MODIFIED: &str = "Modified by MokeQL contributors:";
-    let paths: Vec<_> = files
-        .iter()
-        .filter(|p| p.starts_with(PREFIX))
-        .map(String::as_str)
-        .collect();
-    if paths.is_empty() && !root.join(MANIFEST).exists() {
-        return Ok(());
-    }
+// Connector imports have their own base blobs and notice marker. They are
+// independent of the engine split, even in a checkout without Git history.
+struct ConnectorImport {
+    name: &'static str,
+    prefix: &'static str,
+    manifest: &'static str,
+    extra_sources: &'static str,
+    additions: &'static [&'static str],
+    section: &'static str,
+}
 
-    // Git blob ID and upstream path, optionally followed by " -> destination"
-    // for a rename or " -> -" for an intentional omission. No network access.
-    let manifest =
-        fs::read_to_string(root.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?;
-    let mut originals = BTreeMap::new();
-    for line in manifest.lines() {
-        let (blob, source) = line
-            .split_once(' ')
-            .ok_or_else(|| format!("invalid entry in {MANIFEST}"))?;
-        let path = source.split_once(" -> ").map_or(source, |(_, to)| to);
-        if path != "-" && originals.insert(format!("{PREFIX}{path}"), blob).is_some() {
-            return Err(format!("{MANIFEST}: duplicate path {path}"));
-        }
-    }
-
-    out.push_str("\n## Vendored Postgres connector\n\n\
+const POSTGRES: ConnectorImport = ConnectorImport {
+    name: "Postgres",
+    prefix: "connectors/postgres/",
+    manifest: "xtask/postgres-v3.1.1",
+    extra_sources: "",
+    additions: &["Dockerfile", "crates/connectors/ndc-postgres/bin/leases.rs"],
+    section: "\n## Vendored Postgres connector\n\n\
         [The v3.1.1 manifest](xtask/postgres-v3.1.1) records every upstream Git blob, \
         marking the rename with an arrow and 77 omissions with `-> -`. \
         These are upstream deployment, release, monitoring, benchmark and development tooling \
@@ -242,26 +221,88 @@ fn postgres_notices(root: &Path, files: &[String], out: &mut String) -> Result<(
         MokeQL adds `Dockerfile` and `crates/connectors/ndc-postgres/bin/leases.rs` \
         for private, backend-bound transaction temp tables. \
         The Rust qualification task, engine transport and service tests live outside the import.\n\n\
-        | File | Change |\n|---|---|\n");
+        | File | Change |\n|---|---|\n",
+};
+
+const SQLSERVER: ConnectorImport = ConnectorImport {
+    name: "SQL Server",
+    prefix: "connectors/sqlserver/",
+    manifest: "xtask/sqlserver-v2.0.2",
+    // SDK v0.5.0 is a separate import, not part of the SQL Server tag.
+    extra_sources: "c6bbb20283e8abfa929b25804f1a67a7170f488b crates/sdk/src/default_main.rs -> crates/ndc-sqlserver/bin/cli.rs",
+    additions: &[
+        "Dockerfile",
+        "Dockerfile.dockerignore",
+        "LICENSE.txt",
+        "crates/cli/tests/command.rs",
+        "crates/ndc-sqlserver/tests/command.rs",
+        "crates/ndc-sqlserver/tests/engine/auth.json",
+        "crates/ndc-sqlserver/tests/engine/metadata.json",
+        "crates/ndc-sqlserver/tests/mokeql.rs",
+    ],
+    section: "\n## Vendored SQL Server connector\n\n\
+        [The v2.0.2 manifest](xtask/sqlserver-v2.0.2) records every upstream Git blob, \
+        marking the rename of `secret.rs` to `connection_secret.rs` with an arrow \
+        and omissions with `-> -`. MokeQL also adapts the SDK v0.5.0 command line \
+        and adds `LICENSE.txt`, `Dockerfile`, `Dockerfile.dockerignore`, two CLI tests, \
+        the GraphQL test and its auth and metadata fixtures. The Rust qualification \
+        task lives outside the import.\n\n\
+        | File | Change |\n|---|---|\n",
+};
+
+fn connector_notices(
+    root: &Path,
+    files: &[String],
+    out: &mut String,
+    import: &ConnectorImport,
+) -> Result<(), String> {
+    const MODIFIED: &str = "Modified by MokeQL contributors:";
+    let prefix = import.prefix;
+    let manifest_path = import.manifest;
+    let paths: Vec<_> = files
+        .iter()
+        .filter(|p| p.starts_with(prefix))
+        .map(String::as_str)
+        .collect();
+    if paths.is_empty() && !root.join(manifest_path).exists() {
+        return Ok(());
+    }
+
+    // Git blob ID and upstream path, optionally followed by " -> destination"
+    // for a rename or " -> -" for an intentional omission. No network access.
+    let manifest = fs::read_to_string(root.join(manifest_path))
+        .map_err(|e| format!("{manifest_path}: {e}"))?;
+    // Local additions must be present too, but have no upstream blob to compare.
+    let mut expected: BTreeMap<_, _> = import
+        .additions
+        .iter()
+        .map(|path| (format!("{prefix}{path}"), None))
+        .collect();
+    for line in manifest.lines().chain(import.extra_sources.lines()) {
+        let (blob, source) = line
+            .split_once(' ')
+            .ok_or_else(|| format!("invalid entry in {manifest_path}"))?;
+        let path = source.split_once(" -> ").map_or(source, |(_, to)| to);
+        if path != "-"
+            && expected
+                .insert(format!("{prefix}{path}"), Some(blob))
+                .is_some()
+        {
+            return Err(format!("{manifest_path}: duplicate path {path}"));
+        }
+    }
+
+    out.push_str(import.section);
     // Batch file names to stay below the OS argument limit.
     for chunk in paths.chunks(128) {
         let mut args = vec!["hash-object", "--no-filters", "--"];
         args.extend_from_slice(chunk);
         let hashes = String::from_utf8(git(root, &args)?).map_err(|e| e.to_string())?;
         for (&path, hash) in chunk.iter().zip(hashes.lines()) {
-            let Some(original) = originals.remove(path) else {
-                if matches!(
-                    path,
-                    "connectors/postgres/Dockerfile"
-                        | "connectors/postgres/crates/connectors/ndc-postgres/bin/leases.rs"
-                ) {
-                    continue;
-                }
-                return Err(format!(
-                    "{path}: unrecorded addition to the Postgres import"
-                ));
-            };
-            if hash == original {
+            let original = expected.remove(path).ok_or_else(|| {
+                format!("{path}: unrecorded addition to the {} import", import.name)
+            })?;
+            if original.is_none_or(|blob| hash == blob) {
                 continue;
             }
             let head = read_head(&root.join(path)).unwrap_or_default();
@@ -272,13 +313,13 @@ fn postgres_notices(root: &Path, files: &[String], out: &mut String) -> Result<(
                 .map(|(_, reason)| reason.trim_end_matches("-->").trim())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    format!("{path}: differs from v3.1.1 without a modification notice")
+                    format!("{path}: differs from its upstream blob without a modification notice")
                 })?;
             let _ = writeln!(out, "| `{path}` | {} |", reason.replace('|', "\\|"));
         }
     }
-    if let Some(path) = originals.keys().next() {
-        return Err(format!("{path}: missing from the Postgres import"));
+    if let Some(path) = expected.keys().next() {
+        return Err(format!("{path}: missing from the {} import", import.name));
     }
     Ok(())
 }
@@ -480,10 +521,7 @@ fn upstream_problems(
     let (moved, moved_to) = moved_problems(root, base, &upstream, notices)?;
     problems.extend(moved);
     for file in notices.keys() {
-        if !upstream.contains(file)
-            && !moved_to.contains(file.as_str())
-            && !sqlserver::FILES.contains(&file.as_str())
-        {
+        if !upstream.contains(file) && !moved_to.contains(file.as_str()) {
             problems.push(format!(
                 "`{file}` carries the MokeQL notice but is not an upstream file at {base}: \
                  remove the notice (only upstream files carry it)"

@@ -1,17 +1,22 @@
 name: SQL Server connector
+
 on:
   pull_request:
     paths:
       - 'connectors/sqlserver/**'
       - 'xtask/src/sqlserver.rs'
-      - '.github/workflows/sqlserver.yml'
+      - '.github/boat/setup'
+      - '.github/workflows/sqlserver-connector.yml'
+
 permissions:
   contents: read
+
 concurrency:
-  group: sqlserver-${{ github.event.pull_request.number }}
+  group: sqlserver-connector-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+
 jobs:
-  sqlserver:
+  qualify:
     if: github.repository == 'pyowell/mokeql' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: boat-large
     timeout-minutes: 45
@@ -21,5 +26,4 @@ jobs:
           persist-credentials: false
       - run: .github/boat/wait-for-restore
       - run: .github/boat/setup
-      - name: Format, lint, build and test against SQL Server and MokeQL
-        run: cargo xtask sqlserver
+      - run: cargo xtask sqlserver-connector

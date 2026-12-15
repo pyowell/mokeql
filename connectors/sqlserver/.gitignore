@@ -1,2 +1,2 @@
-# MokeQL modified this upstream file: rely on repository ignores and keep temporary mutation test configurations private
+# Modified by MokeQL contributors: rely on repository ignores and keep temporary mutation test configurations private
 /static/tests/temp-deploys/

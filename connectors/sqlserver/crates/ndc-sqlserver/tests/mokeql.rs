@@ -1,4 +1,5 @@
-//! Public GraphQL requests against the two real binaries and the boat Chinook database.
+//! Public GraphQL requests against the two real binaries and an isolated Chinook database.
+pub mod common;
 use std::time::Duration;
 
 use anyhow::{bail, Result};
@@ -54,18 +55,25 @@ async fn graphql(client: &Client, query: &str, data: Value) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn chinook_through_mokeql() -> Result<()> {
     let client = Client::builder().timeout(Duration::from_secs(15)).build()?;
-    let _connector = start(
+    let deployment = common::fresh_deployments::FreshDeployment::create(
+        common::database::MSSQLDatabaseConfig::original_db_config(),
+        "static/tests",
+        vec![],
+    )
+    .await?;
+    let log_path = "../../target/chinook-connector.log";
+    let log = std::fs::File::create(log_path)?;
+    let mut connector = start(
         &client,
         Command::new(env!("CARGO_BIN_EXE_mokeql-sqlserver"))
             .env_clear()
-            .env(
-                "CONNECTION_URI",
-                std::env::var("MOKEQL_TEST_SQLSERVER_URI")?,
-            )
-            .env("RUST_LOG", "warn")
+            .env("CONNECTION_URI", &deployment.connection_uri)
+            .env("RUST_LOG", "info")
+            .stdout(log.try_clone()?)
+            .stderr(log)
             .env("MOKEQL_CONFIGURATION_DIRECTORY", "../../static")
             .env("MOKEQL_CONNECTOR_HOST", "127.0.0.1")
             .env("MOKEQL_CONNECTOR_PORT", CONNECTOR_PORT)
@@ -144,5 +152,19 @@ async fn chinook_through_mokeql() -> Result<()> {
         "{ artists(where: {ArtistId: {_eq: 9001}}) { Name } }",
         json!({"artists": [{"Name": "Test Quartet"}]}),
     )
-    .await
+    .await?;
+
+    connector.kill().await?;
+    let logs = std::fs::read_to_string(log_path)?;
+    assert!(logs.contains("Starting server on"));
+    for sensitive in [
+        "Test Quartet",
+        "QueryRequest",
+        "MutationRequest",
+        "Generated SQL",
+        "SELECT ",
+    ] {
+        assert!(!logs.contains(sensitive), "connector logged {sensitive}");
+    }
+    Ok(())
 }
