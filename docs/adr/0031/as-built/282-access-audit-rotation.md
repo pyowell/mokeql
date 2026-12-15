@@ -70,15 +70,17 @@ one log and a 32-byte checkpoint per record. The new reader used full
 sealed segments with an empty open pair. Times exclude fixture generation
 and completion of background verification. They include the foreground
 verification of the newest frame. The samples describe warm storage
-with an empty open segment. The 794 ms startup on `0039c584c` was
-observed on a different machine. Its cause was not isolated.
+with an empty open segment. The runs used different machines. The two
+slow 16 GiB startups have no isolated cause. On `f99512c82` the test
+asserted exactly one foreground frame read per load and reload at every
+size. This bounds the work. Storage latency can still vary.
 
-| JSONL | Previous load / reload (ms) | During implementation (ms) | Reviewed head `0039c584c` (ms) |
-| --- | ---: | ---: | ---: |
-| 4 MiB | 11.35 / 11.22 | 2.15 / 0.83 | 7.15 / 2.60 |
-| 64 MiB | 171.30 / 178.30 | 1.17 / 0.98 | 4.96 / 2.93 |
-| 512 MiB | 1366.35 / 1449.53 | 1.05 / 1.81 | 4.77 / 7.02 |
-| 16 GiB | unmeasured | 1.51 / 1.57 | 794.40 / 2.80 |
+| JSONL | Previous load / reload (ms) | During implementation (ms) | Reviewed `0039c584c` (ms) | Revised `f99512c82` (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 4 MiB | 11.35 / 11.22 | 2.15 / 0.83 | 7.15 / 2.60 | 4.95 / 1.52 |
+| 64 MiB | 171.30 / 178.30 | 1.17 / 0.98 | 4.96 / 2.93 | 4.67 / 2.07 |
+| 512 MiB | 1366.35 / 1449.53 | 1.05 / 1.81 | 4.77 / 7.02 | 3.83 / 3.35 |
+| 16 GiB | unmeasured | 1.51 / 1.57 | 794.40 / 2.80 | 266.68 / 1.71 |
 
 The last row contains 134,217,728 records. At the measured 512 MiB rate
 the previous scan would take about 44 to 46 seconds (extrapolation,
@@ -90,3 +92,23 @@ On `0039c584c`, eight concurrent writers committed 339.8 appends/s
 284.7 and 389.2 appends/s. Each arm used a fresh pair, 2,000 records
 and one rotation. The paired HTTP test measured GraphQL `__typename`
 at 252 / 521 µs off, 3,542 / 7,630 µs on and 295 / 543 µs off again.
+
+On `f99512c82`, the same direct append test used a 2 KiB synthetic
+model name and one outstanding request per writer. Eight writers
+achieved lower throughput and higher latency than both serial controls.
+
+| Writers | Appends/s | Append p50 / p99 (ms) |
+| ---: | ---: | ---: |
+| 1 | 329.6 | 2.51 / 9.23 |
+| 8 | 299.8 | 21.50 / 110.90 |
+| 1 (repeat) | 370.0 | 2.24 / 10.36 |
+
+The paired HTTP test rotated three listeners in one binary with
+100 warmups and 2,000 measured responses per workload and arm.
+Both model reads used a synthetic connector.
+
+| Client p50 / p99 (µs) on `f99512c82` | Off | On | Second off control |
+| --- | ---: | ---: | ---: |
+| GraphQL `__typename` | 180 / 646 | 3,408 / 30,765 | 188 / 491 |
+| GraphQL `notes` | 338 / 722 | 3,274 / 10,616 | 346 / 847 |
+| MCP `query_notes` | 295 / 698 | 3,396 / 24,245 | 305 / 737 |
