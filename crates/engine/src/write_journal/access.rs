@@ -327,6 +327,8 @@ pub(super) fn warn(source: &'static str, message: &'static str) {
 #[cfg(all(test, unix))]
 mod tests;
 
-// G3 is internal until the private preview listener binds it (G4).
-#[allow(dead_code)]
+#[cfg_attr(
+    not(all(unix, any(test, feature = "private-preview"))),
+    allow(dead_code)
+)]
 pub(crate) mod preview;

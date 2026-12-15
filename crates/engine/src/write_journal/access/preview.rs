@@ -24,10 +24,14 @@ pub(crate) struct Request<'a> {
     pub role: &'a str,
     pub target: &'a str,
     pub grant_id: &'a str,
+    pub ticket: &'a str,
+    pub expires_at_ms: u64,
+    pub certificate_sha256: [u8; 32],
     pub grant_digest: [u8; 32],
     pub metadata_version: u64,
     pub release_digest: [u8; 32],
     pub operation: Operation,
+    pub deadline: tokio::time::Instant,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -47,6 +51,8 @@ pub(crate) enum Reason {
 pub(crate) enum Stop {
     Denied(Reason),
     Timeout,
+    // G5 deferred reads use this on execution failure.
+    #[cfg_attr(not(test), allow(dead_code))]
     Failed(Reason),
     Cancelled,
 }
@@ -93,6 +99,9 @@ struct AttemptLine {
     target: Option<Subject>,
     target_role: Option<String>,
     grant_id: String,
+    ticket: String,
+    expires_at_ms: u64,
+    certificate_sha256: [u8; 32],
     grant_digest: [u8; 32],
     metadata_version: u64,
     release_digest: [u8; 32],
@@ -143,14 +152,20 @@ impl Journal {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn write_metrics(&self, out: &mut String) {
         self.writer.write_metrics(out);
     }
 
     pub(crate) async fn begin(&self, request: &Request<'_>) -> Result<Attempt<'_>, Denied> {
-        if ![request.role, request.target, request.grant_id]
-            .into_iter()
-            .all(Principal::valid_part)
+        if ![
+            request.role,
+            request.target,
+            request.grant_id,
+            request.ticket,
+        ]
+        .into_iter()
+        .all(Principal::valid_part)
         {
             self.refuse(
                 Early::Policy,
@@ -162,6 +177,7 @@ impl Journal {
         }
         let mut attempt = Attempt {
             state: State::Ready,
+            deadline: request.deadline,
             writer: &self.writer,
             record: AttemptLine {
                 timestamp_ms: now(),
@@ -174,6 +190,9 @@ impl Journal {
                 target: None,
                 target_role: None,
                 grant_id: request.grant_id.into(),
+                ticket: request.ticket.into(),
+                expires_at_ms: request.expires_at_ms,
+                certificate_sha256: request.certificate_sha256,
                 grant_digest: request.grant_digest,
                 metadata_version: request.metadata_version,
                 release_digest: request.release_digest,
@@ -196,6 +215,7 @@ enum State {
 #[must_use]
 pub(crate) struct Attempt<'a> {
     state: State,
+    deadline: tokio::time::Instant,
     writer: &'a Writer,
     record: AttemptLine,
 }
@@ -350,7 +370,13 @@ impl<'a> Attempt<'a> {
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if !matches!(self.state, State::Closed) {
-            self.set(Event::Stopped(Stop::Cancelled));
+            self.set(Event::Stopped(
+                if tokio::time::Instant::now() >= self.deadline {
+                    Stop::Timeout
+                } else {
+                    Stop::Cancelled
+                },
+            ));
             let _ = self.submit();
         }
     }
@@ -358,3 +384,18 @@ impl Drop for Attempt<'_> {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+// The refusal budget belongs to the process and its timer outlives a journal.
+// Give each refusal test exclusive use through runtime shutdown.
+#[cfg(all(test, unix))]
+pub(crate) fn isolated_node(test: impl Future<Output = ()>) {
+    static NODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _exclusive = NODE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(test);
+}

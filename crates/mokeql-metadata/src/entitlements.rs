@@ -105,7 +105,7 @@ impl std::fmt::Debug for Api {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 enum BearerToken {
     ValueFromEnv(String),
@@ -161,6 +161,12 @@ impl Api {
             );
         }
         Ok(())
+    }
+
+    /// The issuer authority must share neither destination nor credential
+    /// reference with the membership authority. Never read or expose a token.
+    pub fn independent_of(&self, other: &Self) -> bool {
+        self.url.0 != other.url.0 && self.bearer_token != other.bearer_token
     }
 
     pub fn url(&self) -> &SerializableUrl {

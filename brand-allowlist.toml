@@ -96,6 +96,8 @@ reason = "Phase B (spec 08, Crate and module names): files whose only matches ar
 "crates/engine/src/state.rs" = 4
 # One internal auth-core import for per-role catalog discovery during offline review (#286).
 "crates/engine/src/state/entitlements/release/diff.rs" = 1
+# One internal auth-core import for constructing the two preview Sessions (#291).
+"crates/engine/src/state/entitlements/preview/operator.rs" = 1
 "crates/engine/src/types.rs" = 1
 # One internal auth-core import for the verified Principal and Role (ADR 0030).
 "crates/engine/src/write_journal.rs" = 1

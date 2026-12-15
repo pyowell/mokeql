@@ -193,6 +193,20 @@ impl EntitlementStage {
 }
 
 impl ResolvedAuthConfig {
+    /// The private listener verifies the resource token before intent.
+    /// Only after acknowledgement may it enter the ordinary audited stage.
+    pub async fn resolve_preview_operator(
+        &self,
+        identity: &mut Identity,
+        digest: [u8; 32],
+    ) -> Result<(), Denied> {
+        self.entitlements
+            .as_ref()
+            .ok_or(Denied::Invalid)?
+            .apply(identity, Some(TokenMarker::Jwt(digest)))
+            .await
+    }
+
     /// A subject-only index cannot distinguish two verifying authorities.
     pub fn entitlement_issuer(&self) -> Result<String, &'static str> {
         use super::{AuthConfig, AuthModeConfig, AuthModeConfigV3};

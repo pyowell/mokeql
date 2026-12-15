@@ -1,9 +1,9 @@
-// MokeQL modified this upstream file: builds the MCP catalog and optional result cache beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext; binds entitlement sources before publication
+// MokeQL modified this upstream file: builds the MCP catalog and optional result cache beside the JSON:API catalog, and the tier 1 caches beside the schema they belong to (ADR 0015); builds the NDC request coalescing flights into the HttpContext; binds entitlement sources before publication and exports the private preview listener
 mod entitlements;
 use crate::{EngineState, StartupError};
 pub(crate) use authn::ResolvedAuthConfig;
 use engine_types::{ExposeInternalErrors, HttpContext};
-pub use entitlements::{issuer_lookup, release};
+pub use entitlements::{issuer_lookup, preview, release};
 use hasura_authn as authn;
 use std::fmt::Display;
 use std::path::Path;

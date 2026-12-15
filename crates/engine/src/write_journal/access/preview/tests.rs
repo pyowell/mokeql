@@ -37,6 +37,10 @@ fn request(operator: &Principal) -> Request<'_> {
         role: "reviewer",
         target: "employee",
         grant_id: "grant-7",
+        ticket: "OPS-7",
+        expires_at_ms: 123456,
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+        certificate_sha256: [7; 32],
         grant_digest: [1; 32],
         metadata_version: 12,
         release_digest: [2; 32],
@@ -53,6 +57,9 @@ async fn intent_precedes_verification_and_a_denied_attempt_survives_restart() {
     let intent = pair.lines();
     assert_eq!(intent.len(), 1);
     assert_eq!(intent[0]["phase"], "intent");
+    assert_eq!(intent[0]["certificate_sha256"], json!(vec![7u8; 32]));
+    assert_eq!(intent[0]["ticket"], "OPS-7");
+    assert_eq!(intent[0]["expires_at_ms"], 123456);
     assert_eq!(
         intent[0]["operator"],
         json!({"issuer":"directory","subject":"operator"})
@@ -77,8 +84,12 @@ async fn intent_precedes_verification_and_a_denied_attempt_survives_restart() {
     assert_eq!(lines[1]["models"], json!([]));
 }
 
-#[tokio::test]
-async fn a_flood_shares_ten_slots_then_one_identity_free_summary_even_if_traffic_stops() {
+#[test]
+fn a_flood_shares_ten_slots_then_one_identity_free_summary_even_if_traffic_stops() {
+    isolated_node(check_flood());
+}
+
+async fn check_flood() {
     let pair = Pair::new();
     let journal = Arc::new(pair.open());
     let operator = Principal::from_verified("directory", "private").unwrap();
@@ -221,6 +232,23 @@ async fn a_fault_before_dispatch_prevents_the_read_and_a_fault_after_it_withhold
             if before { "target_lookup" } else { "models" }
         );
     }
+}
+
+#[tokio::test]
+async fn a_dropped_attempt_after_its_deadline_records_timeout() {
+    let pair = Pair::new();
+    let journal = pair.open();
+    let operator = Principal::from_verified("directory", "operator").unwrap();
+    let mut request = request(&operator);
+    request.deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let attempt = journal.begin(&request).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    drop(attempt);
+    tokio::time::resume();
+    // Wait for the same writer to acknowledge a later intent.
+    let _later = journal.begin(&request).await.unwrap();
+    assert_eq!(pair.lines()[1]["outcome"], "timeout");
 }
 
 #[tokio::test]

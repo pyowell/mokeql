@@ -6,6 +6,9 @@ use crate::{
     write_journal::access::preview::{Denied as Refused, Journal, Reason, Request, Stop},
 };
 
+#[cfg(all(unix, any(test, feature = "private-preview")))]
+use crate::write_journal::access::preview::Operation;
+
 // Bind only a fresh raw adapter. Neither the live cache nor the access
 // observer implements this trait, even when accessAudit is configured.
 pub(super) trait RawSource: EntitlementResolver + 'static {}
@@ -18,7 +21,69 @@ pub(super) struct Target {
     generation: u64,
 }
 
+pub struct Generation {
+    auth: super::ResolvedAuthConfig,
+    digest: String,
+    target: Target,
+    api: Option<mokeql_metadata::entitlements::Api>,
+}
+
+impl Generation {
+    pub(super) fn new(
+        auth: super::ResolvedAuthConfig,
+        digest: String,
+        target: Target,
+        source: super::Source,
+    ) -> Self {
+        let api = match source {
+            super::Source::Api(api) => Some(api),
+            _ => None,
+        };
+        Self {
+            auth,
+            digest,
+            target,
+            api,
+        }
+    }
+
+    pub(super) fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
 impl Target {
+    pub(super) fn bind(
+        provider: &Provider,
+        metadata: &metadata_resolve::Metadata,
+        issuer: String,
+        grants: &super::Grants,
+        generation: u64,
+    ) -> anyhow::Result<Self> {
+        use super::{Source, limits};
+        let limits = limits(provider);
+        Ok(match &provider.source {
+            Source::File { .. } => Self::new(
+                super::FileSource {
+                    issuer,
+                    users: grants.clone(),
+                },
+                provider,
+                generation,
+            )?,
+            Source::Api(api) => Self::new(
+                super::api::Endpoint::new(api, issuer, provider, limits)?,
+                provider,
+                generation,
+            )?,
+            Source::Model(model) => Self::new(
+                super::model::Database::new(metadata, model, issuer, provider, limits)?,
+                provider,
+                generation,
+            )?,
+        })
+    }
+
     pub(super) fn new(
         source: impl RawSource,
         provider: &Provider,
@@ -39,15 +104,15 @@ impl Target {
 
     /// G4 supplies the ordinary operator stage and both issuer checks.
     /// G5 supplies the two-plan model union and a deferred, buffered read.
-    pub(super) async fn run<T, V, R, F>(
+    pub(super) async fn run<T, V, R, F, O>(
         &self,
         journal: &Journal,
         request: Request<'_>,
         verify: impl FnOnce() -> V,
-        plan: impl FnOnce(VerifiedIdentity, Variables) -> (Vec<String>, Result<R, Stop>),
+        plan: impl FnOnce(O, VerifiedIdentity, Variables) -> (Vec<String>, Result<R, Stop>),
     ) -> Result<T, Refused>
     where
-        V: Future<Output = Result<(VerifiedIdentity, VerifiedIdentity), Stop>>,
+        V: Future<Output = Result<(VerifiedIdentity, VerifiedIdentity, O), Stop>>,
         R: FnOnce() -> F,
         F: Future<Output = Result<T, Stop>>,
     {
@@ -56,11 +121,11 @@ impl Target {
             attempt.stop(Stop::Denied(Reason::Reload)).await?;
             return Err(Refused);
         }
-        let target = match verify().await {
-            Ok((operator, target))
+        let (target, session) = match verify().await {
+            Ok((operator, target, session))
                 if operator.principal == *request.operator && operator.tenant == target.tenant =>
             {
-                target
+                (target, session)
             }
             result => {
                 attempt
@@ -101,10 +166,23 @@ impl Target {
             }
         };
         // Preserve already-resolved dependencies even on a planning denial.
-        let (models, read) = plan(target, values);
+        let (models, read) = plan(session, target, values);
         attempt.dispatch(models, read).await
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(unix, any(test, feature = "private-preview")))]
+mod deployment;
+#[cfg(all(unix, any(test, feature = "private-preview")))]
+mod gateway;
+#[cfg(all(unix, any(test, feature = "private-preview")))]
+mod operator;
+#[cfg(all(unix, any(test, feature = "private-preview")))]
+mod transport;
+#[cfg(all(test, unix))]
+mod transport_tests;
+#[cfg(all(unix, any(test, feature = "private-preview")))]
+pub use deployment::Listener;

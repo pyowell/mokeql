@@ -147,17 +147,16 @@ impl Attempt {
 
     /// The borrow holds the publication read lock through the synchronous
     /// handoff. Never perform I/O, wait or re-enter the publisher here.
-    pub(crate) fn dispatch(&self, handoff: impl FnOnce()) -> Review<()> {
+    pub(crate) fn dispatch<T>(&self, handoff: impl FnOnce() -> T) -> Review<T> {
         let active = self.active.borrow();
         if !*active || active.has_changed() {
             return Err("preview denied");
         }
         self.check_expiry()?;
-        handoff();
-        Ok(())
+        Ok(handoff())
     }
 
-    pub(crate) fn release(self, handoff: impl FnOnce()) -> Review<()> {
+    pub(crate) fn release<T>(self, handoff: impl FnOnce() -> T) -> Review<T> {
         self.dispatch(handoff)
     }
 }

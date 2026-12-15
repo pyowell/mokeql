@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4), and exposes the write journal
+// MokeQL modified this upstream file: adds the /mcp route; adds admission control on the request routes (ADR 0020); serves through hyper-util with a connection bound per node (ADR 0020, section 4), and exposes the write journal and private preview listener
 mod admission_control;
 mod cors;
 pub mod internal_flags;
@@ -23,7 +23,7 @@ pub use serve::{
     HTTP2_MAX_CONCURRENT_STREAMS, REFUSED_CONNECTION_TIMEOUT, node_connection_bound,
     parse_max_connections, serve,
 };
-pub use state::{build_state, issuer_lookup, print_warnings, release, resolve_metadata};
+pub use state::{build_state, issuer_lookup, preview, print_warnings, release, resolve_metadata};
 pub use types::{EngineState, RequestType, StartupError};
 
 // This is set by the build.rs script.
