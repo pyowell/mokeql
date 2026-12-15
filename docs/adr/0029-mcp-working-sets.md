@@ -440,3 +440,4 @@ Proposals only. Filing awaits Paul's approval.
 ## Notes as built
 
 - [As built: working-set owner lifetime](0029/as-built/295-owner-lifetime.md)
+- [As built: bounded owner-node working-set store](0029/as-built/296-owner-node-store.md)
