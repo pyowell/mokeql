@@ -83,3 +83,35 @@ async fn api_probes_require_exact_rows_and_a_real_not_found_response() {
         peer.abort();
     }
 }
+
+#[tokio::test]
+async fn only_a_pinned_provider_can_supply_a_preview_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, auth, _) = review_files(dir.path(), &json!({"file":{"path":"members"}}));
+    let members = dir.path().join("members");
+    fs::write(&members, r#"{"reader":[{"id":"reviewed"}]}"#).unwrap();
+    let pin = dir.path().join("pin");
+    let digest = Release::candidate(&path).unwrap().digest;
+    fs::write(&pin, &digest).unwrap();
+    let input = fs::read_to_string(&path).unwrap();
+    let config = fs::read_to_string(auth).unwrap();
+    let load = |approval: Option<&Path>| {
+        let mut preview = None;
+        EngineState::from_metadata_at(
+            &input,
+            Publication::new(&path, approval).capture(&mut preview),
+            &config,
+            &metadata_resolve::configuration::Configuration::default(),
+            engine_types::ExposeInternalErrors::Censor,
+            mokeql_brand::AUTH_MODE_HEADER.into(),
+            1_000_000,
+            false,
+        )?;
+        Ok::<_, anyhow::Error>(preview)
+    };
+    assert!(load(None).unwrap().is_none());
+    let reviewed = load(Some(&pin)).unwrap().unwrap();
+    assert_eq!(reviewed.digest(), digest);
+    fs::write(&members, "{}").unwrap();
+    assert!(load(Some(&pin)).is_err());
+}

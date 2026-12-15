@@ -1,4 +1,4 @@
-// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008), with opt-in role labels on result-cache metrics (ADR 0020); resolves entitlement files relative to metadata
+// MokeQL modified this upstream file: the auth mode header defaults to X-MokeQL-Auth-Mode, from mokeql-brand; names the command mokeql in --help and --version; adds the migrate subcommand; serves the /mcp route; adds admission control (ADR 0020) and its settings --max-in-flight, --max-queued and --max-queue-wait-ms; serves through hyper-util with a connection bound per node, --max-connections (ADR 0020, section 4); configures request coalescing with --coalesce (ADR 0018) and result caching with --cache (ADR 0008), with opt-in role labels on result-cache metrics (ADR 0020); resolves entitlement files relative to metadata and opts HTTP startup into private preview
 use clap::builder::{OsStringValueParser, TypedValueParser as _};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use engine::{
@@ -260,6 +260,13 @@ async fn main() {
 }
 
 fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupError> {
+    load_state_for_http(server, None)
+}
+
+fn load_state_for_http(
+    server: &ServerOptions,
+    preview: Option<&mut Option<engine::preview::Generation>>,
+) -> Result<engine::EngineState, StartupError> {
     let metadata_resolve_configuration = metadata_resolve::configuration::Configuration {
         unstable_features: resolve_unstable_features(&server.unstable_features),
     };
@@ -279,6 +286,9 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
         &server.metadata_path,
         server.approved_release_file.as_deref(),
     );
+    if let Some(slot) = preview {
+        publication = publication.capture(slot);
+    }
     if let Some(probes) = &server.rollback_probes {
         publication = publication.rollback(probes);
     }
@@ -309,13 +319,26 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
         .rollback_decision_ms
         .map(rollback::Deadline::new)
         .transpose()?;
-    let state = load_state(server)?;
+    // Never inspect this setting in stdio or a release command.
+    let path = std::env::var_os("MOKEQL_PREVIEW_CONFIG").map(PathBuf::from);
+    let mut prepared = None;
+    let state = load_state_for_http(
+        server,
+        path.as_ref()
+            .filter(|_| cfg!(all(unix, feature = "private-preview")))
+            .map(|_| &mut prepared),
+    )?;
     let introspection = match &server.introspection_metadata {
         Some(path) => Some(get_metadata_routes(path).await?),
         None => None,
     };
 
-    let (mut app, shutdown) = reload::install(server, state, introspection)?;
+    let (mut app, shutdown) = reload::install(
+        server,
+        state,
+        introspection,
+        path.map(|path| (path, prepared)),
+    )?;
 
     // If `--enable-cors` is specified, we add a CORS layer to the app.
     if server.enable_cors {

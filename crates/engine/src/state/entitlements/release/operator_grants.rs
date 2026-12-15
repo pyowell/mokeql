@@ -13,8 +13,7 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-// Internal until G4 binds the private listener. Nothing is installed at startup.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(any(test, all(unix, feature = "private-preview")))]
 pub(crate) mod runtime;
 
 #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
@@ -32,6 +31,7 @@ struct Operator {
     subject: String,
 }
 
+#[cfg(any(test, all(unix, feature = "private-preview")))]
 impl Operator {
     fn matches(&self, principal: &Principal) -> bool {
         self.issuer == principal.issuer() && self.subject == principal.subject()
@@ -130,7 +130,7 @@ struct Policy {
 
 // A FIFO can block in open itself. On Unix use nonblocking open and
 // inspect the same descriptor we read, even if the path is replaced.
-fn regular_file(path: &Path) -> io::Result<File> {
+pub(crate) fn regular_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags, open};

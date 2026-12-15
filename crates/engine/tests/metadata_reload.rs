@@ -2025,3 +2025,32 @@ async fn release_approval_checks_the_open_buffer_even_when_the_path_now_matches(
     assert_eq!(tools(&mut socket).await, before);
     engine.publish(2).await;
 }
+
+#[tokio::test]
+async fn unavailable_private_preview_leaves_public_discovery_and_metrics_alone() {
+    let metadata = graph();
+    let auth = noauth("user");
+    let ordinary = Engine::with_auth(&metadata, &auth).await;
+    let (private, _) = Engine::launch_with_log(
+        Command::new(env!("CARGO_BIN_EXE_mokeql")),
+        &metadata,
+        &auth,
+        None,
+        &[("MOKEQL_PREVIEW_CONFIG", "missing-private-settings")],
+    )
+    .await;
+    private
+        .wait_for("private preview listener unavailable", 1)
+        .await;
+    assert!(!private.log().contains("missing-private-settings"));
+    assert!(!ordinary.log().contains("preview"));
+    let mut a = ordinary.connect().await;
+    let mut b = private.connect().await;
+    let left = a.request(mcp("tools/list", json!({}))).await;
+    let right = b.request(mcp("tools/list", json!({}))).await;
+    assert_eq!(left.status(), StatusCode::OK);
+    assert_eq!(left.body(), right.body());
+    for server in [&ordinary, &private] {
+        assert!(!server.metrics().await.contains("mokeql_preview"));
+    }
+}

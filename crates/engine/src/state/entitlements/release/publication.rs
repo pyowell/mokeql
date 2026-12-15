@@ -1,6 +1,6 @@
 //! The CLI and both publication paths digest and index the same buffers.
 use super::{FileSource, Grants, Provider, Review, Source, limits};
-use crate::state::ResolvedAuthConfig;
+use crate::state::{ResolvedAuthConfig, preview::Generation};
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, fs::File, io::Read as _, path::Path};
 
@@ -47,6 +47,7 @@ pub struct Publication<'a> {
     directory: &'a Path,
     approval: Option<(&'a Path, &'a Path)>,
     probes: Option<&'a Path>,
+    preview: Option<&'a mut Option<Generation>>,
 }
 
 impl<'a> From<&'a Path> for Publication<'a> {
@@ -55,6 +56,7 @@ impl<'a> From<&'a Path> for Publication<'a> {
             directory,
             approval: None,
             probes: None,
+            preview: None,
         }
     }
 }
@@ -65,7 +67,15 @@ impl<'a> Publication<'a> {
             directory: metadata.parent().unwrap_or_else(|| Path::new(".")),
             approval: approval.map(|pin| (metadata, pin)),
             probes: None,
+            preview: None,
         }
+    }
+
+    /// HTTP preview only. A missing provider or approval never supplies a generation.
+    pub fn capture(mut self, slot: &'a mut Option<Generation>) -> Self {
+        *slot = None;
+        self.preview = Some(slot);
+        self
     }
 
     /// Emergency restart only. Requires the multi-threaded server runtime.
@@ -90,7 +100,7 @@ impl<'a> Publication<'a> {
             }
         })?;
         let provider = extensions.provider.take();
-        let grants = if let Some((path, pin)) = self.approval {
+        let reviewed = if let Some((path, pin)) = self.approval {
             Some(
                 approved(path, input, provider.as_ref(), pin)
                     .map_err(|_| anyhow::anyhow!("release approval"))?,
@@ -99,7 +109,7 @@ impl<'a> Publication<'a> {
             None
         };
         anyhow::ensure!(
-            self.probes.is_none() || (grants.is_some() && provider.is_some()),
+            self.probes.is_none() || (reviewed.is_some() && provider.is_some()),
             "rollback requires an approved provider"
         );
         Ok((
@@ -107,7 +117,8 @@ impl<'a> Publication<'a> {
             extensions,
             provider.map(|provider| Binding {
                 provider,
-                grants,
+                reviewed,
+                preview: self.preview,
                 directory: self.directory,
                 probes: self.probes,
             }),
@@ -124,7 +135,12 @@ pub(super) fn read_pin(file: File) -> std::io::Result<String> {
     Ok(expected)
 }
 
-fn approved(path: &Path, input: &str, provider: Option<&Provider>, pin: &Path) -> Review<Grants> {
+fn approved(
+    path: &Path,
+    input: &str,
+    provider: Option<&Provider>,
+    pin: &Path,
+) -> Review<(String, Grants)> {
     let expected = File::open(pin)
         .and_then(read_pin)
         .map_err(|_| "approval unreadable")?;
@@ -132,14 +148,15 @@ fn approved(path: &Path, input: &str, provider: Option<&Provider>, pin: &Path) -
     if expected != digest || grants.values().any(Result::is_err) {
         return Err("release rejected");
     }
-    Ok(grants)
+    Ok((digest, grants))
 }
 
 /// Keep a reviewed file index with its provider until the generation is bound.
 pub struct Binding<'a> {
     provider: Provider,
-    grants: Option<Grants>,
+    reviewed: Option<(String, Grants)>,
     probes: Option<&'a Path>,
+    preview: Option<&'a mut Option<Generation>>,
     directory: &'a Path,
 }
 
@@ -152,8 +169,9 @@ impl Binding<'_> {
     ) -> anyhow::Result<(ResolvedAuthConfig, Vec<super::authn::Warning>)> {
         if let Some(probes) = self.probes {
             let grants = self
-                .grants
+                .reviewed
                 .as_mut()
+                .map(|(_, grants)| grants)
                 .ok_or_else(|| anyhow::anyhow!("release approval"))?;
             tokio::task::block_in_place(|| {
                 tokio::runtime::Handle::current().block_on(super::probe(
@@ -166,13 +184,37 @@ impl Binding<'_> {
             })
             .map_err(|_| anyhow::anyhow!("rollback probes failed"))?;
         }
-        super::EngineState::bind_source(
+        // Build from the same index even if deployment changes the file under us.
+        // A preview-only binding error never stops ordinary publication.
+        let prepared = self.preview.as_ref().and_then(|_| {
+            let (digest, grants) = self.reviewed.as_ref()?;
+            let issuer = auth.entitlement_issuer().ok()?;
+            let target = super::super::preview::Target::bind(
+                &self.provider,
+                metadata,
+                issuer,
+                grants,
+                generation,
+            )
+            .ok()?;
+            Some((digest.clone(), target))
+        });
+        let (auth, warnings) = super::EngineState::bind_source(
             auth,
             &self.provider,
             metadata,
             self.directory,
             generation,
-            self.grants,
-        )
+            self.reviewed.map(|(_, grants)| grants),
+        )?;
+        if let (Some(slot), Some((digest, target))) = (self.preview, prepared) {
+            *slot = Some(Generation::new(
+                auth.clone(),
+                digest,
+                target,
+                self.provider.source,
+            ));
+        }
+        Ok((auth, warnings))
     }
 }

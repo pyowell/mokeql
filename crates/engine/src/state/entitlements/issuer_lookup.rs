@@ -42,6 +42,16 @@ fn scope_set(scopes: &[String]) -> Option<BTreeSet<&str>> {
 }
 
 impl Config {
+    #[cfg(test)]
+    pub(super) fn use_loopback(&mut self, address: std::net::SocketAddr) {
+        self.0.endpoint = Api::loopback(address);
+    }
+
+    #[cfg(all(unix, any(test, feature = "private-preview")))]
+    pub(super) fn tenant(&self) -> &str {
+        &self.0.expected_tenant
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, Denied> {
         let object = source_json(bytes).ok_or(Denied)?;
         if !object["endpoint"].is_object() {
@@ -95,6 +105,27 @@ struct Binding {
     config: Declaration,
 }
 
+#[cfg(all(unix, any(test, feature = "private-preview")))]
+impl IssuerLookup {
+    pub(super) fn resource_for(&self, issuer: &str, source: Option<&Api>) -> Option<&str> {
+        let bound = self.0.as_ref()?;
+        (bound.http.issuer() == issuer
+            && source.is_none_or(|api| bound.config.endpoint.independent_of(api)))
+        .then_some(bound.config.resource.as_str())
+    }
+
+    pub(super) fn permits(&self, role: &Role, scope: &str) -> bool {
+        self.0
+            .as_ref()
+            .and_then(|b| b.config.role_scopes.get(role))
+            .is_some_and(|required| {
+                required
+                    .iter()
+                    .all(|s| scope.split(' ').any(|token| token == s))
+            })
+    }
+}
+
 impl IssuerLookup {
     /// Supply the pinned JWT issuer. Absence installs no client.
     pub fn bind(issuer: &str, config: Option<Config>) -> Result<Self, Denied> {
@@ -116,13 +147,25 @@ impl IssuerLookup {
         grant_tenant: &str,
         deadline: Instant,
     ) -> Result<VerifiedIdentity, Denied> {
-        let binding = self.0.as_ref().ok_or(Denied)?;
+        self.verify_timed(subject, grant_tenant, deadline)
+            .await
+            .map_err(|_| Denied)
+    }
+
+    // Keep the timing distinction inside the protected journal only.
+    pub(super) async fn verify_timed(
+        &self,
+        subject: &str,
+        grant_tenant: &str,
+        deadline: Instant,
+    ) -> Result<VerifiedIdentity, super::Denied> {
+        let binding = self.0.as_ref().ok_or(super::Denied::Invalid)?;
         let now = Instant::now();
-        if now >= deadline
-            || grant_tenant != binding.config.expected_tenant
-            || !Principal::valid_part(subject)
-        {
-            return Err(Denied);
+        if now >= deadline {
+            return Err(super::Denied::Timeout);
+        }
+        if grant_tenant != binding.config.expected_tenant || !Principal::valid_part(subject) {
+            return Err(super::Denied::Invalid);
         }
         let deadline = deadline.min(now + Duration::from_millis(500));
         binding
@@ -133,7 +176,6 @@ impl IssuerLookup {
                     .ok_or(super::Denied::Invalid)
             })
             .await
-            .map_err(|_| Denied)
     }
 }
 

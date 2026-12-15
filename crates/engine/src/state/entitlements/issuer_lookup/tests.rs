@@ -287,3 +287,17 @@ async fn a_slow_body_cannot_extend_the_source_or_attempt_deadline() {
         assert!(start.elapsed() <= Duration::from_millis(limit + 1));
     }
 }
+
+#[test]
+fn issuer_must_use_a_separate_url_and_credential_from_entitlements() {
+    let config = Config::parse(settings().to_string().as_bytes()).unwrap();
+    for (url, name, expected) in [
+        ("https://issuer.invalid/lookup", "MOKEQL_OTHER", false),
+        ("https://other.invalid/lookup", "MOKEQL_TEST_PREVIEW", false),
+        ("https://other.invalid/lookup", "MOKEQL_OTHER", true),
+    ] {
+        let api: Api =
+            serde_json::from_value(json!({"url":url,"bearerToken":{"valueFromEnv":name}})).unwrap();
+        assert_eq!(config.0.endpoint.independent_of(&api), expected);
+    }
+}

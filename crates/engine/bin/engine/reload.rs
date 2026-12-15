@@ -6,10 +6,13 @@ use engine::{EngineState, StartupError};
 
 use super::{ServerOptions, admission_layer_with, get_jsonapi_route, get_mcp_route};
 
+type Preview = Option<(std::path::PathBuf, Option<engine::preview::Generation>)>;
+
 pub(super) fn install(
     server: &ServerOptions,
     state: EngineState,
     introspection: Option<Router>,
+    preview: Preview,
 ) -> Result<(Router, impl Future<Output = ()> + Send + 'static), StartupError> {
     // Admission control (ADR 0020, section 7): outermost on the request
     // routes, before authentication and before any body is read; inside CORS,
@@ -32,10 +35,11 @@ pub(super) fn install(
 
     #[cfg(unix)]
     {
-        unix::install(server, state, bind)
+        unix::install(server, state, bind, preview)
     }
     #[cfg(not(unix))]
     {
+        drop(preview);
         let routes = bind(state.clone());
         let shutdown = axum_ext::shutdown_signal_with_handler(|| async move {
             state
@@ -354,6 +358,22 @@ mod unix {
         }
     }
 
+    // Only metadata flags can change on reload. Keep previously issued
+    // private tokens unusable even if the release removes the provider.
+    fn preserve_audience(active: bool, strict: bool) -> Result<(), &'static str> {
+        if active && !strict {
+            return Err("preview audience");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_rejects_a_public_audience_downgrade_before_publication() {
+        assert!(preserve_audience(true, false).is_err());
+        assert!(preserve_audience(true, true).is_ok());
+        assert!(preserve_audience(false, false).is_ok());
+    }
+
     // Startup's diagnostic adapter prints source lines on resolution errors.
     // Use the same loader and constructors here, returning only a failed stage.
     fn candidate<'a>(
@@ -366,20 +386,24 @@ mod unix {
         old: &EngineState,
         log: &SyncSender<String>,
         cache_enabled: bool,
+        preview: Option<&'a mut Option<engine::preview::Generation>>,
     ) -> Result<(EngineState, Option<engine::release::Binding<'a>>), &'static str> {
         let input = std::fs::read_to_string(path).map_err(|_| "read")?;
-        let (mut metadata, extensions, binding) = engine::release::Publication::new(path, approval)
-            .parse(&input)
-            .map_err(|err| {
-                mokeql_metadata::validation_stage(
-                    &err,
-                    if approval.is_some() {
-                        "release approval"
-                    } else {
-                        "parse"
-                    },
-                )
-            })?;
+        let mut publication = engine::release::Publication::new(path, approval);
+        let active = preview.is_some();
+        if let Some(slot) = preview {
+            publication = publication.capture(slot);
+        }
+        let (mut metadata, extensions, binding) = publication.parse(&input).map_err(|err| {
+            mokeql_metadata::validation_stage(
+                &err,
+                if approval.is_some() {
+                    "release approval"
+                } else {
+                    "parse"
+                },
+            )
+        })?;
         drop(input);
         if old.http_context.ndc_flights.is_some() {
             namespace.isolate(&mut metadata, number);
@@ -390,6 +414,7 @@ mod unix {
         let strict = flags.contains(Flag::DisallowInvalidHeadersInAuthConfig);
         let allow_switch = flags.contains(Flag::AllowSwitchingRoleInJWTAuth);
         let check_aud = flags.contains(Flag::RequireJwtAudienceValidationIfAudClaimPresent);
+        preserve_audience(active, check_aud)?;
         let (resolved, warnings) = metadata_resolve::resolve(metadata, configuration)
             .map_err(|_| "metadata validation")?;
         let settings = extensions
@@ -475,6 +500,7 @@ mod unix {
         server: &ServerOptions,
         state: EngineState,
         bind: impl Fn(EngineState) -> Router + Send + Sync + 'static,
+        preview: super::Preview,
     ) -> Result<(Router, impl Future<Output = ()> + Send + 'static), StartupError> {
         let mut hangup =
             signal(SignalKind::hangup()).map_err(|e| StartupError::ReadSchema(e.into()))?;
@@ -501,59 +527,90 @@ mod unix {
         let log = diagnostics().map_err(|e| StartupError::ReadSchema(e.into()))?;
         let warnings = log.clone();
         let cache_enabled = server.cache;
-        let build = Arc::new(move |old: Arc<Generation>| -> Result<_, &'static str> {
-            let number = old.number.checked_add(1).ok_or("generation overflow")?;
-            let (mut state, binding) = candidate(
-                &path,
-                approval.as_deref(),
-                &configuration,
-                &namespace,
-                &modes,
-                number,
-                &old.state,
-                &warnings,
-                cache_enabled,
-            )?;
-            if modes.fixed_keys && !Arc::ptr_eq(&state.auth_config, &old.state.auth_config) {
-                let mut live = policies.lock().map_err(|_| "auth policy")?;
-                live.retain(|p| p.upgrade().is_some());
-                if let Some(existing) = live.iter().find_map(|policy| {
-                    policy
-                        .upgrade()
-                        .filter(|p| p.auth_config_flags() == state.auth_config.auth_config_flags())
-                }) {
-                    state.auth_config = Arc::new(existing);
-                } else {
-                    live.push(state.auth_config.downgrade_policy());
+        let build = Arc::new(
+            move |old: Arc<Generation>, active: bool| -> Result<_, &'static str> {
+                let number = old.number.checked_add(1).ok_or("generation overflow")?;
+                let mut prepared = None;
+                let (mut state, binding) = candidate(
+                    &path,
+                    approval.as_deref(),
+                    &configuration,
+                    &namespace,
+                    &modes,
+                    number,
+                    &old.state,
+                    &warnings,
+                    cache_enabled,
+                    active.then_some(&mut prepared),
+                )?;
+                if modes.fixed_keys && !Arc::ptr_eq(&state.auth_config, &old.state.auth_config) {
+                    let mut live = policies.lock().map_err(|_| "auth policy")?;
+                    live.retain(|p| p.upgrade().is_some());
+                    if let Some(existing) = live.iter().find_map(|policy| {
+                        policy.upgrade().filter(|p| {
+                            p.auth_config_flags() == state.auth_config.auth_config_flags()
+                        })
+                    }) {
+                        state.auth_config = Arc::new(existing);
+                    } else {
+                        live.push(state.auth_config.downgrade_policy());
+                    }
                 }
-            }
-            // Reuse only verification. Bind the candidate's stage *after*
-            // choosing the policy, including when its flags are unchanged.
-            if let Some(binding) = binding {
-                let (auth, notices) = binding
-                    .bind(
-                        state.auth_config.verification_policy(),
-                        &state.resolved_metadata,
+                // Reuse only verification. Bind the candidate's stage *after*
+                // choosing the policy, including when its flags are unchanged.
+                if let Some(binding) = binding {
+                    let (auth, notices) = binding
+                        .bind(
+                            state.auth_config.verification_policy(),
+                            &state.resolved_metadata,
+                            number,
+                        )
+                        .map_err(|_| "entitlement validation")?;
+                    for notice in notices {
+                        let _ = warnings.try_send(notice.to_string());
+                    }
+                    state.auth_config = Arc::new(auth);
+                } else if state.auth_config.has_entitlements() {
+                    state.auth_config = Arc::new(state.auth_config.verification_policy());
+                }
+                Ok((
+                    Generation {
                         number,
-                    )
-                    .map_err(|_| "entitlement validation")?;
-                for notice in notices {
-                    let _ = warnings.try_send(notice.to_string());
-                }
-                state.auth_config = Arc::new(auth);
-            } else if state.auth_config.has_entitlements() {
-                state.auth_config = Arc::new(state.auth_config.verification_policy());
-            }
-            Ok(Generation {
-                number,
-                routes: bind(state.clone()),
-                state,
-            })
-        });
+                        routes: bind(state.clone()),
+                        state,
+                    },
+                    prepared,
+                ))
+            },
+        );
 
         let shutdown_grace = Duration::from_millis(server.admission.max_queue_wait_ms.get())
             + Duration::from_secs(1);
         let shutdown = async move {
+            #[cfg(not(feature = "private-preview"))]
+            let active = {
+                if preview.is_some() {
+                    let _ = log.try_send("private preview listener unavailable".into());
+                }
+                false
+            };
+            #[cfg(feature = "private-preview")]
+            let listener = if let Some((path, generation)) = preview {
+                let listener = engine::preview::Listener::start(path, generation).await;
+                let _ = log.try_send(
+                    if listener.is_some() {
+                        "private preview listener ready"
+                    } else {
+                        "private preview listener unavailable"
+                    }
+                    .into(),
+                );
+                listener
+            } else {
+                None
+            };
+            #[cfg(feature = "private-preview")]
+            let active = listener.is_some();
             let (stop, _) = watch::channel(());
             let mut drains = JoinSet::new();
             // Signal::recv coalesces all notifications between polls. Await a
@@ -561,18 +618,30 @@ mod unix {
             // no later build can finish first. Workers never publish.
             let reloads = async {
                 while hangup.recv().await.is_some() {
+                    // Close preview before building. Even a rejected release
+                    // leaves it closed while ordinary traffic retains its version.
+                    #[cfg(feature = "private-preview")]
+                    if let Some(preview) = &listener {
+                        preview.retire();
+                    }
                     let start = Instant::now();
                     let Some(old) = current.load_full() else {
                         break;
                     };
                     let build = Arc::clone(&build);
-                    match tokio::task::spawn_blocking(move || build(old))
+                    match tokio::task::spawn_blocking(move || build(old, active))
                         .await
                         .unwrap_or(Err("worker"))
                     {
-                        Ok(next) => {
+                        Ok((next, prepared)) => {
+                            #[cfg(not(feature = "private-preview"))]
+                            drop(prepared);
                             let number = next.number;
                             let (retired, immediate) = publish(&current, next);
+                            #[cfg(feature = "private-preview")]
+                            if let Some(preview) = &listener {
+                                preview.publish(prepared);
+                            }
                             while drains.try_join_next().is_some() {}
                             let sockets =
                                 retired.state.graphql_websocket_server.connections.clone();
@@ -612,6 +681,8 @@ mod unix {
             // Stop issuing snapshots first. A selected upgrade may still be
             // waiting for admission, with no entry in the registry yet. Keep
             // watching until the last route or session releases that registry.
+            #[cfg(feature = "private-preview")]
+            drop(listener);
             let active = current.swap(None).expect("running until shutdown");
             watch_sockets(
                 &mut drains,
@@ -749,7 +820,7 @@ mod unix {
         let mcp = Arc::downgrade(&state.mcp_catalog);
         let jsonapi = Arc::downgrade(&state.jsonapi_catalog);
         let caches = state.tier1.as_ref().map(Arc::downgrade);
-        let (app, shutdown) = super::install(&server, state, None).unwrap();
+        let (app, shutdown) = super::install(&server, state, None, None).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(engine::serve(
