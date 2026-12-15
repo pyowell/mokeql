@@ -1,8 +1,7 @@
 # Trusted issuer lookup for previews
 
-Preview is **off**. This contract is for the private listener planned in
-[#291](https://github.com/pyowell/mokeql/issues/291). No CLI flag,
-environment variable or metadata kind enables preview today. An ordinary
+The [private preview listener](preview-listener.md) is off by default.
+It requires this lookup on both read paths. An ordinary
 JWT issuer or an [entitlement provider](metadata/entitlement-provider.md)
 alone does not supply this lookup.
 

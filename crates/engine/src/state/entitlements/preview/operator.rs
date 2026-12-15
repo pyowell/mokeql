@@ -23,9 +23,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) struct Verifier<'a> {
-    jwt: &'a JWTConfig,
-    resource: &'a str,
+pub(super) struct Verifier {
+    jwt: JWTConfig,
+    resource: String,
     switch: bool,
 }
 
@@ -38,8 +38,8 @@ pub(super) struct Operator {
     marker: [u8; 32],
 }
 
-impl<'a> Verifier<'a> {
-    pub fn new(auth: &'a ResolvedAuthConfig, resource: &'a str) -> Result<Self, Refused> {
+impl Verifier {
+    pub fn new(auth: &ResolvedAuthConfig, resource: &str) -> Result<Self, Refused> {
         let AuthConfig::V4(config) = auth.auth_config() else {
             return Err(Refused);
         };
@@ -74,16 +74,22 @@ impl<'a> Verifier<'a> {
         {
             return Err(Refused);
         }
+        // JWTConfig::clone starts with fresh decoding and verification state.
+        let mut jwt = JWTConfig::clone(jwt);
+        jwt.verified_token_cache = Some(authn_jwt::jwt::JWTVerifiedTokenCacheConfig {
+            enabled: Some(false),
+            ..Default::default()
+        });
         Ok(Self {
             jwt,
-            resource,
+            resource: resource.to_owned(),
             switch: flags.allow_switching_role,
         })
     }
 
     pub async fn verify(&self, client: &reqwest::Client, token: &str) -> Result<Operator, Refused> {
         let (identity, scope) =
-            auth::authenticate_resource(client, self.jwt, token, self.resource, self.switch)
+            auth::authenticate_resource(client, &self.jwt, token, &self.resource, self.switch)
                 .await
                 .map_err(|_| Refused)?;
         // The resource verifier accepts matching audience arrays. Require
@@ -94,7 +100,7 @@ impl<'a> Verifier<'a> {
         let claims = source_json(&bytes).ok_or(Refused)?;
         let expires = claims["exp"].as_u64().ok_or(Refused)?;
         let scope = scope.ok_or(Refused)?;
-        if claims["aud"].as_str() != Some(self.resource)
+        if claims["aud"].as_str() != Some(self.resource.as_str())
             || !scope.split(' ').any(|s| s == "mokeql:preview")
             || scope.split(' ').any(|s| {
                 s == "offline_access"

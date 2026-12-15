@@ -1,9 +1,8 @@
 # Preview journal
 
-**Preview is off.** There is no listener or setting to enable it yet.
-This describes the internal [test-as-user journal](adr/0031/as-built/288-preview-journal.md)
-that a future private listener must require, even with HTTP and access
-auditing off. It is separate from [MCP write audit](audit.md).
+The [private preview listener](preview-listener.md) is off by default.
+When enabled it requires this [test-as-user journal](adr/0031/as-built/288-preview-journal.md)
+even with HTTP and access auditing off. It is separate from [MCP write audit](audit.md).
 
 ## Reading an attempt
 
@@ -42,7 +41,7 @@ request. Do not export protected lines to ordinary logs.
 - Follow the [access journal rotation and retention rules](access-audit.md#online-rotation-and-retention)
   for the 4 MiB open segment, checkpoint, sealed frames and protected
   head. Retain the four files together. No automatic pruning. Stop the
-  preview writer before retiring a chain. No preview reload switch exists.
+  preview writer before retiring a chain. Changing journal paths requires a restart.
 - Limit lines to 16 KiB, individual names to 512 UTF-8 bytes, model inputs
   to 128 and encoded model names including separators to 8 KiB. Never
   truncate identities or models to fit. A full queue, failed validation,

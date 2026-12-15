@@ -40,7 +40,7 @@ name = "iai_entitlements"
 harness = false
 
 [features]
-private-preview = ["dep:tokio-rustls"]
+private-preview = ["dep:tokio-rustls", "mcp/private-preview", "execute/private-preview"]
 
 [dependencies]
 execute = { path = "../execute" }

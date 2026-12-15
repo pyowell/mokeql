@@ -186,19 +186,9 @@ impl Binding<'_> {
         }
         // Build from the same index even if deployment changes the file under us.
         // A preview-only binding error never stops ordinary publication.
-        let prepared = self.preview.as_ref().and_then(|_| {
-            let (digest, grants) = self.reviewed.as_ref()?;
-            let issuer = auth.entitlement_issuer().ok()?;
-            let target = super::super::preview::Target::bind(
-                &self.provider,
-                metadata,
-                issuer,
-                grants,
-                generation,
-            )
-            .ok()?;
-            Some((digest.clone(), target))
-        });
+        let prepared = self
+            .preview
+            .and_then(|slot| Some((slot, self.reviewed.clone()?)));
         let (auth, warnings) = super::EngineState::bind_source(
             auth,
             &self.provider,
@@ -207,13 +197,16 @@ impl Binding<'_> {
             generation,
             self.reviewed.map(|(_, grants)| grants),
         )?;
-        if let (Some(slot), Some((digest, target))) = (self.preview, prepared) {
-            *slot = Some(Generation::new(
-                auth.clone(),
-                digest,
-                target,
-                self.provider.source,
-            ));
+        if let Some((slot, reviewed)) = prepared {
+            *slot = Generation::bind(
+                &auth,
+                metadata,
+                self.provider,
+                self.directory,
+                generation,
+                reviewed,
+            )
+            .ok();
         }
         Ok((auth, warnings))
     }

@@ -180,6 +180,8 @@ enum CommandLine {
     /// (ADR 0011).
     Migrate(mokeql_migrate::Args),
     Release(engine::release::Args),
+    #[cfg(all(unix, feature = "private-preview"))]
+    Preview(engine::preview::Args),
     McpStdio(mcp_stdio::Args),
 }
 
@@ -192,8 +194,16 @@ fn parse_command_line() -> CommandLine {
         .subcommand(mcp_stdio::Args::command())
         .subcommand_negates_reqs(true)
         .disable_help_subcommand(true);
+    #[cfg(all(unix, feature = "private-preview"))]
+    {
+        command = command.subcommand(engine::preview::Args::command());
+    }
     let matches = command.get_matches_mut();
     let parsed = match matches.subcommand() {
+        #[cfg(all(unix, feature = "private-preview"))]
+        Some(("preview", args)) => {
+            engine::preview::Args::from_arg_matches(args).map(CommandLine::Preview)
+        }
         Some(("release", args)) => {
             engine::release::Args::from_arg_matches(args).map(CommandLine::Release)
         }
@@ -216,6 +226,17 @@ async fn main() {
     let server_options = match parse_command_line() {
         CommandLine::Serve(server_options) => server_options,
         CommandLine::Migrate(args) => std::process::exit(mokeql_migrate::main(&args)),
+        #[cfg(all(unix, feature = "private-preview"))]
+        CommandLine::Preview(args) => {
+            match args.run().await {
+                Ok(output) => println!("{output}"),
+                Err(reason) => {
+                    println!("{reason}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         CommandLine::Release(args) => {
             let result = args.run().await;
             println!("{}", result.as_deref().unwrap_or_else(|class| class));

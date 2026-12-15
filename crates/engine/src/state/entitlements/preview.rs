@@ -1,5 +1,4 @@
-//! Preview-only target resolution. The ordinary audited resolver remains
-//! exclusively on the operator side of a preview.
+//! Independent preview resolvers. Only the operator writes access records.
 use super::{Denied, EntitlementResolver, Lookup, Provider, Variables, cache::Cache};
 use crate::{
     issuer_lookup::VerifiedIdentity,
@@ -22,6 +21,8 @@ pub(super) struct Target {
 }
 
 pub struct Generation {
+    #[cfg(all(unix, feature = "private-preview"))]
+    reads: Option<read::Reads>,
     auth: super::ResolvedAuthConfig,
     digest: String,
     target: Target,
@@ -29,22 +30,38 @@ pub struct Generation {
 }
 
 impl Generation {
-    pub(super) fn new(
-        auth: super::ResolvedAuthConfig,
-        digest: String,
-        target: Target,
-        source: super::Source,
-    ) -> Self {
-        let api = match source {
+    pub(super) fn bind(
+        auth: &super::ResolvedAuthConfig,
+        metadata: &metadata_resolve::Metadata,
+        mut provider: Provider,
+        directory: &std::path::Path,
+        generation: u64,
+        (digest, grants): (String, super::Grants),
+    ) -> anyhow::Result<Self> {
+        let issuer = auth.entitlement_issuer().map_err(anyhow::Error::msg)?;
+        let target = Target::bind(&provider, metadata, issuer, &grants, generation)?;
+        // Same reviewed bytes and access writer, independent flights and no storage.
+        provider.cache_bytes = 0;
+        let (auth, _) = super::EngineState::bind_source(
+            auth.verification_policy(),
+            &provider,
+            metadata,
+            directory,
+            generation,
+            Some(grants),
+        )?;
+        let api = match provider.source {
             super::Source::Api(api) => Some(api),
             _ => None,
         };
-        Self {
+        Ok(Self {
+            #[cfg(all(unix, feature = "private-preview"))]
+            reads: None,
             auth,
             digest,
             target,
             api,
-        }
+        })
     }
 
     pub(super) fn digest(&self) -> &str {
@@ -171,15 +188,40 @@ impl Target {
     }
 }
 
+#[cfg(all(unix, feature = "private-preview"))]
+async fn bounded_reply(mut response: reqwest::Response, bound: usize) -> Result<Vec<u8>, Stop> {
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(Stop::Failed(Reason::Read));
+    }
+    let mut bytes = vec![];
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| Stop::Failed(Reason::Read))?
+    {
+        if chunk.len() > bound - bytes.len() {
+            return Err(Stop::Denied(Reason::TooLarge));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 #[cfg(all(test, unix))]
 mod tests;
 
+#[cfg(all(unix, feature = "private-preview"))]
+mod cli;
 #[cfg(all(unix, any(test, feature = "private-preview")))]
 mod deployment;
 #[cfg(all(unix, any(test, feature = "private-preview")))]
 mod gateway;
 #[cfg(all(unix, any(test, feature = "private-preview")))]
 mod operator;
+#[cfg(all(unix, feature = "private-preview"))]
+mod read;
+#[cfg(all(unix, feature = "private-preview"))]
+pub use cli::Args;
 #[cfg(all(unix, any(test, feature = "private-preview")))]
 mod transport;
 #[cfg(all(test, unix))]

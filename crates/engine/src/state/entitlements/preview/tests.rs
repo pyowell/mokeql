@@ -170,13 +170,17 @@ pub(super) fn bearer(scope: &str, audience: &Value) -> String {
     .unwrap()
 }
 
-fn auth() -> super::super::ResolvedAuthConfig {
-    let config = json!({"version":"v4","definition":{"mode":{"jwt":{
+fn policy() -> Value {
+    json!({"version":"v4","definition":{"mode":{"jwt":{
         "issuer":"issuer","audience":[PUBLIC],
         "tokenLocation":{"type":"BearerAuthorization"},
         "claimsConfig":{"namespace":{"claimsFormat":"Json","location":"/claims"}},
         "key":{"fixed":{"algorithm":"HS256","key":{"value":"synthetic-signing-material"}}}
-    }}}});
+    }}}})
+}
+
+fn auth() -> super::super::ResolvedAuthConfig {
+    let config = policy();
     let (_, auth) = crate::resolve_metadata(
         r#"{"version":"v2","flags":{"require_jwt_audience_validation_if_aud_claim_present":true}}"#,
         &config.to_string(),
@@ -278,8 +282,30 @@ impl Fixture {
                 .unwrap();
         let users =
             FileSource::index(members, &provider.mapping, super::super::limits(&provider)).unwrap();
-        let target = Target::bind(&provider, &metadata, "issuer".into(), &users, 7).unwrap();
-        let generation = Generation::new(auth, "ab".repeat(32), target, provider.source);
+        let generation = Generation::bind(
+            &auth,
+            &metadata,
+            provider,
+            dir.path(),
+            7,
+            ("ab".repeat(32), users),
+        )
+        .unwrap();
+        Self::serve(
+            fingerprint,
+            generation,
+            dir,
+            [access, checks, preview, checkpoint],
+        )
+        .await
+    }
+
+    async fn serve(
+        fingerprint: [u8; 32],
+        generation: Generation,
+        dir: tempfile::TempDir,
+        [access, checks, preview, checkpoint]: [NamedTempFile; 4],
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config=Config::parse(json!({"expectedTenant":"north","resource":RESOURCE,
             "roleScopes":{"reviewer":["mokeql:read"],"analyst":["mokeql:read"]},
@@ -305,12 +331,24 @@ impl Fixture {
             "id":frontend,"ticket":"OPS-42","targets":["reader","other","slow"],"expiresAtMs":(jsonwebtoken::get_current_timestamp()+3600)*1000
         })))});
         replace(&mut grants, &dir, &contents);
+        #[cfg(feature = "private-preview")]
+        let release_digest = generation.digest.clone();
         let gateway = Gateway::new(
             generation,
             IssuerLookup::bind("issuer", Some(config)).unwrap(),
             Journal::open(preview.path(), checkpoint.path()).unwrap(),
             grants,
             [(fingerprint, "operator".to_owned())].into(),
+            #[cfg(feature = "private-preview")]
+            Some(gateway::ReadOnly {
+                release_digest,
+                models: [
+                    "default:Notes".to_owned(),
+                    "default:Reports".to_owned(),
+                    "default:Articles".to_owned(),
+                ]
+                .into(),
+            }),
         )
         .unwrap();
         Self {
@@ -357,7 +395,12 @@ fn post_request(path: &str, target: &str) -> HttpRequest {
         .unwrap()
 }
 
-fn inspect(operation: Operation, operator: operator::Session, target: operator::Session) -> Plan {
+fn inspect(
+    _: &Generation,
+    selection: &gateway::Selection,
+    operator: operator::Session,
+    target: operator::Session,
+) -> Plan {
     assert_eq!(operator.role.0, "reviewer");
     assert_eq!(target.role.0, "analyst");
     for (session, user, projects) in [
@@ -371,7 +414,7 @@ fn inspect(operation: Operation, operator: operator::Session, target: operator::
             json!([projects])
         );
     }
-    let models = match operation {
+    let models = match selection.operation() {
         Operation::McpToolsList => vec![],
         Operation::GraphqlQuery => vec!["sales:Orders".to_owned()],
     };
@@ -487,11 +530,11 @@ fn pending_reads_are_fenced_by_grant_removal_and_metadata_retirement() {
     crate::write_journal::access::preview::isolated_node(async {
         for revoke in [true, false] {
             let f = Fixture::new().await;
-            let response = f
-                .gateway
-                .handle([3; 32], post_request("/mcp", "reader"), |_, _, _| {
-                    (vec![], Ok(Box::new(|| Box::pin(std::future::pending()))))
-                });
+            let response =
+                f.gateway
+                    .handle([3; 32], post_request("/mcp", "reader"), |_, _, _, _| {
+                        (vec![], Ok(Box::new(|| Box::pin(std::future::pending()))))
+                    });
             tokio::pin!(response);
             tokio::select! {
                 _ = &mut response=>panic!("released before read"),
@@ -576,3 +619,25 @@ fn admission_bounds_incomplete_bodies_and_accounts_for_every_early_exit() {
         assert!(lines(&f.access).is_empty());
     });
 }
+
+#[tokio::test]
+async fn repeated_preview_never_hits_the_ordinary_operator_cache() {
+    let f = Fixture::new().await;
+    let token = bearer("mokeql:preview mokeql:read", &json!(RESOURCE));
+    for _ in 0..2 {
+        let request = HttpRequest::post("/graphql")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::from(r#"{"target":"reader"}"#))
+            .unwrap();
+        assert_eq!(
+            f.gateway.handle([3; 32], request, inspect).await.status(),
+            StatusCode::OK
+        );
+    }
+    let records = lines(&f.access);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["outcome"], "fill");
+}
+
+#[cfg(feature = "private-preview")]
+mod reads;

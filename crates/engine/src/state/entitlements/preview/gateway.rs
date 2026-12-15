@@ -27,18 +27,108 @@ use tokio::{
 
 pub(super) const MAX_BYTES: usize = 65_536;
 const WORK: Duration = Duration::from_secs(5);
-type Read = Box<dyn FnOnce() -> BoxFuture<'static, Result<Vec<u8>, Stop>> + Send>;
+pub(super) type Read = Box<dyn FnOnce() -> BoxFuture<'static, Result<Vec<u8>, Stop>> + Send>;
 pub(super) type Plan = (Vec<String>, Result<Read, Stop>);
-pub(super) type Planner = fn(Operation, Session, Session) -> Plan;
+pub(super) type Planner = fn(&Generation, &Selection, Session, Session) -> Plan;
 
-/// G5 must prove the intersection before returning a deferred read.
-pub(super) fn unavailable(_: Operation, _: Session, _: Session) -> Plan {
-    (vec![], Err(Stop::Denied(Reason::Policy)))
+#[cfg(feature = "private-preview")]
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ReadOnly {
+    pub release_digest: String,
+    pub models: std::collections::BTreeSet<String>,
 }
 
+struct Published {
+    generation: Generation,
+    verifier: Verifier,
+}
+
+pub(super) enum Selection {
+    Missing(Operation),
+    #[cfg(feature = "private-preview")]
+    Tools {
+        modern: bool,
+    },
+    #[cfg(feature = "private-preview")]
+    Query {
+        query: String,
+        approval: Option<Arc<ReadOnly>>,
+    },
+}
+
+impl Selection {
+    pub(super) fn operation(&self) -> Operation {
+        match self {
+            Self::Missing(operation) => *operation,
+            #[cfg(feature = "private-preview")]
+            Self::Tools { .. } => Operation::McpToolsList,
+            #[cfg(feature = "private-preview")]
+            Self::Query { .. } => Operation::GraphqlQuery,
+        }
+    }
+    fn parse(
+        gateway: &Gateway,
+        operation: Operation,
+        headers: &axum::http::HeaderMap,
+        input: &serde_json::Value,
+    ) -> Result<Self, Refused> {
+        let count = input.as_object().ok_or(Refused)?.len();
+        // Keep G4's target-only diagnostic. It always ends in a protected denial.
+        if count == 1 {
+            return Ok(Self::Missing(operation));
+        }
+        #[cfg(feature = "private-preview")]
+        if count == 2 && matches!(operation, Operation::GraphqlQuery) {
+            let query = input["query"].as_str().ok_or(Refused)?.to_owned();
+            return Ok(Self::Query {
+                query,
+                approval: gateway.read_only.clone(),
+            });
+        }
+        #[cfg(feature = "private-preview")]
+        if count == 2
+            && matches!(operation, Operation::McpToolsList)
+            && input["method"] == "tools/list"
+        {
+            let single = |name: &'static str| {
+                let mut entries = headers.get_all(name).iter();
+                let value = entries
+                    .next()
+                    .map(|v| v.to_str())
+                    .transpose()
+                    .map_err(|_| Refused)?;
+                if entries.next().is_some() {
+                    return Err(Refused);
+                }
+                Ok(value)
+            };
+            let method = single("mcp-method")?;
+            let modern = match (single("mcp-protocol-version")?, method) {
+                (Some("2026-07-28"), Some("tools/list")) => true,
+                (Some("2025-11-25"), None | Some("tools/list")) | (None, None) => false,
+                _ => return Err(Refused),
+            };
+            if !headers.contains_key("mcp-name") {
+                return Ok(Self::Tools { modern });
+            }
+        }
+        #[cfg(not(feature = "private-preview"))]
+        let _ = (gateway, headers);
+        Err(Refused)
+    }
+}
+
+#[cfg(not(feature = "private-preview"))]
+pub(super) fn plan(_: &Generation, _: &Selection, _: Session, _: Session) -> Plan {
+    (vec![], Err(Stop::Denied(Reason::Policy)))
+}
+#[cfg(feature = "private-preview")]
+pub(super) use super::read::plan;
+
 struct Authenticated {
+    selection: Selection,
     operator: Operator,
-    operation: Operation,
     target: String,
     certificate: [u8; 32],
 }
@@ -62,13 +152,15 @@ pub(super) struct Gateway {
     slots: Semaphore,
     /// The last ten admitted starts across both paths and all generations.
     starts: Mutex<VecDeque<Instant>>,
-    current: watch::Sender<Option<Arc<Generation>>>,
+    current: watch::Sender<Option<Arc<Published>>>,
     pub grants: Mutex<OperatorGrants>,
     lookup: IssuerLookup,
     journal: Journal,
     /// Exact leaf digest to operator subject, bounded by the 64 KiB deployment file.
     certificates: BTreeMap<[u8; 32], String>,
     client: reqwest::Client,
+    #[cfg(feature = "private-preview")]
+    read_only: Option<Arc<ReadOnly>>,
 }
 
 pub(super) fn digest(hex: &str) -> Result<[u8; 32], Refused> {
@@ -93,6 +185,7 @@ impl Gateway {
         journal: Journal,
         grants: OperatorGrants,
         certificates: BTreeMap<[u8; 32], String>,
+        #[cfg(feature = "private-preview")] read_only: Option<ReadOnly>,
     ) -> Result<Self, Refused> {
         let gateway = Self {
             slots: Semaphore::new(2),
@@ -102,6 +195,8 @@ impl Gateway {
             journal,
             grants: Mutex::new(grants),
             certificates,
+            #[cfg(feature = "private-preview")]
+            read_only: read_only.map(Arc::new),
             client: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -112,7 +207,7 @@ impl Gateway {
         Ok(gateway)
     }
 
-    fn verifier<'a>(&'a self, generation: &'a Generation) -> Result<Verifier<'a>, Refused> {
+    fn verifier(&self, generation: &Generation) -> Result<Verifier, Refused> {
         let issuer = generation.auth.entitlement_issuer().map_err(|_| Refused)?;
         let resource = self
             .lookup
@@ -122,14 +217,18 @@ impl Gateway {
     }
 
     pub fn publish(&self, generation: Generation) -> Result<(), Refused> {
-        self.verifier(&generation)?;
-        self.current.send_replace(Some(Arc::new(generation)));
+        let verifier = self.verifier(&generation)?;
+        self.current.send_replace(Some(Arc::new(Published {
+            generation,
+            verifier,
+        })));
         Ok(())
     }
 
     pub fn retire(&self) {
         if let Some(old) = self.current.send_replace(None) {
-            old.target.retire();
+            old.generation.auth.retire_entitlements();
+            old.generation.target.retire();
         }
     }
 
@@ -159,7 +258,7 @@ impl Gateway {
 
     async fn authenticate(
         &self,
-        generation: &Generation,
+        published: &Published,
         certificate: [u8; 32],
         request: HttpRequest,
     ) -> Result<Authenticated, Refused> {
@@ -190,14 +289,11 @@ impl Gateway {
             return Err(Refused);
         }
         let expected = self.certificates.get(&certificate).ok_or(Refused)?;
-        let operator = self
-            .verifier(generation)?
-            .verify(&self.client, token)
-            .await?;
+        let operator = published.verifier.verify(&self.client, token).await?;
         if operator.principal.subject() != expected
             || !self.lookup.permits(&operator.role, &operator.scope)
             || !operator::frontend_allows(
-                &generation.auth,
+                &published.generation.auth,
                 operation,
                 &operator.role,
                 &operator.scope,
@@ -207,14 +303,12 @@ impl Gateway {
         }
         let bytes = to_bytes(body, MAX_BYTES).await.map_err(|_| Refused)?;
         let input = mokeql_metadata::entitlements::source_json(&bytes).ok_or(Refused)?;
-        let target = input["target"]
-            .as_str()
-            .filter(|_| input.as_object().is_some_and(|o| o.len() == 1))
-            .ok_or(Refused)?;
+        let target = input["target"].as_str().ok_or(Refused)?;
+        let selection = Selection::parse(self, operation, &parts.headers, &input)?;
         operator.check_time()?;
         Ok(Authenticated {
+            selection,
             operator,
-            operation,
             target: target.to_owned(),
             certificate,
         })
@@ -248,19 +342,19 @@ impl Gateway {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         };
         let version = self.current.subscribe();
-        let Some(generation) = version.borrow().clone() else {
+        let Some(published) = version.borrow().clone() else {
             let _ = self.journal.refuse(Early::Policy, None, None).await;
             return Err(deny);
         };
         let mut pending = Pending(Some(&self.journal));
-        let Ok(input) = self.authenticate(&generation, certificate, request).await else {
+        let Ok(input) = self.authenticate(&published, certificate, request).await else {
             pending.0 = None;
             let _ = self.journal.refuse(Early::Policy, None, None).await;
             return Err(deny);
         };
         let operator = &input.operator;
         let target = &input.target;
-        let frontend = match input.operation {
+        let frontend = match input.selection.operation() {
             Operation::GraphqlQuery => Frontend::Graphql,
             Operation::McpToolsList => Frontend::Mcp,
         };
@@ -303,7 +397,7 @@ impl Gateway {
             biased;
             _ = changed.changed() => return Err(deny),
             () = grant.cancelled() => return Err(deny),
-            result = self.run(&generation, &fence, &grant, pending, plan) => result.map_err(|_| deny)?,
+            result = self.run(&published.generation, &fence, &grant, pending, plan) => result.map_err(|_| deny)?,
         };
         grant
             .release(|| {
@@ -324,7 +418,7 @@ impl Gateway {
         plan: Planner,
     ) -> Result<Vec<u8>, Refused> {
         let operator = &fence.input.operator;
-        let operation = fence.input.operation;
+        let operation = fence.input.selection.operation();
         let target = fence.input.target.as_str();
         let evidence = grant.evidence();
         let request = Request {
@@ -384,7 +478,8 @@ impl Gateway {
                 },
                 |session, identity, values| {
                     let (models, read) = plan(
-                        operation,
+                        generation,
+                        &fence.input.selection,
                         session,
                         operator::target_session(identity, values),
                     );
@@ -413,7 +508,7 @@ impl Gateway {
 // Hold both publication read locks through the synchronous handoff only.
 // Never advance the receiver: reapproving identical bytes also fences old work.
 struct Fence<'a> {
-    version: &'a watch::Receiver<Option<Arc<Generation>>>,
+    version: &'a watch::Receiver<Option<Arc<Published>>>,
     input: &'a Authenticated,
     deadline: Instant,
 }

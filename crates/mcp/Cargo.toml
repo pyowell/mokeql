@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "MokeQL's MCP frontend: the per-role catalog and the /mcp request handler (ADR 0016)"
 
+[features]
+private-preview = []
+
 [lib]
 bench = false
 

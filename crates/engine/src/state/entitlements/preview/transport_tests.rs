@@ -14,7 +14,7 @@ fn issue(dir: &Path, args: &str) {
     );
 }
 
-fn pki(dir: &Path) {
+pub(super) fn pki(dir: &Path) {
     fs::write(dir.join("index"), "").unwrap();
     fs::write(dir.join("crlnumber"), "01\n").unwrap();
     fs::write(dir.join("serial"), "1000\n").unwrap();

@@ -1,6 +1,8 @@
 // MokeQL modified this upstream file: sends the connector name header as x-mokeql-connector-name, from mokeql-brand, and returns query responses with raw leaves (ADR 0014 step 2); /query requests join identical ones in flight, and writes bump the coalescing write epoch
 pub mod client;
 mod limits;
+#[cfg(feature = "private-preview")]
+pub use limits::try_preview_permit;
 pub mod migration;
 pub mod plugins;
 pub mod types;
