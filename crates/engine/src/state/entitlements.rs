@@ -10,7 +10,7 @@ mod model;
 )]
 pub mod preview;
 pub mod release;
-use super::{EngineState, Path, ResolvedAuthConfig, authn};
+use super::{EngineState, Path, ResolvedAuthConfig, SourceKind, authn};
 use anyhow::{Result, ensure};
 use authn::entitlements::{
     Denied, EntitlementResolver, EntitlementStage, Lookup, Resolution, Variables,
@@ -36,6 +36,14 @@ fn target_names(provider: &Provider) -> Vec<String> {
 }
 
 impl EngineState {
+    pub(crate) fn source_kind(source: &Source) -> SourceKind {
+        match source {
+            Source::File { .. } => SourceKind::File,
+            Source::Model(_) => SourceKind::Model,
+            Source::Api(_) => SourceKind::Api,
+        }
+    }
+
     pub fn bind_entitlements(
         auth: ResolvedAuthConfig,
         provider: &Provider,
@@ -79,12 +87,13 @@ impl EngineState {
             ),
         };
         let cache = cache::Cache::new(source, kind, provider);
-        let stage = if let Some(config) = &provider.access_audit {
+        let mut stage = if let Some(config) = &provider.access_audit {
             EntitlementStage::new(generation, targets(), audit::Audited::new(cache, config)?)
         } else {
             EntitlementStage::new(generation, targets(), cache)
         }
         .map_err(anyhow::Error::msg)?;
+        stage.source = Self::source_kind(&provider.source);
         auth.with_entitlements(stage).map_err(anyhow::Error::msg)
     }
 }

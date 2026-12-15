@@ -64,7 +64,12 @@ impl Entry {
         }
     }
 
-    fn stage(&mut self, row: &Value, used: &Usage, store: &Store) -> Result<Staged, Error> {
+    fn stage(
+        &mut self,
+        row: &(impl serde::Serialize + ?Sized),
+        used: &Usage,
+        store: &Store,
+    ) -> Result<Staged, Error> {
         // An in-flight append can still own its buffer after a concurrent
         // retirement has released the connector's lease.
         let permit = store
@@ -160,7 +165,7 @@ impl Create<'_> {
         f(&mut slots[index], &used)
     }
 
-    pub async fn push(&mut self, row: &Value) -> Result<(), Error> {
+    pub async fn push(&mut self, row: &(impl serde::Serialize + ?Sized)) -> Result<(), Error> {
         let mut pending = Pending(Some(self));
         let staged = self.pending(|entry, used| {
             match entry.append_memory(row, used, &self.store.limits)? {

@@ -220,3 +220,67 @@ async fn both_eras_return_the_same_rows_with_legacy_text_only_on_legacy_calls() 
     let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text, expected);
 }
+
+#[test]
+fn working_sets_are_http_only_even_for_an_enabled_role() {
+    let mut graph: Value =
+        serde_json::from_str(include_str!("mokeql_names/metadata.json")).unwrap();
+    graph["supergraph"] = json!({"objects":[{"kind":"McpConfig","version":"v1",
+        "definition":{"workingSets":{"roles":["user"],"setRows":10,"setBytes":1024,
+            "memoryThreshold":1024,"maxLeases":0,"principalSets":2,"principalRows":20,
+            "principalBytes":2048,"nodeBytes":1048576}}}]});
+    let file = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(&file, &graph).unwrap();
+    for modern_era in [false, true] {
+        let line = |id, method: &str, params| {
+            if modern_era {
+                modern(id, method, params)
+            } else {
+                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+            }
+        };
+        let replies = exchange(
+            command(file.path(), AUTH, "user"),
+            &[
+                line(1, "tools/list", json!({})),
+                line(2, "resources/list", json!({})),
+                line(
+                    3,
+                    "tools/call",
+                    json!({"name":"create_working_set","arguments":{"tool":"query_notes","arguments":{}}}),
+                ),
+                line(
+                    4,
+                    "tools/call",
+                    json!({"name":"drop_working_set","arguments":{"uri":"mokeql://working-set/private"}}),
+                ),
+                line(
+                    5,
+                    "resources/read",
+                    json!({"uri":"mokeql://working-set/private"}),
+                ),
+            ],
+        );
+        assert_eq!(replies.len(), 5);
+        assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(replies[0]["result"]["tools"][0]["name"], "query_notes");
+        assert!(!replies[1].to_string().contains("working-set"));
+        for reply in &replies[2..] {
+            assert_eq!(reply["error"]["code"], -32602);
+            assert!(!reply.to_string().contains("private"));
+        }
+        assert_eq!(
+            replies[4]["error"]["message"],
+            "Working set not found. Create a new set."
+        );
+        let ordinary = exchange(
+            command(Path::new(METADATA), AUTH, "user"),
+            &[line(
+                6,
+                "resources/read",
+                json!({"uri":"mokeql://working-set/private"}),
+            )],
+        );
+        assert_eq!(ordinary[0]["error"]["message"], "Resource not found");
+    }
+}

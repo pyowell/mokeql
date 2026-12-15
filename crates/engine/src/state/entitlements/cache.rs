@@ -19,7 +19,7 @@ type Marker = Option<TokenMarker>;
 type Answer = Result<Arc<Variables>, Denied>;
 
 pub(super) struct Cache {
-    source: Box<dyn EntitlementResolver>,
+    source: Arc<dyn EntitlementResolver>,
     kind: &'static str,
     limit: usize,
     ttl: Duration,
@@ -190,13 +190,17 @@ impl State {
 }
 
 impl Cache {
+    pub(super) fn file(&self) -> Option<Direct> {
+        (self.kind == "file").then(|| Direct(self.source.clone()))
+    }
+
     pub(super) fn new(
         source: Box<dyn EntitlementResolver>,
         kind: &'static str,
         provider: &super::Provider,
     ) -> Self {
         Self {
-            source,
+            source: source.into(),
             kind,
             limit: provider.cache_bytes,
             ttl: Duration::from_secs(provider.ttl_seconds),
@@ -334,7 +338,19 @@ impl Cache {
     }
 }
 
+pub(super) struct Direct(Arc<dyn EntitlementResolver>);
+
+impl EntitlementResolver for Direct {
+    fn resolve<'a>(&'a self, lookup: Lookup<'a>) -> Resolution<'a> {
+        self.0.resolve(lookup)
+    }
+}
+
 impl EntitlementResolver for Cache {
+    fn working_sets(&self) -> Option<Box<dyn EntitlementResolver>> {
+        Some(Box::new(self.file()?))
+    }
+
     fn resolve<'a>(&'a self, lookup: Lookup<'a>) -> Resolution<'a> {
         Box::pin(async move { self.lookup(lookup).await.map(Arc::unwrap_or_clone) })
     }
@@ -401,7 +417,7 @@ mod tests {
 
     fn slow_cache() -> Cache {
         Cache {
-            source: Box::new(Slow),
+            source: Arc::new(Slow),
             kind: "model",
             limit: 2048,
             ttl: Duration::from_secs(30),

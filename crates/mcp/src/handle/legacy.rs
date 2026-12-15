@@ -155,7 +155,7 @@ fn tool_call<'c>(
 }
 
 /// What dispatch answers a legacy request with.
-enum LegacyResult {
+pub(super) enum LegacyResult {
     /// Request-local prompt reply, including the envelope.
     Rendered(Vec<u8>),
     /// A whole result object.
@@ -202,7 +202,7 @@ fn dispatch(catalog: &RoleCatalog, request: &Request<'_>) -> Result<LegacyResult
 
 /// A legacy result in its reply: `200`, sent as chunks, so the prebuilt bytes
 /// are never copied. No `ETag`: it names the 2026-07-28 bytes.
-fn result_response(id: &RawValue, result: LegacyResult) -> Response {
+pub(super) fn result_response(id: &RawValue, result: LegacyResult) -> Response {
     let (head, body, tail) = match result {
         LegacyResult::Rendered(body) => return super::rendered_response(body),
         LegacyResult::Object(object) => (result_head(id), object, &b"}"[..]),

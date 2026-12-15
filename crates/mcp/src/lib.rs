@@ -80,11 +80,12 @@ pub use catalog::{Catalog, Warning};
 pub use decode::{DecodedCall, ToolError};
 #[doc(hidden)]
 pub use decoded_calls::{decoded_call_entries, decoded_call_weight};
-pub use handle::stdio::handle_stdio;
+pub use handle::stdio::{handle_stdio, handle_stdio_line};
+pub use handle::working_sets;
 pub use handle::{
     EngineContext, ToolsCallRead, handle, middleware_error_response, overloaded_response,
 };
 pub use jsonrpc::OVERLOADED;
 pub use mokeql_cache::Policy as ResultPolicy;
 pub use origin::{OriginPolicy, check_origin};
-pub use settings::{McpSettings, ToolMode, WriteGrant};
+pub use settings::{McpSettings, ToolMode, WorkingSets, WriteGrant};

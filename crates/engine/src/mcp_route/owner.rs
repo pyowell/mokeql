@@ -176,13 +176,23 @@ pub fn route<T: 'static>(
     authority: Arc<dyn Authority>,
     handler: impl Handler<T, EngineState>,
 ) -> Router {
+    mount::<T, false>(state, origins, request_body_limit, authority, handler)
+}
+
+fn mount<T: 'static, const PRIVATE: bool>(
+    state: EngineState,
+    origins: &[String],
+    request_body_limit: usize,
+    authority: Arc<dyn Authority>,
+    handler: impl Handler<T, EngineState>,
+) -> Router {
     let context = Arc::new(Context {
         state: state.clone(),
         authority,
         key: rand::random(),
     });
     let method = post(handler).route_layer(from_fn_with_state(context, bind));
-    super::mount::<true>(state, origins, request_body_limit, method)
+    super::mount::<true, PRIVATE>(state, origins, request_body_limit, method)
 }
 
 async fn bind(State(context): State<Arc<Context>>, mut request: Request, next: Next) -> Response {
@@ -247,6 +257,6 @@ impl Token {
     }
 }
 
-// Internal until the HTTP tools arrive in ticket D.
-#[cfg_attr(not(test), allow(dead_code))]
+mod pages;
+pub use pages::Node;
 pub(crate) mod store;

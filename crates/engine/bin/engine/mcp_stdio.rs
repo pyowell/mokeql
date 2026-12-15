@@ -84,6 +84,20 @@ async fn serve_lines(
     state: &engine::EngineState,
     role: &str,
     request_body_limit: usize,
+    input: impl io::BufRead,
+    output: impl io::Write,
+) -> Result<()> {
+    if state.mcp_catalog.working_sets.is_some() {
+        serve_transport::<true>(state, role, request_body_limit, input, output).await
+    } else {
+        serve_transport::<false>(state, role, request_body_limit, input, output).await
+    }
+}
+
+async fn serve_transport<const PRIVATE_ERRORS: bool>(
+    state: &engine::EngineState,
+    role: &str,
+    request_body_limit: usize,
     mut input: impl io::BufRead,
     mut output: impl io::Write,
 ) -> Result<()> {
@@ -138,7 +152,10 @@ async fn serve_lines(
                 .build_session(std::collections::BTreeMap::new());
             &current
         };
-        if let Some(bytes) = mcp::handle_stdio(&state.mcp_catalog, engine, session, &line).await {
+        if let Some(bytes) =
+            mcp::handle_stdio_line::<PRIVATE_ERRORS>(&state.mcp_catalog, engine, session, &line)
+                .await
+        {
             // Raw connector cells may contain formatting between JSON tokens.
             // Literal CR/LF are whitespace there. Newlines inside strings are
             // escaped, so this preserves them and never reserializes numbers.

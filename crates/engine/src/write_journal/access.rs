@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Outcome {
     Hit,
@@ -27,7 +27,7 @@ pub(crate) enum Outcome {
     Denied,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Reason {
     SourceFailure,
@@ -38,9 +38,34 @@ pub(crate) enum Reason {
     Cancelled,
 }
 
-#[derive(Serialize, Deserialize)]
+/// Admission at the durable fence, independent of the entitlement outcome.
+/// Admission does not imply connector success or delivery of the response.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkingSet {
+    Create,
+    Read,
+    Drop,
+    CreateRefused,
+    ReadRefused,
+    DropRefused,
+}
+
+impl WorkingSet {
+    pub(crate) fn refused(self) -> Self {
+        match self {
+            Self::Create | Self::CreateRefused => Self::CreateRefused,
+            Self::Read | Self::ReadRefused => Self::ReadRefused,
+            Self::Drop | Self::DropRefused => Self::DropRefused,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) working_set: Option<WorkingSet>,
     timestamp_ms: u128,
     metadata_version: u64,
     principal: Option<Subject>,
@@ -79,6 +104,12 @@ pub(crate) struct Journal {
 }
 
 impl Journal {
+    pub(crate) async fn refusal(&self, mut record: Record, models: Vec<String>) -> io::Result<()> {
+        record.timestamp_ms = now();
+        record.working_set = record.working_set.map(WorkingSet::refused);
+        self.append(record, models).await
+    }
+
     pub(crate) fn open(config: &AccessAudit) -> anyhow::Result<Arc<Self>> {
         let (log, checkpoint) = (config.journal.clone(), config.checkpoint.clone());
         anyhow::ensure!(
@@ -168,6 +199,7 @@ impl Journal {
             Err(reason) => (Outcome::Denied, None, Some(reason)),
         };
         Ok(Record {
+            working_set: None,
             timestamp_ms: now(),
             metadata_version,
             principal: principal.map(|principal| Subject {

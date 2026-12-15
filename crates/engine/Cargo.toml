@@ -83,6 +83,7 @@ axum-core = { workspace = true }
 base64 = { workspace = true }
 blake3 = { workspace = true }
 rand = { workspace = true }
+ring = "0.17"
 regex = { workspace = true }
 clap = { workspace = true }
 futures-util = {workspace = true}

@@ -2,27 +2,29 @@
 
 use super::super::auth_core::{Session, SessionVariableValue};
 use super::Credential;
+use crate::state::SourceKind;
 use execute::ndc::client::leases;
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use mokeql_metadata::entitlements::Source;
 use serde_json::Value;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::{sync::watch, time::Instant};
 
 const SLOT_OVERHEAD: usize = 4096;
-const IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+pub(super) const IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 // Only a coordinated reload can fence changes to file grants. Today's
 // model and API providers have no before-change signal (ADR 0029).
-fn eligible(source: Option<&Source>) -> bool {
-    matches!(source, None | Some(Source::File { .. }))
+fn eligible(source: Option<SourceKind>) -> bool {
+    matches!(source, None | Some(SourceKind::File))
 }
 
+pub(super) mod cursor;
 mod temp;
 #[cfg(test)]
 mod tests;
 use temp::Held;
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Limits {
     pub set_rows: usize,
     pub set_bytes: usize,
@@ -73,13 +75,22 @@ impl AsRef<[u8]> for Page {
     }
 }
 
+impl Page {
+    /// Keep a reader's reservation charged through the HTTP body lifetime.
+    pub(super) fn deliver(mut self, encoded: Vec<u8>) -> axum::body::Bytes {
+        self.bytes = encoded;
+        axum::body::Bytes::from_owner(self)
+    }
+}
+
 pub(crate) struct Store {
     leases: Arc<tokio::sync::Semaphore>,
     staging: Arc<tokio::sync::Semaphore>,
     pages: Arc<tokio::sync::Semaphore>,
+    pub(super) sources: Arc<tokio::sync::Semaphore>,
     state: Arc<Mutex<State>>,
     changed: watch::Sender<()>,
-    limits: Limits,
+    pub(super) limits: Limits,
     max_sets: usize,
     key: [u8; 32],
 }
@@ -103,6 +114,8 @@ struct Entry {
     rows: usize,
     // Unpublished reservations have no idle deadline.
     idle: Option<Instant>,
+    page_size: usize,
+    tags: Arc<[String]>,
 }
 
 pub(crate) struct Create<'a> {
@@ -140,7 +153,7 @@ enum Append {
 impl Entry {
     fn append_memory(
         &mut self,
-        row: &serde_json::Value,
+        row: &(impl serde::Serialize + ?Sized),
         used: &Usage,
         limits: &Limits,
     ) -> Result<Append, Error> {
@@ -259,6 +272,10 @@ fn canonical(hash: &mut blake3::Hasher, value: &Value, scratch: usize) -> Result
 }
 
 impl Store {
+    pub(super) fn current(&self, generation: Generation) -> bool {
+        self.lock(generation).is_ok()
+    }
+
     #[cfg(test)]
     pub fn occupied_slots(&self) -> usize {
         self.state
@@ -268,12 +285,24 @@ impl Store {
             .len()
     }
 
+    #[cfg(test)]
     pub fn start(
         node: u64,
         members: &[u64],
         metadata: u64,
         limits: Option<Limits>,
-        source: Option<&Source>,
+        source: Option<SourceKind>,
+    ) -> Option<Self> {
+        Self::reserve(node, members, metadata, limits, source, 0)
+    }
+
+    pub(super) fn reserve(
+        node: u64,
+        members: &[u64],
+        metadata: u64,
+        limits: Option<Limits>,
+        source: Option<SourceKind>,
+        http_scratch: usize,
     ) -> Option<Self> {
         let limits = limits?;
         if !eligible(source)
@@ -320,6 +349,7 @@ impl Store {
         let slot = limits
             .memory_threshold
             .checked_add(page)?
+            .checked_add(http_scratch)?
             .checked_add(size_of::<Entry>() + size_of::<Page>() + SLOT_OVERHEAD)?;
         let max_sets = limits
             .node_bytes
@@ -348,6 +378,7 @@ impl Store {
             leases: Arc::new(tokio::sync::Semaphore::new(limits.max_leases)),
             staging: Arc::new(tokio::sync::Semaphore::new(limits.max_leases)),
             pages: Arc::new(tokio::sync::Semaphore::new(max_sets)),
+            sources: Arc::new(tokio::sync::Semaphore::new(max_sets)),
             state,
             changed,
             limits,
@@ -368,7 +399,7 @@ impl Store {
 
     /// Called at successful metadata publication or a permission change
     /// (same metadata number). A failed reload leaves the store untouched.
-    pub fn invalidate(&self, metadata: u64, members: &[u64], source: Option<&Source>) {
+    pub fn invalidate(&self, metadata: u64, members: &[u64], source: Option<SourceKind>) {
         self.retire(|old| {
             if !eligible(source) || members != [old.node] {
                 return None;
@@ -471,6 +502,8 @@ impl Store {
                     len: 2,
                     rows: 0,
                     idle: None,
+                    page_size: 100,
+                    tags: Arc::default(),
                 });
             })
             .ok_or(Error::Unavailable)?;
@@ -591,7 +624,11 @@ impl Create<'_> {
         self.source = source;
         self
     }
+    #[cfg(test)]
     pub fn publish(self) -> Result<Handle, Error> {
+        self.publish_with(100, Vec::new())
+    }
+    pub(super) fn publish_with(self, page_size: usize, tags: Vec<String>) -> Result<Handle, Error> {
         let mut state = self.store.lock(self.generation)?;
         state.retire_ended();
         let slots = &mut state.slots;
@@ -603,6 +640,8 @@ impl Create<'_> {
             .owner
             .lifetime()
             .while_live(|| {
+                entry.page_size = page_size;
+                entry.tags = tags.into();
                 entry.idle = Some(Instant::now() + IDLE);
                 self.store.changed.send_replace(());
                 self.handle

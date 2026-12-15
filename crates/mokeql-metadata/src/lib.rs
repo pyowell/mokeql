@@ -51,6 +51,16 @@ impl Extensions {
         cache_policy::resolve(self.policies, metadata, &mut resolved)?;
         agent_prompt::resolve(self.prompts, metadata, &mut resolved.defaults)?;
         if let Some(config) = self.mcp {
+            if let Some(policy) = config.working_sets {
+                ensure!(
+                    policy
+                        .roles
+                        .iter()
+                        .all(|name| metadata.roles.contains(&Role::new(name))),
+                    "McpConfig.workingSets contains an unknown role"
+                );
+                resolved.defaults.working_sets = Some(policy.into());
+            }
             config.defaults.apply(metadata, &mut resolved.defaults)?;
             let mut grants = write_grants::Grants::default();
             for (name, options) in config.roles {
@@ -115,6 +125,8 @@ impl Extensions {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct McpConfig {
+    #[serde(default, rename = "workingSets", deserialize_with = "object")]
+    working_sets: Option<mcp::WorkingSets>,
     #[serde(flatten)]
     defaults: Options,
     #[serde(default)]

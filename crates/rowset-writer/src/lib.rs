@@ -46,7 +46,7 @@ pub use shape::{
     GroupsShape, OutputShape, ResponseConfig, RootShape,
 };
 pub use write::{Written, write, write_procedure_result, write_procedure_result_raw, write_raw};
-pub use write_response::{write_response, write_response_to};
+pub use write_response::{write_response, write_response_row, write_response_to};
 
 /// The column a command's value comes in, in each row of its `RowSet`.
 pub const COMMAND_VALUE_COLUMN: &str = "__value";

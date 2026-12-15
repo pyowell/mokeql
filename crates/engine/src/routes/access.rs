@@ -55,7 +55,35 @@ pub(crate) async fn resolved(journal: Arc<Journal>, record: Record) -> io::Resul
     Ok(())
 }
 
-async fn finish(models: Vec<String>) -> io::Result<()> {
+use crate::write_journal::access::WorkingSet;
+
+tokio::task_local! {
+    pub(crate) static PRIVATE_OPERATION: Option<WorkingSet>;
+}
+
+pub(crate) fn mark_private_refusal(record: &mut Record) {
+    record.working_set = PRIVATE_OPERATION
+        .try_with(|op| op.map(WorkingSet::refused))
+        .ok()
+        .flatten();
+}
+
+pub(crate) async fn working_set(
+    operation: WorkingSet,
+    models: Vec<String>,
+) -> io::Result<(Arc<Journal>, Record)> {
+    let decision = PENDING.with(|slot| {
+        let Pending::Decision(journal, record) = &mut *slot.borrow_mut() else {
+            return Err(io::ErrorKind::Other);
+        };
+        record.working_set = Some(operation);
+        Ok((journal.clone(), record.clone()))
+    })?;
+    finish(models).await?;
+    Ok(decision)
+}
+
+pub(crate) async fn finish(models: Vec<String>) -> io::Result<()> {
     match PENDING.with(RefCell::take) {
         Pending::Empty => Ok(()),
         Pending::Failed => Err(io::ErrorKind::Other.into()),
@@ -168,7 +196,7 @@ async fn dispatch(State(state): State<EngineState>, request: Request, next: Next
         .await
 }
 
-fn denial(mcp: bool) -> Response {
+pub(crate) fn denial(mcp: bool) -> Response {
     if mcp {
         return mcp::middleware_error_response(engine_types::MiddlewareError {
             status: StatusCode::FORBIDDEN,
