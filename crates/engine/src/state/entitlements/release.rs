@@ -1,6 +1,7 @@
 //! Release review, uncached source probes and binding to the loaded bytes.
 mod diff;
 mod filters;
+pub(crate) mod operator_grants;
 mod probes;
 mod publication;
 pub use publication::{Binding, Publication};
@@ -28,6 +29,8 @@ type Review<T> = Result<T, &'static str>;
 pub enum Args {
     /// Compare releases offline. Does not load authentication or contact sources.
     Diff { base: PathBuf, candidate: PathBuf },
+    /// Validate and compare operator grant files offline. Never activates preview.
+    GrantDiff { base: PathBuf, candidate: PathBuf },
     /// Validate an independently reviewed candidate and probe its source.
     Validate {
         metadata: PathBuf,
@@ -42,6 +45,7 @@ pub enum Args {
 impl Args {
     pub async fn run(&self) -> Review<String> {
         match self {
+            Self::GrantDiff { base, candidate } => operator_grants::compare(base, candidate),
             Self::Diff { base, candidate } => {
                 diff::compare(&Release::load(base)?, &Release::candidate(candidate)?).await
             }

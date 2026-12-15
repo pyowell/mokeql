@@ -28,6 +28,10 @@ pub(super) fn review(
         grants = FileSource::index(&bytes, &provider.mapping, limits(provider))
             .map_err(|_| "file malformed")?;
     }
+    Ok((digest(files), grants))
+}
+
+pub(super) fn digest(files: BTreeMap<&str, &[u8]>) -> String {
     let mut hash = Sha256::new();
     for (name, bytes) in files {
         for part in [name.as_bytes(), bytes] {
@@ -35,7 +39,7 @@ pub(super) fn review(
             hash.update(part);
         }
     }
-    Ok((format!("{:x}", hash.finalize()), grants))
+    format!("{:x}", hash.finalize())
 }
 
 /// Only a configured approval file opts into review enforcement.
@@ -111,15 +115,21 @@ impl<'a> Publication<'a> {
     }
 }
 
-fn approved(path: &Path, input: &str, provider: Option<&Provider>, pin: &Path) -> Review<Grants> {
+pub(super) fn read_pin(file: File) -> std::io::Result<String> {
     let mut expected = String::new();
-    File::open(pin)
-        .and_then(|file| file.take(66).read_to_string(&mut expected))
+    file.take(66).read_to_string(&mut expected)?;
+    if expected.ends_with('\n') {
+        expected.pop();
+    }
+    Ok(expected)
+}
+
+fn approved(path: &Path, input: &str, provider: Option<&Provider>, pin: &Path) -> Review<Grants> {
+    let expected = File::open(pin)
+        .and_then(read_pin)
         .map_err(|_| "approval unreadable")?;
     let (digest, grants) = review(path, input, provider)?;
-    if expected.strip_suffix('\n').unwrap_or(&expected) != digest
-        || grants.values().any(Result::is_err)
-    {
+    if expected != digest || grants.values().any(Result::is_err) {
         return Err("release rejected");
     }
     Ok(grants)

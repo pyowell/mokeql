@@ -2346,6 +2346,7 @@ dependencies = [
  "pretty_assertions",
  "query-usage-analytics",
  "rand 0.10.1",
+ "regex",
  "reqwest 0.12.28",
  "rmcp",
  "rustix",
