@@ -96,6 +96,8 @@ struct Entry {
     owner: Credential,
     session: blake3::Hash,
     lease: Option<Held>,
+    // The entry owns the only sender. Retirement cancels outstanding I/O.
+    retirement: watch::Sender<()>,
     bytes: Vec<u8>,
     len: usize,
     rows: usize,
@@ -130,13 +132,18 @@ fn usage(slots: &[Entry], owner: &Credential) -> Usage {
     used
 }
 
+enum Append {
+    Stored,
+    Spill,
+}
+
 impl Entry {
-    fn append(
+    fn append_memory(
         &mut self,
         row: &serde_json::Value,
         used: &Usage,
         limits: &Limits,
-    ) -> Result<(), Error> {
+    ) -> Result<Append, Error> {
         if self.rows == limits.set_rows {
             return Err(Error::TooLarge);
         }
@@ -144,33 +151,35 @@ impl Entry {
             return Err(Error::Quota);
         }
         if self.lease.is_some() {
-            return Err(Error::TempUnsupported);
+            return Ok(Append::Spill);
         }
         let limit = self
             .bytes
             .len()
             .min(self.len.saturating_add(limits.principal_bytes - used.bytes));
         let overflow = if limit == limits.set_bytes {
-            Error::TooLarge
+            Err(Error::TooLarge)
         } else if limit == limits.memory_threshold {
-            Error::TempUnsupported
+            Ok(Append::Spill)
         } else {
-            Error::Quota
+            Err(Error::Quota)
         };
         // Overwrite the closing bracket but leave room to put it back.
         let mut free = &mut self.bytes[self.len - 1..limit - 1];
         if self.rows > 0 {
             let Some((comma, rest)) = free.split_first_mut() else {
-                return Err(overflow);
+                return overflow;
             };
             *comma = b',';
             free = rest;
         }
-        serde_json::to_writer(&mut free, row).map_err(|_| overflow)?;
+        if serde_json::to_writer(&mut free, row).is_err() {
+            return overflow;
+        }
         self.len = limit - free.len();
         self.bytes[self.len - 1] = b']';
         self.rows += 1;
-        Ok(())
+        Ok(Append::Stored)
     }
 }
 
@@ -444,6 +453,7 @@ impl Store {
                     owner: owner.clone(),
                     session,
                     lease: None,
+                    retirement: watch::channel(()).0,
                     bytes,
                     len: 2,
                     rows: 0,
@@ -540,6 +550,7 @@ impl Store {
                     bytes,
                     _permit: permit,
                 },
+                None,
             )
         })?
     }

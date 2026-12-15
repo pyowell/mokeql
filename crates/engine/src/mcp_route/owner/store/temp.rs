@@ -30,13 +30,40 @@ enum Upload {
 }
 
 struct Staged {
+    fence: Fence,
     upload: Upload,
     ordinal: usize,
     row: Vec<u8>,
     permit: OwnedSemaphorePermit,
 }
 
+struct Fence {
+    owner: super::super::Lifetime,
+    retired: watch::Receiver<()>,
+}
+
+impl Fence {
+    async fn run<T>(
+        &mut self,
+        reply: leases::Reply<'_, T>,
+    ) -> Result<Result<T, leases::Failure>, Error> {
+        tokio::select! {
+            biased;
+            _ = self.retired.changed() => Err(Error::NotFound),
+            () = self.owner.ended() => Err(Error::NotFound),
+            result = reply => Ok(result),
+        }
+    }
+}
+
 impl Entry {
+    fn fence(&self) -> Fence {
+        Fence {
+            owner: self.owner.lifetime().clone(),
+            retired: self.retirement.subscribe(),
+        }
+    }
+
     fn stage(&mut self, row: &Value, used: &Usage, store: &Store) -> Result<Staged, Error> {
         // An in-flight append can still own its buffer after a concurrent
         // retirement has released the connector's lease.
@@ -76,6 +103,7 @@ impl Entry {
         self.len += comma + bytes.len();
         self.rows += 1;
         Ok(Staged {
+            fence: self.fence(),
             upload,
             ordinal,
             row: bytes,
@@ -83,13 +111,21 @@ impl Entry {
         })
     }
 
-    pub(super) fn commit(&mut self, owner: &Credential, page: Page) -> Result<Page, Error> {
+    pub(super) fn commit(
+        &mut self,
+        owner: &Credential,
+        page: Page,
+        renewal: Option<leases::Renewal<'_>>,
+    ) -> Result<Page, Error> {
         let now = Instant::now();
         if self.idle.is_none_or(|at| now >= at)
             || !self.owner.lifetime().unexpired(now)
             || !owner.lifetime().unexpired(now)
         {
             return Err(Error::NotFound);
+        }
+        if let Some(renew) = renewal {
+            renew().map_err(|_| Error::NotFound)?;
         }
         self.idle = Some(now + IDLE);
         Ok(page)
@@ -126,17 +162,17 @@ impl Create<'_> {
 
     pub async fn push(&mut self, row: &Value) -> Result<(), Error> {
         let mut pending = Pending(Some(self));
-        let staged =
-            self.pending(
-                |entry, used| match entry.append(row, used, &self.store.limits) {
-                    Ok(()) => Ok(None),
-                    Err(Error::TempUnsupported) if self.source.is_some() => {
-                        entry.stage(row, used, self.store).map(Some)
-                    }
-                    Err(error) => Err(error),
-                },
-            )?;
+        let staged = self.pending(|entry, used| {
+            match entry.append_memory(row, used, &self.store.limits)? {
+                Append::Stored => Ok(None),
+                Append::Spill if self.source.is_some() => {
+                    entry.stage(row, used, self.store).map(Some)
+                }
+                Append::Spill => Err(Error::TempUnsupported),
+            }
+        })?;
         if let Some(Staged {
+            mut fence,
             upload,
             ordinal,
             row,
@@ -147,10 +183,9 @@ impl Create<'_> {
                 Upload::Start(prefix, permit) => {
                     let source = self.source.as_ref().ok_or(Error::TempUnsupported)?;
                     let held = Held(
-                        source
-                            .connector()
-                            .create(&prefix, permit)
-                            .await
+                        fence
+                            .run(source.connector().create(&prefix, permit))
+                            .await?
                             .map_err(|_| Error::Capacity)?,
                     );
                     let lease = held.0.clone();
@@ -162,9 +197,9 @@ impl Create<'_> {
                 }
                 Upload::Continue(lease) => lease,
             };
-            lease
-                .append(ordinal, &row)
-                .await
+            fence
+                .run(lease.append(ordinal, &row))
+                .await?
                 .map_err(|_| Error::Capacity)?;
         }
         pending.0 = None;
@@ -221,9 +256,9 @@ impl Store {
             Ok(entry
                 .lease
                 .as_ref()
-                .map(|lease| (lease.0.clone(), entry.len)))
+                .map(|lease| (lease.0.clone(), entry.len, entry.fence())))
         })??;
-        let Some((lease, len)) = lease else {
+        let Some((lease, len, mut fence)) = lease else {
             let mut page = self.read(generation, owner, session, handle, |bytes| {
                 memory_page(bytes, range)
             })?;
@@ -241,7 +276,9 @@ impl Store {
             bytes: buffer(len)?,
         };
         let count = range.len();
-        let result = lease.ordered_page(range, &mut page.bytes).await;
+        let result = fence
+            .run(lease.ordered_page(range, &mut page.bytes))
+            .await?;
         let Some(size) = result.ok().filter(|&len| len <= page.bytes.len()) else {
             return self.lost(generation, handle);
         };
@@ -251,11 +288,15 @@ impl Store {
             return self.lost(generation, handle);
         }
         self.access(generation, owner, session, handle, |_, _| ())?;
-        if lease.renew().await.is_err() {
+        let Ok(renewal) = fence.run(lease.prepare_renewal()).await? else {
             return self.lost(generation, handle);
-        }
+        };
         self.access(generation, owner, session, handle, |slots, index| {
-            slots[index].commit(owner, page)
+            let committed = slots[index].commit(owner, page, Some(renewal));
+            if committed.is_err() {
+                self.release(slots, index);
+            }
+            committed
         })?
     }
 

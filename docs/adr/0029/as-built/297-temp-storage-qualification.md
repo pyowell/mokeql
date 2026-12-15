@@ -52,12 +52,15 @@ release must implement and demonstrate the following behavior.
 - Read an immutable half-open ordinal range into a bounded compact JSON
   array. A retry returns identical bytes. Never rerun the source query,
   coalesce calls, or cache the result. Deny a lost lease permanently.
-- Renew only for a successful page. The connector timeout reclaims
-  orphans independently. A connector acknowledgement cannot extend
-  engine access. Recheck ownership, generation and deadlines after I/O.
+- Prepare renewal without extending the lease. Return a nonblocking
+  commit operation that can run under the owner fence. Discarding it
+  leaves the old timeout intact. A connector that cannot guarantee this
+  remains ineligible. The connector timeout reclaims orphans independently.
+  Recheck ownership, generation and deadlines after I/O.
   The engine resets its 15-minute idle deadline only at page commit.
   The owner's hard deadline still wins.
 - Drop fences further use immediately, including racing operations.
+  Owner loss or retirement cancels both in-flight and queued sends.
   Arrange nonblocking cleanup on cancellation, failed creation, explicit
   drop, owner loss, invalidation, expiry or drain. Retain the lease permit
   through cleanup, even after cancellation before acknowledgement.

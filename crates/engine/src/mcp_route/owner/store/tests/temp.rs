@@ -72,6 +72,7 @@ use tokio::sync::OwnedSemaphorePermit;
 
 #[derive(Default)]
 struct Database {
+    pause_renew: Option<Arc<tokio::sync::Notify>>,
     short_page: bool,
     disconnected: bool,
     fail_renew: bool,
@@ -192,19 +193,26 @@ impl Lease for Connection {
         })
     }
 
-    fn renew(&self) -> Reply<'_, ()> {
+    fn prepare_renewal(&self) -> Reply<'_, leases::Renewal<'_>> {
         Box::pin(async {
             let _send = self.db.send().await;
-            let mut db = self.db.0.lock().unwrap();
-            if db.fail_renew {
+            let pause = self.db.0.lock().unwrap().pause_renew.clone();
+            if let Some(resume) = pause {
+                resume.notified().await;
+            }
+            if self.db.0.lock().unwrap().fail_renew {
                 return Err(Failure);
             }
-            let table = db.tables.get_mut(&self.id).ok_or(Failure)?;
-            if table.expires <= Instant::now() {
-                return Err(Failure);
-            }
-            table.expires = Instant::now() + LEASE_TTL;
-            Ok(())
+            let commit: leases::Renewal<'_> = Box::new(|| {
+                let mut db = self.db.0.lock().unwrap();
+                let table = db.tables.get_mut(&self.id).ok_or(Failure)?;
+                if table.expires <= Instant::now() {
+                    return Err(Failure);
+                }
+                table.expires = Instant::now() + LEASE_TTL;
+                Ok(())
+            });
+            Ok(commit)
         })
     }
 
@@ -445,4 +453,55 @@ async fn memory_and_temp_charge_the_same_principal_and_never_publish_a_partial_u
             .as_ref(),
         b"[1]"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn retiring_an_upload_releases_capacity_while_sends_are_still_blocked() {
+    let (store, generation) = enabled();
+    let (revoke, owner) = credential("alice", 1);
+    let db = Fake::default();
+    let mut sends = Vec::new();
+    for _ in 0..engine_types::ConnectorLimits::DEFAULT.max_concurrency {
+        sends.push(db.send().await);
+    }
+    let mut pending = Box::pin(spill(&store, generation, &owner, &db));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    revoke.close();
+    assert!(matches!(
+        futures_util::poll!(&mut pending),
+        std::task::Poll::Ready(Err(Error::NotFound))
+    ));
+    let (_other, bob) = credential("bob", 2);
+    let other = Fake::default();
+    let next = spill(&store, generation, &bob, &other).await.unwrap();
+    assert_eq!(other.live(), 1);
+    drop(sends);
+    assert_eq!(db.live(), 0);
+    drop(next);
+}
+
+#[tokio::test(start_paused = true)]
+async fn revocation_during_renewal_leaves_the_original_connector_expiry() {
+    let (store, generation) = enabled();
+    let (revoke, owner) = credential("alice", 1);
+    let db = Fake::default();
+    let handle = spill(&store, generation, &owner, &db)
+        .await
+        .unwrap()
+        .publish()
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(840)).await;
+    let resume = Arc::new(tokio::sync::Notify::new());
+    db.0.lock().unwrap().pause_renew = Some(resume.clone());
+    let user = session("user");
+    let mut page = Box::pin(store.read_page(generation, &owner, &user, handle, 0..1));
+    assert!(futures_util::poll!(&mut page).is_pending());
+    // Losing the cleanup message makes an illicit extension observable.
+    db.0.lock().unwrap().disconnected = true;
+    revoke.close();
+    resume.notify_one();
+    assert!(matches!(page.await, Err(Error::NotFound)));
+    tokio::time::advance(Duration::from_secs(120)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(db.live(), 0);
 }

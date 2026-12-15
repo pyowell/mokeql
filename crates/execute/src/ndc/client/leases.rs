@@ -37,6 +37,10 @@ pub struct Failure;
 
 pub type Reply<'a, T> = BoxFuture<'a, Result<T, Failure>>;
 
+/// A prepared renewal. Invoke once under the owner fence, without I/O or
+/// blocking. Dropping it must leave the original timeout unchanged.
+pub type Renewal<'a> = Box<dyn FnOnce() -> Result<(), Failure> + Send + 'a>;
+
 pub trait Connector: Send + Sync {
     /// Transfer the lease reservation to the client until cleanup finishes,
     /// including cancellation before an acknowledgement arrives.
@@ -54,7 +58,7 @@ pub trait Lease: Send + Sync {
     fn live(&self) -> bool;
     fn append<'a>(&'a self, ordinal: usize, row: &'a [u8]) -> Reply<'a, ()>;
     fn ordered_page<'a>(&'a self, range: Range<usize>, output: &'a mut [u8]) -> Reply<'a, usize>;
-    fn renew(&self) -> Reply<'_, ()>;
+    fn prepare_renewal(&self) -> Reply<'_, Renewal<'_>>;
     /// Fence immediately and arrange bounded cleanup without blocking or
     /// re-entering the store. Racing operations must never revive a lease.
     fn release(&self);
