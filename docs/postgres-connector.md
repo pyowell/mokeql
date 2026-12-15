@@ -38,10 +38,17 @@ The optional protocol version header is `x-mokeql-ndc-version`.
 
 ## Opt in to leases
 
-Use one static Postgres source with TEMP privileges and session affinity.
-Qualification uses Postgres 16. The session timeout requires Postgres 14
-or newer. Transaction pooling is unsuitable. Budget one extra database
-connection per active lease. Keep the HTTP endpoint private.
+Use one static Postgres source with TEMP privileges and a direct connection.
+Keep the HTTP endpoint private. The connector holds one backend and one
+open transaction per lease. Long transactions can delay vacuum. Budget
+connections and choose short enough lifetimes for your workload.
+
+**Avoid transaction and statement poolers.** They can switch backends or
+reset transaction state. The connector generates a fresh random hexadecimal
+suffix for each `pg_temp.mokeql_rows_<hex>` table and checks the backend
+PID. A mismatch or missing table ends the lease. The engine cannot resume
+the snapshot. A transaction pooler that pins a backend for the transaction
+would tie it up for the entire lease.
 
 1. Mount an **exclusive** directory in both processes, owned by their
    shared Unix UID and mode 0700. Use a trusted parent directory. Only
@@ -52,7 +59,7 @@ connection per active lease. Keep the HTTP endpoint private.
    qualification values. They are unsuitable for production.
 
    ```json
-   {"leases":2,"rows":4,"bytes":128,"total_rows":5,"total_bytes":160,"seconds":4}
+   {"leases":2,"rows":12,"bytes":128,"total_rows":13,"total_bytes":160,"seconds":4}
    ```
 
    All fields are required positive integers. `leases` limits concurrent
@@ -72,9 +79,10 @@ connection per active lease. Keep the HTTP endpoint private.
 Every lease has a private session temp table. Pages read up to 1,000
 consecutive ordinals. The connector refuses excess work without evicting
 another lease. It discards the connection on failure, expiry or release.
-A restart loses every snapshot. The startup sweep removes the previous
-socket under a directory lock. A periodic check detects disconnected
-sessions even without client traffic.
+Disconnect rolls back the table and commit drops it. Postgres also enforces
+an idle-in-transaction timeout. A restart loses every snapshot. The startup
+sweep removes the previous socket under a directory lock. A periodic
+check detects disconnected sessions even without client traffic.
 
 To disable, unset `MOKEQL_LEASE_LIMITS` and restart. No lease listener,
 timer or database probe runs. The stock Compose configuration is unchanged.
@@ -83,6 +91,7 @@ timer or database probe runs. The stock Compose configuration is unchanged.
 
 Run `.github/boat/run cargo xtask postgres-connector` from the repository
 root after checking starts. The isolated job uses synthetic Chinook
-data, throwaway credentials, a stock control and two local binaries.
+data, throwaway credentials, a digest-pinned v3.1.1 stock control and two
+local binaries.
 See [the implementation note](adr/0029/as-built/297-vendored-postgres-connector.md)
 for the lease protocol, deadlines and outstanding decisions.

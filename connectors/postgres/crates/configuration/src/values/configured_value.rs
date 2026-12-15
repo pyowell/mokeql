@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::environment;
 
-// The configuration type for values that can come from secrets. That format includes both literal
+// Configuration type for values that can come from secrets. That format includes both literal
 // values as well as symbolic references to secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged, rename_all = "camelCase")]

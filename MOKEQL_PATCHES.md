@@ -403,7 +403,7 @@ They live at a new path; the rule is `MOVED` in `xtask/src/patches.rs`. A moved 
 
 ## Vendored Postgres connector
 
-The independent workspace omits upstream deployment, release and development tooling. MokeQL adds the lease server in `bin/leases.rs`, local image recipe and Rust qualification task. The engine transport and service tests live outside the import.
+[The v3.1.1 manifest](xtask/postgres-v3.1.1) records every upstream Git blob, marking the rename with an arrow and 77 omissions with `-> -`. These are upstream deployment, release, monitoring, benchmark and development tooling (including `static/yugabyte/start.sh`), plus `docs/` (all nine files, including `security.md` and `code-of-conduct.md`), `readme.md` and `changelog.md`. MokeQL adds `Dockerfile` and `crates/connectors/ndc-postgres/bin/leases.rs` for private, backend-bound transaction temp tables. The Rust qualification task, engine transport and service tests live outside the import.
 
 | File | Change |
 |---|---|
@@ -421,7 +421,7 @@ The independent workspace omits upstream deployment, release and development too
 | `connectors/postgres/crates/configuration/src/values/configured_value.rs` | rename values/secret.rs so boat can distinguish source from credentials |
 | `connectors/postgres/crates/configuration/src/values/mod.rs` | load the renamed configured_value module so boat can distinguish source from credentials |
 | `connectors/postgres/crates/configuration/src/values/pool_settings.rs` | remove an obsolete external pool settings link |
-| `connectors/postgres/crates/connectors/ndc-postgres/Cargo.toml` | name the server and use SDK state, CLI and lease configuration directly |
+| `connectors/postgres/crates/connectors/ndc-postgres/Cargo.toml` | name the server and use SDK state, CLI and lease configuration directly, generate private table names and test backend affinity |
 | `connectors/postgres/crates/connectors/ndc-postgres/bin/main.rs` | expose MokeQL options and version header and attach optional single-node leases to the SDK router |
 | `connectors/postgres/crates/connectors/ndc-postgres/src/capabilities.rs` | use MokeQL or neutral NDC terminology and omit request dumps |
 | `connectors/postgres/crates/connectors/ndc-postgres/src/connector.rs` | use neutral NDC references and omit raw errors from logs |

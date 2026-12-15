@@ -9,7 +9,7 @@ license.workspace = true
 bench = false
 
 [features]
-postgres-leases = []
+postgres-leases = ["tokio/fs", "tokio/io-util", "tokio/net", "tokio/sync"]
 test-leases = []
 private-preview = []
 

@@ -103,6 +103,43 @@ async fn actual_spill_preserves_memory_pages_and_retries() {
     assert_eq!(pages[1][0], pages[1][2]);
 }
 
+#[tokio::test]
+async fn twelve_rows_keep_numeric_ordinals_across_pages() {
+    let (_token, owner) = credential("alice", 1);
+    let user = session("user");
+    let mut results = Vec::new();
+    for threshold in [64, 8] {
+        let (store, generation) = start(Limits {
+            memory_threshold: threshold,
+            set_rows: 12,
+            principal_rows: 12,
+            max_leases: 1,
+            ..limits()
+        });
+        let mut create = store
+            .begin(generation, &owner, &user)
+            .unwrap()
+            .with_source(source().await);
+        for value in [9, 4, 4, 7, 0, 1, 3, 2, 6, 8, 5, 0] {
+            create.push(&json!(value)).await.unwrap();
+        }
+        let handle = create.publish().unwrap();
+        let mut pages = Vec::new();
+        for range in [0..4, 4..8, 8..12, 3..7, 8..12] {
+            let page = store
+                .read_page(generation, &owner, &user, handle, range)
+                .await
+                .unwrap();
+            pages.push(page.as_ref().to_vec());
+        }
+        results.push(pages);
+        store.remove(generation, &owner, &user, handle).unwrap();
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[1][2], b"[6,8,5,0]");
+    assert_eq!(results[1][2], results[1][4]);
+}
+
 type Lease = Arc<dyn leases::Lease>;
 
 async fn reserve(source: &leases::Qualified, prefix: &[u8]) -> Option<Lease> {
@@ -129,7 +166,11 @@ async fn available(source: &leases::Qualified, prefix: &[u8]) -> Lease {
 #[tokio::test]
 async fn quota_refusals_keep_the_existing_snapshot() {
     let source = source().await.unwrap();
-    assert!(reserve(&source, b"[1,2,3,4,5]").await.is_none());
+    assert!(
+        reserve(&source, b"[1,2,3,4,5,6,7,8,9,0,1,2,3]")
+            .await
+            .is_none()
+    );
     let wide = format!(r#"["{}"]"#, "a".repeat(124));
     assert!(
         reserve(&source, format!(r#"["{}"]"#, "a".repeat(125)).as_bytes())
@@ -142,18 +183,18 @@ async fn quota_refusals_keep_the_existing_snapshot() {
             .await
             .is_none()
     );
-    let second = available(&source, b"[1,2,3,4]").await;
+    let second = available(&source, b"[1,2,3,4,5,6,7,8,9,0,1,2]").await;
     assert!(reserve(&source, b"[]").await.is_none());
-    assert!(second.append(4, b"5").await.is_err());
+    assert!(second.append(12, b"5").await.is_err());
     first.release();
-    let full = available(&source, b"[1,2,3,4]").await;
+    let full = available(&source, b"[1,2,3,4,5,6,7,8,9,0,1,2]").await;
     assert!(reserve(&source, b"[1,2]").await.is_none());
     let other = available(&source, b"[1]").await;
     assert!(other.append(1, b"2").await.is_err());
-    let mut out = [0; 16];
-    let len = full.ordered_page(0..4, &mut out).await.ok().unwrap();
-    assert_eq!(&out[..len], b"[1,2,3,4]");
-    assert!(full.append(4, b"1").await.is_err());
+    let mut out = [0; 32];
+    let len = full.ordered_page(0..12, &mut out).await.ok().unwrap();
+    assert_eq!(&out[..len], b"[1,2,3,4,5,6,7,8,9,0,1,2]");
+    assert!(full.append(12, b"1").await.is_err());
     full.release();
 }
 
@@ -328,14 +369,14 @@ async fn crash_then_restart_sweeps_the_orphan_without_resuming_it() {
 async fn sweep_frees_a_broken_idle_lease_before_the_deadline() {
     wait_for_sessions(0).await;
     let source = source().await.unwrap();
-    let abandoned = available(&source, b"[1,2,3,4]").await;
+    let abandoned = available(&source, b"[1,2,3,4,5,6,7,8,9,0,1,2]").await;
     assert_eq!(
         postgres(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='mokeql_working_set'"
         ),
         "t"
     );
-    let replacement = available(&source, b"[1,2,3,4]").await;
+    let replacement = available(&source, b"[1,2,3,4,5,6,7,8,9,0,1,2]").await;
     replacement.release();
     abandoned.release();
     wait_for_sessions(0).await;

@@ -519,3 +519,22 @@ fn this_repository_passes_the_check() {
         .unwrap();
     assert_passes(&output);
 }
+
+#[test]
+fn postgres_import_requires_a_notice_for_a_changed_blob() {
+    let repo = main_built_on_upstream();
+    let source = "connectors/postgres/Cargo.toml";
+    repo.write(source, "[workspace]\n");
+    let original = repo.git(&["hash-object", source]);
+    repo.write("xtask/postgres-v3.1.1", &format!("{original} Cargo.toml\n"));
+    assert_passes(&repo.xtask(&["patches"]));
+    repo.write(source, "[workspace]\nmembers = []\n");
+    assert_fails_with(&repo.xtask(&["patches"]), &[source, "notice"]);
+    repo.write(
+        source,
+        "# Modified by MokeQL contributors: isolate the workspace\n[workspace]\nmembers = []\n",
+    );
+    assert_passes(&repo.xtask(&["patches"]));
+    fs::remove_file(repo.dir.join(source)).unwrap();
+    assert_fails_with(&repo.xtask(&["patches"]), &[source, "missing"]);
+}

@@ -7,7 +7,13 @@ on:
       - 'xtask/src/postgres.rs'
       - 'crates/execute/src/ndc/client/leases*'
       - 'crates/execute/src/ndc/client/leases/**'
+      - 'crates/execute/Cargo.toml'
+      - 'crates/engine/Cargo.toml'
+      - 'crates/engine/src/mcp_route/owner/store.rs'
+      - 'crates/engine/src/mcp_route/owner/store/temp.rs'
       - 'crates/engine/src/mcp_route/owner/store/tests/postgres.rs'
+      - 'docker-compose.yaml'
+      - '.github/boat/setup'
       - '.github/workflows/postgres-connector.yml'
 
 permissions:

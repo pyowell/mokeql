@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 const LIMITS: &str =
-    r#"{"leases":2,"rows":4,"bytes":128,"total_rows":5,"total_bytes":160,"seconds":4}"#;
+    r#"{"leases":2,"rows":12,"bytes":128,"total_rows":13,"total_bytes":160,"seconds":4}"#;
 
 pub fn run() -> Result<(), String> {
     qualify().map_err(|err| format!("Postgres qualification: {err}"))
@@ -208,10 +208,15 @@ fn qualify() -> io::Result<()> {
     let metadata = root.join("static/postgres/v5-configuration");
     let binary = root.join("target/debug/mokeql-postgres");
     let compose = fs::read_to_string("docker-compose.yaml")?;
-    let image = compose
+    let repository = compose
         .split_once("\n  postgres_connector:\n    image: ")
         .and_then(|(_, tail)| tail.lines().next())
+        .and_then(|image| image.rsplit_once(':').map(|(repo, _)| repo))
         .ok_or_else(|| Error::other("missing stock control"))?;
+    // Use the v3.1.1 manifest list even when Compose tracks a moving tag.
+    let image = format!(
+        "{repository}@sha256:7a992a6d8752fbb963962528b60ee4d4de301da43106699f42d9f7d544482869"
+    );
     sandbox.container(
         Command::new("docker")
             .args([
@@ -225,7 +230,7 @@ fn qualify() -> io::Result<()> {
             ])
             .arg(format!("{}:/etc/connector:ro", metadata.display()))
             .args([
-                image,
+                &image,
                 "serve",
                 "--port",
                 "8082",

@@ -30,8 +30,6 @@ use tokio::{
     time::{timeout, timeout_at, Instant},
 };
 
-const CREATE: &str =
-    "CREATE TEMP TABLE mokeql_rows (ordinal bigint PRIMARY KEY, payload bytea NOT NULL)";
 const IO: Duration = Duration::from_secs(5);
 
 // Preserve the SDK's bearer and version checks. A compressed response cannot be patched.
@@ -110,7 +108,7 @@ impl Server {
         }
         timeout(IO, async {
             let probe = connect(&options, &limits).await?;
-            probe.close().await?;
+            probe.db.close().await?;
             Ok::<_, anyhow::Error>(())
         })
         .await??;
@@ -128,7 +126,11 @@ impl Server {
         let bytes = Arc::new(Semaphore::new(self.limits.total_bytes as usize));
         let server = Arc::new(self);
         loop {
-            let (mut stream, _) = server.listener.accept().await?;
+            let Ok((mut stream, _)) = server.listener.accept().await else {
+                tracing::warn!("Lease socket accept failed, retrying");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            };
             let Ok(slot) = slots.clone().try_acquire_owned() else {
                 continue;
             };
@@ -191,7 +193,7 @@ impl Server {
                 biased;
                 () = tokio::time::sleep_until(expires) => return Ok(()),
                 _ = tick.tick() => {
-                    timeout_at(expires.min(Instant::now() + IO), db.ping()).await??;
+                    timeout_at(expires.min(Instant::now() + IO), db.check_affinity()).await??;
                     continue;
                 }
                 op = stream.read_u8() => op?,
@@ -211,15 +213,12 @@ impl Server {
                         sealed = true;
                         let start = stream.read_u32().await?;
                         let end = stream.read_u32().await?;
-                        ensure!(start < end && end - start <= 1000 && end as usize <= usage.rows.num_permits());
-                        let rows: Vec<Vec<u8>> = sqlx::query_scalar(
-                            "SELECT payload FROM pg_temp.mokeql_rows WHERE ordinal >= $1 AND ordinal < $2 ORDER BY ordinal"
-                        )
-                        .bind(i64::from(start))
-                        .bind(i64::from(end))
-                        .fetch_all(&mut db)
-                        .await?;
-                        ensure!(rows.len() == (end - start) as usize);
+                        ensure!(
+                            start < end
+                                && end - start <= 1000
+                                && end as usize <= usage.rows.num_permits()
+                        );
+                        let rows = db.page(start, end).await?;
                         let length = rows.iter().map(Vec::len).sum::<usize>() + rows.len() + 1;
                         ensure!(length <= usage.bytes.num_permits());
                         stream.write_u32(u32::try_from(length)?).await?;
@@ -233,13 +232,13 @@ impl Server {
                         stream.write_u8(b']').await?;
                     }
                     b'R' if sealed => {
-                        db.ping().await?;
+                        db.check_affinity().await?;
                         stream.write_u8(b'+').await?;
                         match stream.read_u8().await? {
                             b'C' => {
                                 // The session can disappear after preparation.
                                 // Never acknowledge a renewal on a lost backend.
-                                db.ping().await?;
+                                db.check_affinity().await?;
                                 return Ok(true);
                             }
                             b'-' => (),
@@ -249,7 +248,8 @@ impl Server {
                     _ => anyhow::bail!("invalid lease operation"),
                 }
                 Ok::<_, anyhow::Error>(false)
-            }).await??;
+            })
+            .await??;
             ensure!(Instant::now() < expires);
             if renew {
                 expires = Instant::now() + ttl;
@@ -259,17 +259,70 @@ impl Server {
     }
 }
 
-// A session lost with the process is reaped by Postgres. For a half-open
-// network connection, the database also enforces idle and statement limits.
-// Probe the same settings before advertising, including TEMP privileges.
-async fn connect(options: &PgConnectOptions, limits: &Limits) -> Result<PgConnection> {
+// Only generated hexadecimal identifiers enter SQL. Values and the original
+// backend PID are always bound. Never reconnect or retry a failed statement.
+struct Snapshot {
+    db: PgConnection,
+    table: String,
+    backend: i32,
+}
+
+impl Snapshot {
+    async fn check_affinity(&mut self) -> Result<()> {
+        let live: bool =
+            sqlx::query_scalar("SELECT pg_backend_pid() = $1 AND to_regclass($2) IS NOT NULL")
+                .bind(self.backend)
+                .bind(&self.table)
+                .fetch_one(&mut self.db)
+                .await?;
+        ensure!(live);
+        Ok(())
+    }
+
+    async fn insert(&mut self, index: i64, row: &[u8]) -> Result<()> {
+        let sql = format!(
+            "INSERT INTO {} (ordinal, payload) SELECT $1, $2 WHERE pg_backend_pid() = $3",
+            self.table
+        );
+        let result = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(index)
+            .bind(row)
+            .bind(self.backend)
+            .execute(&mut self.db)
+            .await?;
+        ensure!(result.rows_affected() == 1);
+        Ok(())
+    }
+
+    async fn page(&mut self, start: u32, end: u32) -> Result<Vec<Vec<u8>>> {
+        let sql = format!("SELECT payload FROM {} WHERE ordinal >= $1 AND ordinal < $2 AND pg_backend_pid() = $3 ORDER BY ordinal", self.table);
+        let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(i64::from(start))
+            .bind(i64::from(end))
+            .bind(self.backend)
+            .fetch_all(&mut self.db)
+            .await?;
+        ensure!(rows.len() == (end - start) as usize);
+        Ok(rows)
+    }
+}
+
+async fn connect(options: &PgConnectOptions, limits: &Limits) -> Result<Snapshot> {
     let mut db = PgConnection::connect_with(options).await?;
-    sqlx::query("SELECT set_config('idle_session_timeout', $1, false), set_config('statement_timeout', '5s', false)")
+    // Keep all DDL and rows in one transaction. A disconnect rolls back
+    // creation, and even an unexpected commit cannot leave the table behind.
+    sqlx::query("BEGIN").execute(&mut db).await?;
+    let backend = sqlx::query_scalar("SELECT pg_backend_pid(), set_config('idle_in_transaction_session_timeout', $1, true), set_config('statement_timeout', '5s', true)")
         .bind(format!("{}s", limits.seconds))
+        .fetch_one(&mut db)
+        .await?;
+    let table = format!("pg_temp.mokeql_rows_{}", uuid::Uuid::new_v4().simple());
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TEMP TABLE {table} (ordinal bigint PRIMARY KEY, payload bytea NOT NULL) ON COMMIT DROP")))
         .execute(&mut db)
         .await?;
-    sqlx::query(CREATE).execute(&mut db).await?;
-    Ok(db)
+    let mut snapshot = Snapshot { db, table, backend };
+    snapshot.check_affinity().await?;
+    Ok(snapshot)
 }
 
 struct Usage {
@@ -297,15 +350,42 @@ impl Usage {
         Ok(bytes)
     }
 
-    async fn append(&mut self, db: &mut PgConnection, limits: &Limits, row: &[u8]) -> Result<()> {
+    async fn append(&mut self, db: &mut Snapshot, limits: &Limits, row: &[u8]) -> Result<()> {
         let index = self.rows.num_permits();
         ensure!(index < limits.rows as usize);
         self.rows.merge(self.row_pool.clone().try_acquire_owned()?);
-        sqlx::query("INSERT INTO pg_temp.mokeql_rows (ordinal, payload) VALUES ($1, $2)")
-            .bind(i64::try_from(index)?)
-            .bind(row)
-            .execute(db)
-            .await?;
+        db.insert(i64::try_from(index)?, row).await
+    }
+}
+
+#[cfg(all(test, feature = "postgres"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn switched_backend_cannot_serve_another_leases_page() -> Result<()> {
+        let options = "postgresql://postgres@127.0.0.1:64002/postgres".parse()?;
+        let limits = Limits {
+            leases: 2,
+            rows: 1,
+            bytes: 8,
+            total_rows: 2,
+            total_bytes: 16,
+            seconds: 30,
+        };
+        let mut first = connect(&options, &limits).await?;
+        let mut second = connect(&options, &limits).await?;
+        for (snapshot, row) in [(&mut first, b"1"), (&mut second, b"2")] {
+            snapshot.insert(0, row).await?;
+            assert_eq!(snapshot.page(0, 1).await?, [row]);
+        }
+        assert_ne!(first.table, second.table);
+        assert_ne!(first.backend, second.backend);
+        // Simulate a transaction pooler handing back a different live backend.
+        std::mem::swap(&mut first.db, &mut second.db);
+        assert!(first.check_affinity().await.is_err());
+        assert!(first.page(0, 1).await.is_err());
+        assert!(second.insert(1, b"3").await.is_err());
         Ok(())
     }
 }
