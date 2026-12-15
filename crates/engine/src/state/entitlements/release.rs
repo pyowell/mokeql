@@ -1,7 +1,9 @@
-//! Offline review and explicit, uncached source probes. No server or route installation.
+//! Release review, uncached source probes and binding to the loaded bytes.
 mod diff;
 mod filters;
 mod probes;
+mod publication;
+pub use publication::{Binding, Publication};
 #[cfg(test)]
 mod tests;
 
@@ -11,7 +13,6 @@ use super::{
 };
 use authn::entitlements::{EntitlementStage, Resolution};
 use mokeql_metadata::entitlements::AccessAudit;
-use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
@@ -78,10 +79,6 @@ impl Release {
 
     fn load(path: &Path) -> Review<Self> {
         let input = fs::read_to_string(path).map_err(|_| "metadata unreadable")?;
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or("metadata path")?;
         let (metadata, mut extensions) =
             mokeql_metadata::parse(&input).map_err(|_| "metadata malformed")?;
         let flags = metadata.get_flags().into_owned();
@@ -104,33 +101,12 @@ impl Release {
         let exclusions = diff::exclusions(&metadata, &settings);
         let catalog = EngineState::build_mcp_catalog(&metadata, settings, false);
 
-        // Hash exactly the buffers passed to the two engine parsers, never a second read.
-        let mut files = BTreeMap::from([(name, input.as_bytes())]);
-        let mut grants = Grants::new();
-        let bytes;
-        if let Some(provider) = &provider
-            && let Source::File { path: relative } = &provider.source
-        {
-            bytes = FileSource::read(path.parent().ok_or("metadata path")?, relative)
-                .map_err(|_| "file unreadable")?;
-            if files.insert(relative, &bytes).is_some() {
-                return Err("duplicate release path");
-            }
-            grants = FileSource::index(&bytes, &provider.mapping, limits(provider))
-                .map_err(|_| "file malformed")?;
-        }
-        let mut hash = Sha256::new();
-        for (name, bytes) in files {
-            for part in [name.as_bytes(), bytes] {
-                hash.update((part.len() as u64).to_be_bytes());
-                hash.update(part);
-            }
-        }
+        let (digest, grants) = publication::review(path, &input, provider.as_ref())?;
         Ok(Self {
+            metadata,
             catalog,
             exclusions,
-            metadata,
-            digest: format!("{:x}", hash.finalize()),
+            digest,
             flags,
             provider,
             grants,
@@ -143,48 +119,55 @@ impl Release {
         let (auth, _) =
             authn::resolve_auth_config(config, &self.flags).map_err(|_| "auth invalid")?;
         let provider = self.provider.as_ref().ok_or("provider missing")?;
-        filters::validate(&self.metadata, provider)?;
-        let issuer = auth.entitlement_issuer().map_err(|_| "issuer invalid")?;
-        let names = target_names(provider);
-        let stage = EntitlementStage::new(1, names.iter().map(String::as_str), ValidateOnly)
-            .map_err(|_| "target invalid")?;
-        auth.with_entitlements(stage)
-            .map_err(|_| "target or auth invalid")?;
-        if let Some(config) = &provider.access_audit {
-            isolated_audit(config).map_err(|_| "audit invalid")?;
-        }
-        let probes = probes::Cases::load(probes, &issuer, provider, &self.metadata)?;
-        let kind = match &provider.source {
-            Source::File { .. } => {
-                let file = FileSource {
-                    issuer,
-                    users: std::mem::take(&mut self.grants),
-                };
-                probes.file(&file).await?;
-                "file"
-            }
-            Source::Model(binding) => {
-                let db = super::model::Database::new(
-                    &self.metadata,
-                    binding,
-                    issuer,
-                    provider,
-                    limits(provider),
-                )
-                .map_err(|_| "model invalid")?;
-                probes.model(&db).await?;
-                "model"
-            }
-            Source::Api(binding) => {
-                let endpoint =
-                    super::api::Endpoint::new(binding, issuer, provider, limits(provider))
-                        .map_err(|_| "api invalid")?;
-                probes.api(&endpoint).await?;
-                "api"
-            }
-        };
-        Ok(format!("{kind} narrow={} empty=1 missing=1", probes.rows))
+        probe(&self.metadata, auth, provider, &mut self.grants, probes).await
     }
+}
+
+// A rollback validates the same resolved policy, visibility and source cases as the CLI.
+// Return the file index to the caller for publication, without reopening its path.
+async fn probe(
+    metadata: &metadata_resolve::Metadata,
+    auth: authn::ResolvedAuthConfig,
+    provider: &Provider,
+    grants: &mut Grants,
+    probes: &Path,
+) -> Review<String> {
+    filters::validate(metadata, provider)?;
+    let issuer = auth.entitlement_issuer().map_err(|_| "issuer invalid")?;
+    let names = target_names(provider);
+    let stage = EntitlementStage::new(1, names.iter().map(String::as_str), ValidateOnly)
+        .map_err(|_| "target invalid")?;
+    auth.with_entitlements(stage)
+        .map_err(|_| "target or auth invalid")?;
+    if let Some(config) = &provider.access_audit {
+        isolated_audit(config).map_err(|_| "audit invalid")?;
+    }
+    let probes = probes::Cases::load(probes, &issuer, provider, metadata)?;
+    let kind = match &provider.source {
+        Source::File { .. } => {
+            let file = FileSource {
+                issuer,
+                users: std::mem::take(grants),
+            };
+            probes.file(&file).await?;
+            *grants = file.users;
+            "file"
+        }
+        Source::Model(binding) => {
+            let db =
+                super::model::Database::new(metadata, binding, issuer, provider, limits(provider))
+                    .map_err(|_| "model invalid")?;
+            probes.model(&db).await?;
+            "model"
+        }
+        Source::Api(binding) => {
+            let endpoint = super::api::Endpoint::new(binding, issuer, provider, limits(provider))
+                .map_err(|_| "api invalid")?;
+            probes.api(&endpoint).await?;
+            "api"
+        }
+    };
+    Ok(format!("{kind} narrow={} empty=1 missing=1", probes.rows))
 }
 
 // Run the auth policy checks before binding credentials. Never install this stage.

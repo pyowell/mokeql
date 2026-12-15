@@ -29,6 +29,18 @@ struct ServerOptions {
     /// The path to the OpenDD metadata file, used to construct the schema.
     #[arg(long, value_name = "PATH", env = "METADATA_PATH")]
     metadata_path: PathBuf,
+    // Capture the independent approval path once, including on stdio.
+    #[arg(skip = std::env::var_os("MOKEQL_APPROVED_RELEASE_FILE").map(PathBuf::from))]
+    #[serde(skip)]
+    approved_release_file: Option<PathBuf>,
+    /// Emergency restart only. UTC Unix milliseconds when rollback was decided.
+    #[arg(long, requires = "rollback_probes")]
+    #[serde(skip)]
+    rollback_decision_ms: Option<u64>,
+    /// Private release validation cases for the restored entitlement provider.
+    #[arg(long, requires = "rollback_decision_ms")]
+    #[serde(skip)]
+    rollback_probes: Option<PathBuf>,
     /// An introspection metadata file, served over `/metadata` if provided.
     #[arg(long, value_name = "PATH", env = "INTROSPECTION_METADATA_FILE")]
     introspection_metadata: Option<PathBuf>,
@@ -148,12 +160,22 @@ struct ServerOptions {
     admission: engine::AdmissionSettings,
 }
 
+impl ServerOptions {
+    fn approval_notice(&self) -> &'static str {
+        if self.approved_release_file.is_some() {
+            ", release approval matched"
+        } else {
+            ""
+        }
+    }
+}
+
 mod mcp_stdio;
 
 /// What the command line asks for: run the engine (no subcommand), or one of
 /// MokeQL's subcommands.
 enum CommandLine {
-    Serve(ServerOptions),
+    Serve(Box<ServerOptions>),
     /// `mokeql migrate`: convert metadata written for the upstream engine
     /// (ADR 0011).
     Migrate(mokeql_migrate::Args),
@@ -181,7 +203,9 @@ fn parse_command_line() -> CommandLine {
         Some((_, migrate)) => {
             mokeql_migrate::Args::from_arg_matches(migrate).map(CommandLine::Migrate)
         }
-        None => ServerOptions::from_arg_matches(&matches).map(CommandLine::Serve),
+        None => ServerOptions::from_arg_matches(&matches)
+            .map(Box::new)
+            .map(CommandLine::Serve),
     };
     parsed.unwrap_or_else(|error| error.format(&mut command).exit())
 }
@@ -251,12 +275,16 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
     let opendd_metadata_json =
         std::fs::read_to_string(&server.metadata_path).expect("could not read metadata");
 
+    let mut publication = engine::release::Publication::new(
+        &server.metadata_path,
+        server.approved_release_file.as_deref(),
+    );
+    if let Some(probes) = &server.rollback_probes {
+        publication = publication.rollback(probes);
+    }
     let mut state = engine::EngineState::from_metadata_at(
         &opendd_metadata_json,
-        server
-            .metadata_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new(".")),
+        publication,
         &raw_auth_config,
         &metadata_resolve_configuration,
         expose_internal_errors,
@@ -273,9 +301,14 @@ fn load_state(server: &ServerOptions) -> Result<engine::EngineState, StartupErro
 }
 
 mod reload;
+mod rollback;
 
 #[allow(clippy::print_stdout)]
 async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
+    let deadline = server
+        .rollback_decision_ms
+        .map(rollback::Deadline::new)
+        .transpose()?;
     let state = load_state(server)?;
     let introspection = match &server.introspection_metadata {
         Some(path) => Some(get_metadata_routes(path).await?),
@@ -296,7 +329,10 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     app = app.layer(CompressionLayer::new().quality(tower_http::CompressionLevel::Precise(1)));
 
     let address = net::SocketAddr::new(server.host, server.port);
-    let log = format!("starting server on {address}");
+    if let Some(deadline) = &deadline {
+        deadline.check()?;
+    }
+    let log = format!("starting server on {address}{}", server.approval_notice());
     println!("{log}");
     add_event_on_active_span(log);
 
@@ -310,6 +346,10 @@ async fn start_engine(server: &ServerOptions) -> Result<(), StartupError> {
     // 0020, section 4).
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();
 
+    // Binding or startup diagnostics can stall. Never accept a late restore.
+    if let Some(deadline) = deadline {
+        deadline.check()?;
+    }
     engine::serve(
         listener,
         app,

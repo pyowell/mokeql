@@ -60,9 +60,9 @@ impl EngineState {
         )
     }
 
-    pub fn from_metadata_at(
+    pub fn from_metadata_at<'a>(
         metadata_json: &str,
-        directory: &Path,
+        publication: impl Into<release::Publication<'a>>,
         raw_auth_config: &str,
         configuration: &metadata_resolve::configuration::Configuration,
         expose_internal_errors: ExposeInternalErrors,
@@ -70,8 +70,12 @@ impl EngineState {
         ndc_response_size_limit: usize,
         cache_enabled: bool,
     ) -> anyhow::Result<Self> {
-        let (resolved, auth, settings) =
-            resolve(metadata_json, directory, raw_auth_config, configuration)?;
+        let (resolved, auth, settings) = resolve(
+            metadata_json,
+            publication.into(),
+            raw_auth_config,
+            configuration,
+        )?;
         build_state_with_settings(
             expose_internal_errors,
             auth,
@@ -119,7 +123,7 @@ pub fn resolve_metadata(
 ) -> Result<(metadata_resolve::Metadata, ResolvedAuthConfig), anyhow::Error> {
     let (metadata, auth, _) = resolve(
         opendd_metadata_json,
-        Path::new("."),
+        Path::new(".").into(),
         raw_auth_config,
         metadata_resolve_configuration,
     )?;
@@ -128,7 +132,7 @@ pub fn resolve_metadata(
 
 fn resolve(
     opendd_metadata_json: &str,
-    directory: &Path,
+    publication: release::Publication<'_>,
     raw_auth_config: &str,
     metadata_resolve_configuration: &metadata_resolve::configuration::Configuration,
 ) -> anyhow::Result<(
@@ -136,7 +140,7 @@ fn resolve(
     ResolvedAuthConfig,
     mokeql_metadata::Resolved,
 )> {
-    let (metadata, mut extensions) = mokeql_metadata::parse(opendd_metadata_json)?;
+    let (metadata, extensions, binding) = publication.parse(opendd_metadata_json)?;
     let flags = metadata.get_flags();
 
     // Auth Config
@@ -164,14 +168,8 @@ fn resolve(
     print_warnings(auth_warnings);
     print_warnings(warnings);
 
-    let auth = if let Some(provider) = extensions.provider.take() {
-        let (configured, warnings) = EngineState::bind_entitlements(
-            resolved_auth_config,
-            &provider,
-            &resolved_metadata,
-            directory,
-            1,
-        )?;
+    let auth = if let Some(binding) = binding {
+        let (configured, warnings) = binding.bind(resolved_auth_config, &resolved_metadata, 1)?;
         print_warnings(warnings);
         configured
     } else {

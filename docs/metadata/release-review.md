@@ -105,3 +105,60 @@ together. If the candidate digest differs between commands, start again.
 Live replies, probes and startup settings are outside this digest. A sample
 cannot predict later live replies. See the [release design and open
 defaults](../adr/0031/as-built/286-release-validate-and-diff.md).
+
+## Publish the reviewed bytes
+
+**Defaults for Paul to confirm.** Set `MOKEQL_APPROVED_RELEASE_FILE` in the
+HTTP or stdio process environment to the path of a separate, read-only
+approval file. Its entire content must be the independently approved
+64 lowercase SHA-256 hex digits, optionally followed by one LF. Put it
+outside the release directory under separate write controls. Never
+derive approval from the files on the serving node. Without the setting,
+ordinary startup and reload skip the digest check.
+
+1. Serialize deployments. Record the active revision, candidate digest,
+   probe evidence, reviewer, actor and time in protected storage. Recheck
+   the base and get independent approval, including for reinstated grants.
+   Separately check startup authentication, listener policy and client CA.
+   They are outside the release digest.
+2. Drain the process. Stage immutable referenced files, replace the pin
+   atomically, then rename the metadata over its startup path. Preserve
+   the reviewed basename, relative paths and exact bytes. Keep these
+   inputs fixed through verification.
+3. Follow [metadata reload](../metadata-reload.md#when-a-change-takes-effect).
+   On Unix HTTP, signal each process with SIGHUP. Restart stdio and
+   non-Unix processes, or any process with changed startup settings.
+   A missing, malformed or mismatched pin prevents startup or refuses the
+   reload. On failed reload the **old permissions remain live**.
+4. For HTTP check for `release approval matched` on the relevant start
+   or publication message. Check a fresh process or the expected advance
+   of `mokeql_metadata_generation`, no increase in
+   `mokeql_metadata_reload_failures_total`, and real allow and deny
+   requests. For stdio verify the fresh child's configuration and exercise
+   its permitted and forbidden operations. Record each outcome. Keep
+   unverified nodes out of rotation, including when diagnostics are lost.
+
+## Emergency rollback
+
+Record the decision immediately in UTC Unix milliseconds. The clock
+includes isolation. Block traffic, disable automatic restart of the bad
+revision and terminate old connections and processes. Restore the prior
+approved metadata and dependencies, repeat
+review and validation, and install the independently approved prior digest.
+Start a fresh HTTP process with the same startup settings and both rollback
+options, for example
+
+```sh
+MOKEQL_APPROVED_RELEASE_FILE=review/approved.sha256 \
+  mokeql --metadata-path active/metadata.json --authn-config-path startup/auth.json \
+  --rollback-decision-ms "$decision_ms" --rollback-probes review/probes.json
+```
+
+The replacement requires a provider and reruns the validation cases above
+before serving. The five minutes include independent review and the live
+checks in step 4. Keep the original decision time across retries. Reject
+future timestamps. A missing reviewer, unsafe restore, failed probe or
+deadline expiry means a full traffic block. Leave ingress closed, stop
+any unverified process and alert the deployment owner. The engine cannot
+fence other processes or undo changes at a live source. See the
+[open defaults](../adr/0031/as-built/287-release-binding-and-rollback.md#defaults-for-paul-to-confirm).

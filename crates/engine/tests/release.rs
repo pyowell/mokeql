@@ -1,5 +1,9 @@
 //! Exercise the same command a reviewer runs, with synthetic releases.
 #![cfg(unix)]
+
+#[path = "release/approval.rs"]
+mod approval;
+
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -551,4 +555,258 @@ fn membership_uses_the_resolved_kind_even_for_misleading_operator_names() {
         ["operator"] = json!("member");
     write(&dir, "metadata.json", &graph);
     validate(&dir, 0);
+}
+
+#[test]
+fn stdio_checks_the_reviewed_metadata_bytes_even_without_a_provider() {
+    let dir = candidate();
+    let metadata = include_str!("mokeql_names/metadata.json");
+    std::fs::write(dir.path().join("metadata.json"), metadata).unwrap();
+    std::fs::write(
+        dir.path().join("local.json"),
+        include_str!("mcp_stdio/user.json"),
+    )
+    .unwrap();
+    let report = run(&dir, &["diff", "metadata.json", "metadata.json"], 0);
+    let digest = approval::digest(&report);
+    let pin = dir.path().join("approved");
+    std::fs::write(&pin, format!("{digest}\n")).unwrap();
+    let start = |code| {
+        let output = Command::new(env!("CARGO_BIN_EXE_mokeql"))
+            .env_clear()
+            .env("MOKEQL_APPROVED_RELEASE_FILE", &pin)
+            .current_dir(dir.path())
+            .args([
+                "mcp-stdio",
+                "--metadata-path",
+                "metadata.json",
+                "--authn-config-path",
+                "local.json",
+                "--role",
+                "user",
+            ])
+            .output()
+            .expect("infrastructure failure launching stdio");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output
+                .status
+                .code()
+                .expect("infrastructure failure: engine terminated by signal"),
+            code,
+            "{stderr}"
+        );
+        assert!(output.stdout.is_empty());
+        assert!(!stderr.contains(digest));
+        if code != 0 {
+            assert!(stderr.contains("release approval"), "{stderr}");
+        }
+    };
+    start(0);
+    std::fs::write(dir.path().join("metadata.json"), format!("{metadata} ")).unwrap();
+    start(1);
+    std::fs::write(&pin, "invalid").unwrap();
+    start(1);
+    std::fs::remove_file(&pin).unwrap();
+    start(1);
+}
+
+fn decision_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+}
+
+fn restore(dir: &tempfile::TempDir, decision: u128) -> (std::process::Child, std::net::SocketAddr) {
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("infrastructure failure reserving a listener port")
+        .local_addr()
+        .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_mokeql"))
+        .env_clear()
+        .env("MOKEQL_APPROVED_RELEASE_FILE", "approved")
+        .current_dir(dir.path())
+        .args([
+            "--metadata-path",
+            "metadata.json",
+            "--authn-config-path",
+            "auth.json",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &address.port().to_string(),
+            "--rollback-decision-ms",
+            &decision.to_string(),
+            "--rollback-probes",
+            "probes.json",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("infrastructure failure launching rollback");
+    (child, address)
+}
+
+fn restored_release() -> tempfile::TempDir {
+    let dir = candidate();
+    let report = validate(&dir, 0);
+    let digest = approval::digest(&report);
+    std::fs::write(dir.path().join("approved"), digest).unwrap();
+    let path = dir.path().join("access.json");
+    let previous = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "{}").unwrap();
+    isolated(&dir, decision_ms(), "release approval");
+    std::fs::write(path, previous).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn rollback_publishes_the_approved_release_after_probing_the_restored_grants() {
+    use std::time::Duration;
+    let dir = restored_release();
+    let (mut child, address) = restore(&dir, decision_ms());
+    let ready = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                let code = status
+                    .code()
+                    .expect("infrastructure failure: rollback terminated by signal");
+                panic!("rollback exited before serving, status {code}");
+            }
+            if tokio::net::TcpStream::connect(address).await.is_ok() {
+                let query = || {
+                    reqwest::Client::new()
+                        .post(format!("http://{address}/graphql"))
+                        .json(&json!({"query":"{ __typename }"}))
+                };
+                let allowed = query()
+                    .bearer_auth(fixture::token_for("sample", 1))
+                    .send()
+                    .await?;
+                let denied = query()
+                    .bearer_auth(fixture::token_for("absent", 1))
+                    .send()
+                    .await?;
+                return Ok::<_, reqwest::Error>((allowed.status(), denied.status()));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // A signal during either request must not be reported as an HTTP failure.
+    let status = if let Some(status) = child.try_wait().unwrap() {
+        status
+    } else {
+        use rustix::process::{Pid, Signal, kill_process};
+        let _ = kill_process(Pid::from_child(&child), Signal::TERM);
+        child.wait().unwrap()
+    };
+    assert_eq!(
+        status
+            .code()
+            .expect("infrastructure failure: rollback terminated by signal"),
+        0
+    );
+    let (allowed, denied) = ready.unwrap().unwrap();
+    assert_eq!(allowed, 200);
+    assert_eq!(denied, 403);
+}
+
+fn isolated(dir: &tempfile::TempDir, decision: u128, reason: &str) {
+    let (child, address) = restore(dir, decision);
+    assert_isolated(child, address, reason);
+}
+
+fn assert_isolated(mut child: std::process::Child, address: std::net::SocketAddr, reason: &str) {
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if std::net::TcpStream::connect(address).is_ok() || start.elapsed().as_secs() >= 10 {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("unsafe rollback opened the listener or failed to exit");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output
+            .status
+            .code()
+            .expect("infrastructure failure: rollback terminated by signal"),
+        1
+    );
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(log.contains(reason), "{log}");
+    for detail in ["starting server", "private", "sample", "unexpected-grant"] {
+        assert!(!log.contains(detail), "{log}");
+    }
+}
+
+#[test]
+fn rollback_keeps_traffic_isolated_on_failed_probes_or_missing_review() {
+    let dir = restored_release();
+    let probes = dir.path().join("probes.json");
+    let mut cases: Value = serde_json::from_slice(&std::fs::read(&probes).unwrap()).unwrap();
+    cases["narrow"]["rows"][0]["id"] = json!("unexpected-grant");
+    write(&dir, "probes.json", &cases);
+    isolated(&dir, decision_ms(), "rollback probes failed");
+    std::fs::remove_file(dir.path().join("approved")).unwrap();
+    isolated(&dir, decision_ms(), "release approval");
+}
+
+#[test]
+fn rollback_rejects_expired_and_future_decisions_even_with_passing_probes() {
+    let dir = restored_release();
+    isolated(&dir, decision_ms() - 300_000, "rollback deadline");
+    isolated(&dir, decision_ms() + 300_000, "rollback deadline");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rollback_cannot_publish_if_valid_probes_finish_after_the_deadline() {
+    use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+    use std::io::Write as _;
+    use std::time::Duration;
+
+    let dir = restored_release();
+    let path = dir.path().join("probes.json");
+    let cases = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR)
+        .expect("infrastructure failure creating probe pipe");
+    let decision = decision_ms() - 295_000;
+    let (mut child, address) = restore(&dir, decision);
+    // A writer can open only after the engine has accepted the decision,
+    // matched approval and started reading the probe specification.
+    let mut writer = loop {
+        match open(&path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+            Ok(fd) => break std::fs::File::from(fd),
+            Err(rustix::io::Errno::NXIO) => {
+                if let Some(status) = child.try_wait().unwrap() {
+                    let code = status
+                        .code()
+                        .expect("infrastructure failure: rollback terminated by signal");
+                    panic!("exited before reading probes, status {code}");
+                }
+                if decision_ms() >= decision + 300_000 {
+                    let _ = child.kill();
+                    child.wait().unwrap();
+                    panic!("infrastructure failure: rollback did not reach probe pipe in time");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("infrastructure failure opening probe pipe: {error}"),
+        }
+    };
+    std::thread::sleep(Duration::from_millis(
+        u64::try_from((decision + 300_001).saturating_sub(decision_ms())).unwrap(),
+    ));
+    writer.write_all(&cases).unwrap();
+    drop(writer);
+    assert_isolated(child, address, "rollback deadline");
 }
