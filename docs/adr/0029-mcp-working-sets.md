@@ -445,3 +445,4 @@ Proposals only. Filing awaits Paul's approval.
 - [As built: SQL Server connector and its NDC 0.1 limits](0029/as-built/311-sqlserver.md)
 - [As built: vendored Postgres connector](0029/as-built/297-vendored-postgres-connector.md)
 - [As built: private HTTP working-set pages](0029/as-built/298-http-working-set-pages.md)
+- [As built: single-node working-set measurements and defaults](0029/as-built/299-working-set-defaults.md)
