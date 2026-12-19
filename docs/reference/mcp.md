@@ -180,8 +180,8 @@ arguments omitted. [File format](../metadata/agent-prompts.md#read-a-skill).
 
 ## Single-node HTTP extensions
 
-These entries require a trusted owner host. They are absent from the stock
-binary and stdio. See [eligibility and errors](../adr/0029/as-built/298-http-working-set-pages.md).
+See [working set availability](../learn.md#working-sets) and
+[eligibility and errors](../adr/0029/as-built/298-http-working-set-pages.md).
 
 ### create_working_set
 

@@ -66,18 +66,57 @@ See [grant review](../operator-grants.md#review-offline).
 `mokeql release validate METADATA --authn-config-path FILE --probes FILE`
 checks the candidate against startup authentication and the live
 [entitlement provider](../learn.md#principals-and-entitlements).
-[Probe expectations](../metadata/release-review.md#validate-the-reviewed-candidate)
-cover narrow, empty and missing memberships. A mismatch fails review.
+A mismatch fails review. Both flags are required.
+
+#### release validate --authn-config-path
+
+`--authn-config-path FILE` reads the startup [authentication](../learn.md#roles-and-session-variables)
+JSON to validate against the candidate. Pass the path explicitly.
+
+#### --probes
+
+`--probes FILE` reads private JSON with test subjects and expected rows for
+[release review](../learn.md#release-review-and-preview). Include
+[narrow, empty and missing cases](../metadata/release-review.md#validate-the-reviewed-candidate).
 
 ## preview
 
 `mokeql preview --endpoint URL --ca FILE --identity FILE --token-file FILE --request FILE [--protocol-version VERSION]`
 runs one [private preview](../learn.md#release-review-and-preview).
-Requires a Unix build with `private-preview`. Supply the private HTTPS
-GraphQL or MCP URL, server CA, combined client certificate and key,
-scoped token and [JSON request](../preview-listener.md#run-one-preview).
-MCP defaults to 2026-07-28 and accepts 2025-11-25. Success prints the reply.
+Requires a Unix build with `private-preview`. All flags except
+[`--protocol-version`](#--protocol-version) are required. Success prints the reply.
 Denial or transport failure exits 1 with `preview unavailable or denied`.
+
+### --endpoint
+
+`--endpoint URL` selects the [private listener](../learn.md#release-review-and-preview).
+Use HTTPS with the exact path `/graphql` or `/mcp`. Omit credentials, query and fragment.
+
+### --ca
+
+`--ca FILE` supplies the PEM certificate for the server CA. The
+[preview client](../learn.md#release-review-and-preview) disables built-in roots.
+
+### --identity
+
+`--identity FILE` supplies the client certificate chain and private key
+in one PEM file for the [preview connection](../learn.md#release-review-and-preview).
+
+### --token-file
+
+`--token-file FILE` reads the operator's [preview](../learn.md#release-review-and-preview)
+bearer token. Supply only the token. The client trims trailing whitespace.
+
+### --request
+
+`--request FILE` sends the complete private [JSON request](../preview-listener.md#run-one-preview)
+for a GraphQL read or MCP [tool list](../learn.md#per-role-catalog).
+
+### --protocol-version
+
+`--protocol-version VERSION` selects the [protocol era](../learn.md#transports)
+for MCP discovery. Accepts `2026-07-28` (default) or `2025-11-25`.
+The GraphQL request ignores this setting.
 
 ## Startup options
 
@@ -109,7 +148,7 @@ Use `127.0.0.1` for IPv4 loopback.
 ### --auth-mode-header
 
 `AUTH_MODE_HEADER` names the [authentication](../learn.md#roles-and-session-variables)
-mode selector. Default `x-mokeql-auth-mode`.
+mode selector. Default `X-MokeQL-Auth-Mode`.
 
 ### --enable-cors
 
@@ -119,13 +158,19 @@ for [HTTP](../learn.md#transports). Off by default.
 ### --cors-allow-origin
 
 `CORS_ALLOW_ORIGIN` accepts comma-separated origins with CORS enabled.
-The empty default permits all at the CORS layer. The [HTTP MCP](../learn.md#transports)
-[Origin check](../self-hosting.md#configure-the-server) applies separately.
+The empty default permits all origins at the CORS layer.
+
+[HTTP MCP](../learn.md#transports) checks `Origin` before authentication
+even when CORS is off. Requests without `Origin` pass this check. With an
+empty list, only HTTP or HTTPS origins on `localhost`, `127.0.0.1` or
+`[::1]` pass. Otherwise the origin must match a configured entry.
+A rejected origin returns HTTP 403.
 
 ### --request-body-limit
 
-`REQUEST_BODY_LIMIT` sets the byte limit on base routes, HTTP MCP and each
-[stdio message](../learn.md#transports). Default 10485760.
+`--request-body-limit BYTES` or `REQUEST_BODY_LIMIT` sets the limit on
+base routes and HTTP MCP. [Stdio](../learn.md#transports) accepts only
+the environment variable and applies it per message. Default 10485760 bytes.
 
 ### --ndc-response-size-limit
 

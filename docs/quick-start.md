@@ -106,6 +106,10 @@ curl -fsS "$base/mcp" -H 'Content-Type: application/json' \
 
 ## Stop HTTP
 
+If no trace collector is running, shutdown can log a connection error from
+the [trace exporter](reference/cli.md#--otlp-endpoint). The server can
+still exit successfully. Check the exit status of `wait`.
+
 ```bash
 kill -TERM "$pid"
 wait "$pid"

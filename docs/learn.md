@@ -39,6 +39,26 @@ rows needs a live connector that agrees with the description.
 Two lists backed by the same collection can have different audiences.
 A [`Model`](reference/metadata.md#model) gives a collection a name, a row
 type and operations. Notes and Articles both read the `rows` collection.
+The connector name alone cannot distinguish the two lists. Compare the
+`source` and `graphql` values in the [Notes definition](../crates/engine/tests/mokeql_names/metadata.json).
+
+```json
+{
+  "dataConnectorName": "db",
+  "collection": "rows",
+  "argumentMapping": {}
+}
+```
+
+```json
+{
+  "selectMany": { "queryRootField": "notes" },
+  "selectUniques": []
+}
+```
+
+Articles uses the same source but names its query field `articles`.
+
 A [`Relationship`](reference/metadata.md#relationship) lets a selection
 follow a mapping, such as an album's artist ID to its artist.
 
@@ -54,8 +74,21 @@ Authentication supplies an identity. A **role** selects a set of
 permissions. **Session variables** supply request values to those rules.
 For example, a filter can compare an owner field with `x-mokeql-user-id`.
 
-In the fixture, [`ModelPermissions`](reference/metadata.md#modelpermissions)
-lets `user` select Notes and lets `editor` select both models.
+Giving both lists distinct names still leaves an access problem. Who can
+ask for Articles? Its [`ModelPermissions`](reference/metadata.md#modelpermissions)
+definition grants selection only to `editor`.
+
+```json
+{
+  "modelName": "Articles",
+  "permissions": [
+    { "role": "editor", "select": { "filter": null } }
+  ]
+}
+```
+
+The corresponding Notes definition grants selection to both `user` and
+`editor`. The null filter adds no row restriction for the listed role.
 [`TypePermissions`](reference/metadata.md#typepermissions) controls the
 fields each role can read. Check both when a field disappears.
 
@@ -73,9 +106,23 @@ why a fixed local role cannot test a protected identity.
 
 ## Schema
 
-How does a client find the names its role can use? A **schema** describes
-the available operations and their types. GraphQL introspection on
-[`/graphql`](reference/http.md#graphql) exposes `notes` to `user`.
+An editor's query fails validation for `user` even though both lists
+read the same collection.
+
+```graphql
+{ articles { id } }
+```
+
+How can a client discover which names it can use? A **schema** describes
+the available operations and their types. Ask [`/graphql`](reference/http.md#graphql)
+for the query fields before requesting rows.
+
+```graphql
+{ __schema { queryType { fields { name } } } }
+```
+
+The [same query](../crates/engine/tests/mokeql_names.rs) returns `notes`
+for `user` and both `articles` and `notes` for `editor`.
 The [JSON:API schema](reference/http.md#__schema) names the corresponding
 collection by subgraph and model. A missing operation and an operation
 that returns no rows tell you different things.
@@ -98,6 +145,21 @@ groups the **per-role catalogs**. Each holds the tools, readable resources
 and prompts visible to one role. [`tools/list`](reference/mcp.md#toolslist)
 returns that role's tool descriptions. Keep discovery results private to
 the caller.
+
+For example, copying an editor's [`tools/call`](reference/mcp.md#toolscall)
+parameters into a session for `user` fails with `-32602`.
+
+```json
+{"name":"query_articles","arguments":{}}
+```
+
+Discovery for `user` lists only [`query_notes`](reference/mcp.md#query_model).
+These [call parameters](../crates/engine/tests/mcp_stdio.rs) select the
+visible field. Fetching the row still needs a live connector.
+
+```json
+{"name":"query_notes","arguments":{"fields":["id"]}}
+```
 
 ### Per-model mode
 
@@ -146,15 +208,18 @@ can launch a child process with one fixed role. Choose
 [initialization handshake](reference/mcp.md#initialize). Each request
 carries enough information to choose the protocol era.
 
+### Working sets
+
+Rows can change between page requests. A working set freezes one authorized
+result in order so its creator can read private pages. Working sets require
+a single-node HTTP deployment with a trusted owner. They are disabled in
+the stock binary and unavailable over stdio.
+
 <details>
 <summary>Why a saved page needs more than a role</summary>
 
-### Working sets
-
-A working set freezes one authorized result in order so its creator
-can read private pages. It needs a trusted owner that can revoke access.
-The [single-node HTTP implementation](adr/0029/as-built/298-http-working-set-pages.md)
-is disabled in the stock binary and unavailable over stdio.
+Two callers can share a role. The [owner node](adr/0029/as-built/298-http-working-set-pages.md)
+checks the creator's identity and can revoke access to the saved pages.
 
 </details>
 
@@ -169,7 +234,8 @@ permissions until it closes.
 ## Release review and preview
 
 A valid change can still widen access. [Release review](reference/cli.md#release)
-compares two candidates and tests expected permissions before publication.
+compares a base with a candidate. Validation tests the expected permissions
+before publication.
 A [private preview](reference/cli.md#preview) lets an authorized operator
 test a read as another user. An operator grant limits who can ask.
 The read also has to fit the operator's own access.

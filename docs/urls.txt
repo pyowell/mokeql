@@ -217,7 +217,15 @@ docs/reference/cli.md#release
 docs/reference/cli.md#diff
 docs/reference/cli.md#grant-diff
 docs/reference/cli.md#validate
+docs/reference/cli.md#release-validate---authn-config-path
+docs/reference/cli.md#--probes
 docs/reference/cli.md#preview
+docs/reference/cli.md#--endpoint
+docs/reference/cli.md#--ca
+docs/reference/cli.md#--identity
+docs/reference/cli.md#--token-file
+docs/reference/cli.md#--request
+docs/reference/cli.md#--protocol-version
 docs/reference/cli.md#startup-options
 docs/reference/cli.md#--metadata-path
 docs/reference/cli.md#--authn-config-path
@@ -265,6 +273,7 @@ docs/reference/http.md#health
 docs/reference/http.md#metrics
 docs/reference/http.md#metadata
 docs/reference/http.md#metadata-hash
+docs/reference/http.md#path
 docs/reference/http.md#request-and-response-headers
 docs/reference/http.md#x-mokeql-role
 docs/reference/http.md#x-mokeql-auth-mode

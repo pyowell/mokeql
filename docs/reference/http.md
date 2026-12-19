@@ -56,8 +56,8 @@ can produce an empty document. [Router](../../crates/engine/src/routes/jsonapi.r
 
 `POST /mcp` accepts one JSON-RPC message over [Streamable HTTP](../learn.md#transports).
 Send `Content-Type: application/json` and accept both `application/json`
-and `text/event-stream`. GET and DELETE return 405. A rejected Origin
-returns 403. See [method envelopes](mcp.md#protocol-versions) and
+and `text/event-stream`. GET and DELETE return 405. See the
+[Origin check](cli.md#--cors-allow-origin), [method envelopes](mcp.md#protocol-versions) and
 [OAuth challenges](../mcp-oauth.md#check-access-and-challenges).
 
 ### /.well-known/oauth-protected-resource
@@ -91,6 +91,27 @@ Without the file the route is absent.
 file without authentication. For [release approval](../learn.md#release-review-and-preview)
 use the [review digest](cli.md#diff) instead.
 
+## `/*path`
+
+The [router](../../crates/engine/src/routes.rs) sends any HTTP method on
+an otherwise unmatched non-root path to the [pre-route handler](../../crates/plugins/pre-route-plugin/src/execute.rs).
+More specific paths take precedence even when they reject the method.
+
+The first [hook](metadata.md#lifecyclepluginhook) whose `matchPath` regex
+matches the path and whose `matchMethods` includes the incoming method
+handles the request. Supported incoming methods are GET, POST, PUT,
+DELETE and PATCH. The hook calls its configured URL with GET or POST
+at this [stage](../learn.md#end-to-end-latency).
+
+| Outcome | HTTP response |
+| --- | --- |
+| No hooks configured, or no match for a supported method | 404 with an empty body |
+| Unsupported incoming method with hooks configured | 400 |
+| Hook returns 200 | 200 with the hook body and configured response headers |
+| Hook returns 400 or 500 with valid JSON | Same status with the JSON under `error` |
+| Hook returns any other status | 500 |
+| Request construction, transport or response decoding fails | 400 |
+
 ## Request and response headers
 
 ### x-mokeql-role
@@ -111,12 +132,20 @@ Reports [stage durations](../learn.md#end-to-end-latency) in milliseconds.
 
 ### x-mokeql-overload-reason
 
-A 503 with `Retry-After: 1` identifies the [capacity limit](../learn.md#admission-control)
-as `connection_bound`, `queue_full` or `wait_timeout`.
+On HTTP 503 with `Retry-After: 1`, this header identifies the
+[capacity limit](../learn.md#admission-control).
+
+| Value | Meaning |
+| --- | --- |
+| `connection_bound` | The node reached its connection limit. A new connection past the limit gets one response and closes. |
+| `queue_full` | All waiting slots are taken. |
+| `wait_timeout` | The request exceeded the admission wait limit. |
+
 [Diagnose the rejection](../self-hosting.md#distinguish-a-full-node-from-a-busy-one).
 
 ### x-mokeql-cache
 
 Covered [result cache](../learn.md#result-cache) reads report `hit`, `miss`
-or `bypass;reason=…`. Interpret `Age` and `Cache-Control` with the
-[bypass reasons](../metadata/cache-policy.md#runtime).
+or `bypass;reason=…`. Replies include `Age` in seconds and
+`Cache-Control: private, max-age=N`. A [bypass](../metadata/cache-policy.md#runtime)
+sets max-age to zero.

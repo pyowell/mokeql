@@ -85,7 +85,7 @@ The configured authority for a principal's entitlements ([ADR 0031](docs/adr/003
 ## Metadata
 
 **MokeQL kind**:
-A metadata kind MokeQL adds beside the OpenDD kinds: McpConfig, AgentContext, Glossary, AgentPrompt, CachePolicy, PlannerHint.
+A metadata kind MokeQL adds beside the OpenDD kinds: McpConfig, AgentContext, Glossary, AgentPrompt, CachePolicy, EntitlementProvider.
 _Avoid_: custom kind, extension
 
 **Context metadata**:

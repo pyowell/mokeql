@@ -408,11 +408,8 @@ image solely for this run, remove its tag with `docker image rm "$image"`.
 See the [command reference](reference/cli.md#startup-options) for flags,
 environment variables, defaults and units.
 
-With CORS enabled, an empty origin list allows all origins at the CORS
-layer. **MCP checks `Origin` separately**, even when CORS is off. A request
-without `Origin` passes that check. With no list, only HTTP or HTTPS origins
-on `localhost`, `127.0.0.1` or `[::1]` pass. With a list, the origin must
-match an entry. A rejected origin gets HTTP 403 before authentication.
+Before connecting a browser client, check the
+[CORS and MCP Origin rules](reference/cli.md#--cors-allow-origin).
 
 ## Configure authentication
 
@@ -514,17 +511,17 @@ authentication.
 | `GET /metrics` | Prometheus text for connections, admission, the verified-token cache and, when enabled, coalescing. Available even on a full node. |
 | `mokeql_result_cache_total{model,event}` | GraphQL and MCP hits, misses, bypasses and coalesced calls for models with a policy. Counts sum across roles by default and reset on reload. |
 | `mokeql_result_cache_evictions_total{model,cause}` | Evictions due to expiry, size pressure or local writes. Counts sum across roles by default and reset on reload. |
-| `Server-Timing` | Stage durations in milliseconds, including `admission_wait` when queued. `total` ends before writing the response body. Measure end-to-end latency at the client. |
+| [`Server-Timing`](reference/http.md#server-timing) | Compare stage durations with end-to-end latency measured at the client. |
 
-Overload responses carry HTTP 503, `Retry-After: 1` and
-`x-mokeql-overload-reason`. On `/mcp` the body is a JSON-RPC error with
+Read [`x-mokeql-overload-reason`](reference/http.md#x-mokeql-overload-reason)
+to choose the next check. On `/mcp` the body is a JSON-RPC error with
 code `-32001` and a null ID. GraphQL and JSON:API use a GraphQL error body.
 
 | Reason | What to check |
 | --- | --- |
-| `connection_bound` | A new connection past the bound gets one response and closes. Compare `mokeql_connections_open` with `mokeql_connections_max`. Allow for proxy pools, idle connections and probes. Leave file descriptors for connectors and other work when sizing `MOKEQL_MAX_CONNECTIONS`. |
-| `queue_full` | All waiting slots are taken. Check `mokeql_admission_in_flight` and `mokeql_admission_waiting`. Size concurrency for what the node and its connectors can sustain. Size the queue for short bursts. |
-| `wait_timeout` | A request waited too long for admission. Keep the wait below the client's latency budget. A larger queue alone cannot make the connector finish sooner. |
+| `connection_bound` | Compare `mokeql_connections_open` with `mokeql_connections_max`. Allow for proxy pools, idle connections and probes. Leave file descriptors for connectors and other work when sizing `MOKEQL_MAX_CONNECTIONS`. |
+| `queue_full` | Check `mokeql_admission_in_flight` and `mokeql_admission_waiting`. Size concurrency for what the node and its connectors can sustain. Size the queue for short bursts. |
+| `wait_timeout` | Keep the wait below the client's latency budget. A larger queue alone cannot make the connector finish sooner. |
 
 All four connection and admission limits must be positive. Start with the
 defaults and compare p50, p99 and rejection counts under representative

@@ -125,10 +125,9 @@ targets 32 MiB per generation, with a 48 MiB reservation limit across
 generations. These are accounting limits, not an RSS guarantee.
 
 Uncovered calls and planning errors have no result-cache headers. Errors,
-`isError` results and partial results are never cached. Covered replies
-carry `Cache-Control: private, max-age=N`, `Age` in seconds and
-`x-mokeql-cache: hit`, `miss` or `bypass;reason=…`. The result reports
-the same status and age under `_meta.cache`. Bypasses have zero max-age.
+`isError` results and partial results are never cached. See the
+[result-cache headers](../reference/http.md#x-mokeql-cache) for status
+and age. MCP also reports them under `_meta.cache`.
 
 | Reason | What happened |
 | --- | --- |
