@@ -1,8 +1,8 @@
 # Build and configure the single-node Postgres connector
 
 The connector runs ordinary NDC queries with leases off. Working-set
-storage is available for qualification only. The engine does not expose
-a working-set route yet.
+storage is available for qualification only. See the
+[working set deployment limits](learn.md#working-sets).
 
 ## Build a local image
 

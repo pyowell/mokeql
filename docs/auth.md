@@ -1,8 +1,9 @@
 # Preparing authentication for entitlements
 
 [ADR 0031](adr/0031-mandatory-entitlement-stage.md) separates the signed
-identity from server-side permissions. The stage is available to test
-adapters. Production configuration, sources and caching are still pending.
+identity from server-side permissions. Configure an
+[entitlement provider](metadata/entitlement-provider.md) to require
+[principal-based resolution](learn.md#principals-and-entitlements).
 Without a provider, existing JWT mappings, webhook responses, fixed roles
 and MCP catalogs keep their current behavior.
 
