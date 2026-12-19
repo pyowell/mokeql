@@ -6,8 +6,11 @@ server from the same OpenDD metadata. Define your models, relationships and
 permissions once. For example, the same model can give an app an `Album`
 GraphQL field and an AI client a `query_albums` tool.
 
-[**Self-host MokeQL**](docs/self-hosting.md) to build from source, run the
-Postgres example and connect a client.
+[**Quick starts**](docs/quick-start.md) · [Learn](docs/learn.md) ·
+[Guides](docs/README.md#guides) · [Reference](docs/README.md#reference)
+
+Try the [sample APIs without a database](docs/quick-start.md#install)
+or [self-host MokeQL with Postgres](docs/self-hosting.md).
 
 ## What v3 serves
 

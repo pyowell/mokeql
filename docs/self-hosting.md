@@ -405,35 +405,8 @@ image solely for this run, remove its tag with `docker image rm "$image"`.
 
 ## Configure the server
 
-The server reads these settings at startup. A flag overrides its
-environment variable. The two required paths apply only when serving.
-Size limits are in bytes.
-
-| Flag | Environment variable | Default | Meaning |
-| --- | --- | --- | --- |
-| `--metadata-path` | `METADATA_PATH` | Required | OpenDD JSON used to build all three APIs. |
-| `--authn-config-path` | `AUTHN_CONFIG_PATH` | Required | Authentication config JSON. |
-| `--host` | `HOST` | `::` | IP address to bind. Use `127.0.0.1` for IPv4 loopback. |
-| `--port` | `PORT` | `3000` | HTTP listening port. |
-| `--introspection-metadata` | `INTROSPECTION_METADATA_FILE` | Unset | Serve this file at `/metadata` and its hash at `/metadata-hash`. |
-| `--auth-mode-header` | `AUTH_MODE_HEADER` | `X-MokeQL-Auth-Mode` | Header that selects an alternative auth mode. |
-| `--enable-cors` | `ENABLE_CORS` | `false` | Handle CORS preflights and add response headers. |
-| `--cors-allow-origin` | `CORS_ALLOW_ORIGIN` | Empty list | Comma-separated origins. Requires `--enable-cors`. See the MCP rule below. |
-| `--request-body-limit` | `REQUEST_BODY_LIMIT` | `10485760` (10 MiB) | Maximum request body on base routes and `/mcp`. |
-| `--ndc-response-size-limit` | `NDC_RESPONSE_SIZE_LIMIT` | `31457280` (30 MiB) | Maximum response from a data connector. |
-| `--coalesce` | `MOKEQL_COALESCE` | `on` | Share identical in-flight connector queries. Only the exact value `off` disables this. |
-| `--cache` | `MOKEQL_CACHE` | `on` | Allow [CachePolicy](metadata/cache-policy.md) for MCP reads. Only the exact value `off` disables result caching and its metrics. Models without a policy stay uncached. |
-| `--metrics-role-labels` | `MOKEQL_METRICS_ROLE_LABELS` | `off` | Set to `on` to expose configured role names on both result-cache counters. **Enable only when a network allow list or authentication protects `/metrics`.** |
-| — | `MOKEQL_AUDIT_LOG` | `off` | Set to `on` for the [HTTP audit log](audit.md) on stdout. Unrecognized values warn and leave auditing off. |
-| `--max-connections` | `MOKEQL_MAX_CONNECTIONS` | `65536` | Open connections per node, including idle ones. |
-| `--max-in-flight` | `MOKEQL_MAX_IN_FLIGHT` | `256` | Requests a node can serve concurrently before queueing. |
-| `--max-queued` | `MOKEQL_MAX_QUEUED` | `512` | Requests that can wait for admission at once. |
-| `--max-queue-wait-ms` | `MOKEQL_MAX_QUEUE_WAIT_MS` | `10` | Maximum time in the admission queue, in milliseconds. |
-| `--otlp-endpoint` | `OTLP_ENDPOINT` | Unset (OTLP exporter default) | Collector endpoint for traces over gRPC. |
-| `--otel-service-name` | `OTEL_SERVICE_NAME` | `ddn-engine` | Service name in exported traces. |
-| `--export-traces-stdout` | `EXPORT_TRACES_STDOUT` | `false` | Also print traces to standard output. |
-| `--expose-internal-errors` | `EXPOSE_INTERNAL_ERRORS` | `false` | Show internal error details. Keep disabled outside development. |
-| `--unstable-feature` | `UNSTABLE_FEATURES` | Empty list | Comma-separated internal features to enable. |
+See the [command reference](reference/cli.md#startup-options) for flags,
+environment variables, defaults and units.
 
 With CORS enabled, an empty origin list allows all origins at the CORS
 layer. **MCP checks `Origin` separately**, even when CORS is off. A request
