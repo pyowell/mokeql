@@ -405,41 +405,11 @@ image solely for this run, remove its tag with `docker image rm "$image"`.
 
 ## Configure the server
 
-The server reads these settings at startup. A flag overrides its
-environment variable. The two required paths apply only when serving.
-Size limits are in bytes.
+See the [command reference](reference/cli.md#startup-options) for flags,
+environment variables, defaults and units.
 
-| Flag | Environment variable | Default | Meaning |
-| --- | --- | --- | --- |
-| `--metadata-path` | `METADATA_PATH` | Required | OpenDD JSON used to build all three APIs. |
-| `--authn-config-path` | `AUTHN_CONFIG_PATH` | Required | Authentication config JSON. |
-| `--host` | `HOST` | `::` | IP address to bind. Use `127.0.0.1` for IPv4 loopback. |
-| `--port` | `PORT` | `3000` | HTTP listening port. |
-| `--introspection-metadata` | `INTROSPECTION_METADATA_FILE` | Unset | Serve this file at `/metadata` and its hash at `/metadata-hash`. |
-| `--auth-mode-header` | `AUTH_MODE_HEADER` | `X-MokeQL-Auth-Mode` | Header that selects an alternative auth mode. |
-| `--enable-cors` | `ENABLE_CORS` | `false` | Handle CORS preflights and add response headers. |
-| `--cors-allow-origin` | `CORS_ALLOW_ORIGIN` | Empty list | Comma-separated origins. Requires `--enable-cors`. See the MCP rule below. |
-| `--request-body-limit` | `REQUEST_BODY_LIMIT` | `10485760` (10 MiB) | Maximum request body on base routes and `/mcp`. |
-| `--ndc-response-size-limit` | `NDC_RESPONSE_SIZE_LIMIT` | `31457280` (30 MiB) | Maximum response from a data connector. |
-| `--coalesce` | `MOKEQL_COALESCE` | `on` | Share identical in-flight connector queries. Only the exact value `off` disables this. |
-| `--cache` | `MOKEQL_CACHE` | `on` | Allow [CachePolicy](metadata/cache-policy.md) for MCP reads. Only the exact value `off` disables result caching and its metrics. Models without a policy stay uncached. |
-| `--metrics-role-labels` | `MOKEQL_METRICS_ROLE_LABELS` | `off` | Set to `on` to expose configured role names on both result-cache counters. **Enable only when a network allow list or authentication protects `/metrics`.** |
-| — | `MOKEQL_AUDIT_LOG` | `off` | Set to `on` for the [HTTP audit log](audit.md) on stdout. Unrecognized values warn and leave auditing off. |
-| `--max-connections` | `MOKEQL_MAX_CONNECTIONS` | `65536` | Open connections per node, including idle ones. |
-| `--max-in-flight` | `MOKEQL_MAX_IN_FLIGHT` | `256` | Requests a node can serve concurrently before queueing. |
-| `--max-queued` | `MOKEQL_MAX_QUEUED` | `512` | Requests that can wait for admission at once. |
-| `--max-queue-wait-ms` | `MOKEQL_MAX_QUEUE_WAIT_MS` | `10` | Maximum time in the admission queue, in milliseconds. |
-| `--otlp-endpoint` | `OTLP_ENDPOINT` | Unset (OTLP exporter default) | Collector endpoint for traces over gRPC. |
-| `--otel-service-name` | `OTEL_SERVICE_NAME` | `ddn-engine` | Service name in exported traces. |
-| `--export-traces-stdout` | `EXPORT_TRACES_STDOUT` | `false` | Also print traces to standard output. |
-| `--expose-internal-errors` | `EXPOSE_INTERNAL_ERRORS` | `false` | Show internal error details. Keep disabled outside development. |
-| `--unstable-feature` | `UNSTABLE_FEATURES` | Empty list | Comma-separated internal features to enable. |
-
-With CORS enabled, an empty origin list allows all origins at the CORS
-layer. **MCP checks `Origin` separately**, even when CORS is off. A request
-without `Origin` passes that check. With no list, only HTTP or HTTPS origins
-on `localhost`, `127.0.0.1` or `[::1]` pass. With a list, the origin must
-match an entry. A rejected origin gets HTTP 403 before authentication.
+Before connecting a browser client, check the
+[CORS and MCP Origin rules](reference/cli.md#--cors-allow-origin).
 
 ## Configure authentication
 
@@ -541,17 +511,17 @@ authentication.
 | `GET /metrics` | Prometheus text for connections, admission, the verified-token cache and, when enabled, coalescing. Available even on a full node. |
 | `mokeql_result_cache_total{model,event}` | GraphQL and MCP hits, misses, bypasses and coalesced calls for models with a policy. Counts sum across roles by default and reset on reload. |
 | `mokeql_result_cache_evictions_total{model,cause}` | Evictions due to expiry, size pressure or local writes. Counts sum across roles by default and reset on reload. |
-| `Server-Timing` | Stage durations in milliseconds, including `admission_wait` when queued. `total` ends before writing the response body. Measure end-to-end latency at the client. |
+| [`Server-Timing`](reference/http.md#server-timing) | Compare stage durations with end-to-end latency measured at the client. |
 
-Overload responses carry HTTP 503, `Retry-After: 1` and
-`x-mokeql-overload-reason`. On `/mcp` the body is a JSON-RPC error with
+Read [`x-mokeql-overload-reason`](reference/http.md#x-mokeql-overload-reason)
+to choose the next check. On `/mcp` the body is a JSON-RPC error with
 code `-32001` and a null ID. GraphQL and JSON:API use a GraphQL error body.
 
 | Reason | What to check |
 | --- | --- |
-| `connection_bound` | A new connection past the bound gets one response and closes. Compare `mokeql_connections_open` with `mokeql_connections_max`. Allow for proxy pools, idle connections and probes. Leave file descriptors for connectors and other work when sizing `MOKEQL_MAX_CONNECTIONS`. |
-| `queue_full` | All waiting slots are taken. Check `mokeql_admission_in_flight` and `mokeql_admission_waiting`. Size concurrency for what the node and its connectors can sustain. Size the queue for short bursts. |
-| `wait_timeout` | A request waited too long for admission. Keep the wait below the client's latency budget. A larger queue alone cannot make the connector finish sooner. |
+| `connection_bound` | Compare `mokeql_connections_open` with `mokeql_connections_max`. Allow for proxy pools, idle connections and probes. Leave file descriptors for connectors and other work when sizing `MOKEQL_MAX_CONNECTIONS`. |
+| `queue_full` | Check `mokeql_admission_in_flight` and `mokeql_admission_waiting`. Size concurrency for what the node and its connectors can sustain. Size the queue for short bursts. |
+| `wait_timeout` | Keep the wait below the client's latency budget. A larger queue alone cannot make the connector finish sooner. |
 
 All four connection and admission limits must be positive. Start with the
 defaults and compare p50, p99 and rejection counts under representative
